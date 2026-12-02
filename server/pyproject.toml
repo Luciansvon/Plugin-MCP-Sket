@@ -1,0 +1,13 @@
+[project]
+name = "sketchup-mcp"
+version = "0.4.0"
+description = "Local MCP tools for SketchUp Desktop"
+requires-python = ">=3.11"
+dependencies = ["mcp==2.3.0", "pydantic>=2.14.4,<3"]
+
+[project.scripts]
+sketchup-mcp = "sketchup_mcp.server:main"
+
+[build-system]
+requires = ["uv_build==0.13.12"]
+build-backend = "uv_build"

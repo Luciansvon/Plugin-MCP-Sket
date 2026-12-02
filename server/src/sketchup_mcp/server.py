@@ -1,0 +1,739 @@
+import asyncio
+import base64
+from pathlib import Path
+from typing import Annotated, Protocol, TypeVar
+
+from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import CallToolResult, ImageContent, TextContent, ToolAnnotations
+from pydantic import Field, ValidationError
+
+from .assets import AssetManager
+from .bridge import BridgeClient, BridgeError
+from .credentials import AssetError, CredentialStore
+from .studio_render import render_scene_cycles
+from .schemas import (
+    ORIGIN_MM,
+    AngleDeg,
+    AppliedTextureResult,
+    AssetId,
+    AssetProvider,
+    AssetSearchResult,
+    AssetSource,
+    Axis,
+    BatchResult,
+    BatchStep,
+    BridgeResult,
+    Camera,
+    Color,
+    CopyCount,
+    DeletedGroup,
+    Delta,
+    ExportFormat,
+    ExportResult,
+    FilePath,
+    Group,
+    GroupBatch,
+    GroupId,
+    GroupPage,
+    ImportedAssetResult,
+    Length,
+    Limit,
+    Material,
+    MaterialPage,
+    ModelId,
+    ModelInfo,
+    Name,
+    OAuthTimeout,
+    Offset,
+    Opacity,
+    Origin,
+    Pivot,
+    Pixels,
+    PolygonPoints,
+    Preview,
+    ProviderStatus,
+    Resolution,
+    ScaleFactors,
+    SearchLimit,
+    SearchQuery,
+    Segments,
+    SelectionInfo,
+    SketchfabConnectResult,
+    StudioAngle,
+    StudioRenderResult,
+    StudioSamples,
+    TextureProvider,
+    TextureSearchResult,
+    TextureSource,
+    TexturedMaterial,
+    Transparency,
+    UndoResult,
+    View,
+)
+
+Result = TypeVar("Result", bound=BridgeResult)
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+MAX_IMAGE_BYTES = 4 * 1024 * 1024
+
+READ = ToolAnnotations(read_only_hint=True, open_world_hint=False)
+ADD = ToolAnnotations(
+    read_only_hint=False,
+    destructive_hint=False,
+    idempotent_hint=False,
+    open_world_hint=False,
+)
+CHANGE = ToolAnnotations(
+    read_only_hint=False,
+    destructive_hint=True,
+    idempotent_hint=False,
+    open_world_hint=False,
+)
+CAMERA = ToolAnnotations(
+    read_only_hint=False,
+    destructive_hint=True,
+    idempotent_hint=True,
+    open_world_hint=False,
+)
+EXTERNAL_READ = ToolAnnotations(read_only_hint=True, open_world_hint=True)
+EXTERNAL_ADD = ToolAnnotations(
+    read_only_hint=False,
+    destructive_hint=False,
+    idempotent_hint=False,
+    open_world_hint=True,
+)
+
+
+class Bridge(Protocol):
+    async def call(
+        self, command: str, arguments: dict[str, object]
+    ) -> dict[str, object]: ...
+
+
+def _read_preview_image(preview_path: str, bridge: Bridge) -> bytes | None:
+    candidate = Path(preview_path)
+    try:
+        resolved = candidate.resolve(strict=True)
+        if isinstance(bridge, BridgeClient):
+            render_dir = bridge.render_directory().resolve()
+            if resolved.parent != render_dir:
+                return None
+        if not resolved.is_file() or resolved.suffix.lower() != ".png":
+            return None
+        if resolved.stat().st_size > MAX_IMAGE_BYTES:
+            return None
+        raw = resolved.read_bytes()
+    except OSError:
+        return None
+    if len(raw) > MAX_IMAGE_BYTES or not raw.startswith(PNG_SIGNATURE):
+        return None
+    return raw
+
+
+def create_server(
+    bridge: Bridge | None = None, asset_manager: AssetManager | None = None
+) -> MCPServer:
+    active_bridge = BridgeClient() if bridge is None else bridge
+    if asset_manager is not None:
+        manager = asset_manager
+    else:
+        store = (
+            CredentialStore(active_bridge.state_dir())
+            if isinstance(active_bridge, BridgeClient)
+            else CredentialStore()
+        )
+        manager = AssetManager(store)
+
+    server = MCPServer(
+        "sketchup-mcp",
+        title="SketchUp Desktop",
+        version="0.4.0",
+        instructions=(
+            "Choose Extensions > SketchUp MCP > Start Bridge in SketchUp Desktop. "
+            "Call get_model_info first and use its model_id for subsequent calls. "
+            "If the active model changes, call get_model_info again. All geometry values use millimeters."
+        ),
+    )
+
+    async def invoke(
+        command: str, result_type: type[Result], **arguments: object
+    ) -> Result:
+        try:
+            response = await active_bridge.call(command, arguments)
+        except BridgeError as error:
+            raise ToolError(f"{error.code}: {error.message}") from error
+        try:
+            return result_type.model_validate(response)
+        except ValidationError as error:
+            raise ToolError(
+                f"invalid_bridge_result: SketchUp returned unexpected data for {command}. "
+                "Check the model before retrying."
+            ) from error
+
+    def validate_model(result_type: type[Result], data: object) -> Result:
+        try:
+            return result_type.model_validate(data)
+        except ValidationError as error:
+            raise ToolError(
+                f"invalid_asset_result: Unexpected asset engine response: {error}"
+            ) from error
+
+    async def run_asset_task(fn, *args: object, **kwargs: object):
+        try:
+            return await asyncio.to_thread(fn, *args, **kwargs)
+        except AssetError as error:
+            raise ToolError(f"{error.code}: {error.message}") from error
+
+    @server.tool(annotations=READ)
+    async def get_model_info() -> ModelInfo:
+        """Get the active model's session ID, title, SketchUp version, units, read-only lock, and group edit status."""
+        return await invoke("get_model_info", ModelInfo)
+
+    @server.tool(annotations=READ)
+    async def list_groups(
+        model_id: ModelId, limit: Limit = 50, offset: Offset = 0
+    ) -> GroupPage:
+        """List top-level groups with persistent IDs, materials and world bounds in millimeters."""
+        return await invoke(
+            "list_groups", GroupPage, model_id=model_id, limit=limit, offset=offset
+        )
+
+    @server.tool(annotations=ADD)
+    async def create_box(
+        model_id: ModelId,
+        name: Name,
+        width_mm: Length,
+        depth_mm: Length,
+        height_mm: Length,
+        origin_mm: Origin = ORIGIN_MM,
+    ) -> Group:
+        """Add a top-level box extending from its origin in +X (width), +Y (depth), and +Z (height)."""
+        return await invoke(
+            "create_box",
+            Group,
+            model_id=model_id,
+            name=name,
+            width_mm=width_mm,
+            depth_mm=depth_mm,
+            height_mm=height_mm,
+            origin_mm=list(origin_mm),
+        )
+
+    @server.tool(annotations=ADD)
+    async def create_cylinder(
+        model_id: ModelId,
+        name: Name,
+        radius_mm: Length,
+        height_mm: Length,
+        origin_mm: Origin = ORIGIN_MM,
+        segments: Segments = 32,
+    ) -> Group:
+        """Add a top-level cylinder centered on its base origin and rising along +Z."""
+        return await invoke(
+            "create_cylinder",
+            Group,
+            model_id=model_id,
+            name=name,
+            radius_mm=radius_mm,
+            height_mm=height_mm,
+            origin_mm=list(origin_mm),
+            segments=segments,
+        )
+
+    @server.tool(annotations=ADD)
+    async def create_polygon(
+        model_id: ModelId,
+        name: Name,
+        points_mm: PolygonPoints,
+        height_mm: Length,
+        origin_mm: Origin = ORIGIN_MM,
+    ) -> Group:
+        """Extrude a closed 2D [X, Y] polygon profile along +Z as a top-level solid group."""
+        return await invoke(
+            "create_polygon",
+            Group,
+            model_id=model_id,
+            name=name,
+            points_mm=[list(point) for point in points_mm],
+            height_mm=height_mm,
+            origin_mm=list(origin_mm),
+        )
+
+    @server.tool(annotations=CHANGE)
+    async def move_group(
+        model_id: ModelId, group_id: GroupId, delta_mm: Delta
+    ) -> Group:
+        """Move a top-level group by a relative displacement and return its updated bounds."""
+        return await invoke(
+            "move_group",
+            Group,
+            model_id=model_id,
+            group_id=group_id,
+            delta_mm=list(delta_mm),
+        )
+
+    @server.tool(annotations=CHANGE)
+    async def rotate_group(
+        model_id: ModelId,
+        group_id: GroupId,
+        axis: Axis,
+        angle_deg: AngleDeg,
+        pivot_mm: Pivot | None = None,
+    ) -> Group:
+        """Rotate a top-level group around x, y, or z axis in degrees (defaults to group bounds center)."""
+        payload: dict[str, object] = {
+            "model_id": model_id,
+            "group_id": group_id,
+            "axis": axis,
+            "angle_deg": angle_deg,
+        }
+        if pivot_mm is not None:
+            payload["pivot_mm"] = list(pivot_mm)
+        return await invoke("rotate_group", Group, **payload)
+
+    @server.tool(annotations=CHANGE)
+    async def scale_group(
+        model_id: ModelId,
+        group_id: GroupId,
+        factors: ScaleFactors,
+        pivot_mm: Pivot | None = None,
+    ) -> Group:
+        """Scale a top-level group along [X, Y, Z] around its center or a custom pivot in mm."""
+        payload: dict[str, object] = {
+            "model_id": model_id,
+            "group_id": group_id,
+            "factors": list(factors),
+        }
+        if pivot_mm is not None:
+            payload["pivot_mm"] = list(pivot_mm)
+        return await invoke("scale_group", Group, **payload)
+
+    @server.tool(annotations=ADD)
+    async def duplicate_group(
+        model_id: ModelId,
+        group_id: GroupId,
+        delta_mm: Delta = ORIGIN_MM,
+        count: CopyCount = 1,
+        name_prefix: Name | None = None,
+    ) -> GroupBatch:
+        """Duplicate a top-level group 1-20 times, stepping each copy by delta_mm."""
+        payload: dict[str, object] = {
+            "model_id": model_id,
+            "group_id": group_id,
+            "delta_mm": list(delta_mm),
+            "count": count,
+        }
+        if name_prefix is not None:
+            payload["name_prefix"] = name_prefix
+        return await invoke("duplicate_group", GroupBatch, **payload)
+
+    @server.tool(annotations=CHANGE)
+    async def rename_group(
+        model_id: ModelId, group_id: GroupId, name: Name
+    ) -> Group:
+        """Rename an existing top-level group."""
+        return await invoke(
+            "rename_group", Group, model_id=model_id, group_id=group_id, name=name
+        )
+
+    @server.tool(annotations=CHANGE)
+    async def delete_group(
+        model_id: ModelId, group_id: GroupId
+    ) -> DeletedGroup:
+        """Delete an unlocked top-level group from the active model."""
+        return await invoke(
+            "delete_group", DeletedGroup, model_id=model_id, group_id=group_id
+        )
+
+    @server.tool(annotations=ADD)
+    async def create_material(
+        model_id: ModelId, name: Name, color_hex: Color, opacity: Opacity = 1.0
+    ) -> Material:
+        """Create a named material with #RRGGBB color and opacity from 0 (clear) to 1 (opaque)."""
+        return await invoke(
+            "create_material",
+            Material,
+            model_id=model_id,
+            name=name,
+            color_hex=color_hex,
+            opacity=opacity,
+        )
+
+    @server.tool(annotations=CHANGE)
+    async def apply_material(
+        model_id: ModelId, group_id: GroupId, material_name: Name
+    ) -> Group:
+        """Assign an existing named material to a top-level group."""
+        return await invoke(
+            "apply_material",
+            Group,
+            model_id=model_id,
+            group_id=group_id,
+            material_name=material_name,
+        )
+
+    @server.tool(annotations=READ)
+    async def list_materials(
+        model_id: ModelId, limit: Limit = 50, offset: Offset = 0
+    ) -> MaterialPage:
+        """List materials defined in the active SketchUp model."""
+        return await invoke(
+            "list_materials",
+            MaterialPage,
+            model_id=model_id,
+            limit=limit,
+            offset=offset,
+        )
+
+    @server.tool(annotations=READ)
+    async def get_selection(model_id: ModelId) -> SelectionInfo:
+        """Return top-level groups currently selected by the user in the SketchUp viewport."""
+        return await invoke("get_selection", SelectionInfo, model_id=model_id)
+
+    @server.tool(annotations=CAMERA)
+    async def select_group(
+        model_id: ModelId, group_id: GroupId, zoom: Transparency = False
+    ) -> Group:
+        """Select a top-level group in the viewport and optionally zoom to frame it."""
+        return await invoke(
+            "select_group", Group, model_id=model_id, group_id=group_id, zoom=zoom
+        )
+
+    @server.tool(annotations=CAMERA)
+    async def set_camera(
+        model_id: ModelId,
+        view: View = "isometric",
+        perspective: Transparency = False,
+    ) -> Camera:
+        """Frame the active model from an isometric, front, right or top preset in parallel or perspective mode."""
+        return await invoke(
+            "set_camera",
+            Camera,
+            model_id=model_id,
+            view=view,
+            perspective=perspective,
+        )
+
+    @server.tool(annotations=ADD)
+    async def render_view(
+        model_id: ModelId,
+        width_px: Pixels = 1280,
+        height_px: Pixels = 960,
+        transparent: Transparency = False,
+        include_image: Transparency = True,
+    ) -> CallToolResult:
+        """Export the current SketchUp viewport to a new local PNG and optionally attach the image for inspection."""
+        preview = await invoke(
+            "render_view",
+            Preview,
+            model_id=model_id,
+            width_px=width_px,
+            height_px=height_px,
+            transparent=transparent,
+        )
+        content: list[TextContent | ImageContent] = [
+            TextContent(type="text", text=preview.model_dump_json())
+        ]
+        if include_image:
+            raw = _read_preview_image(preview.path, active_bridge)
+            if raw is not None:
+                content.append(
+                    ImageContent(
+                        type="image",
+                        data=base64.b64encode(raw).decode("ascii"),
+                        mimeType="image/png",
+                    )
+                )
+        return CallToolResult(
+            content=content,
+            structuredContent=preview.model_dump(),
+        )
+
+    @server.tool(annotations=CHANGE)
+    async def undo(model_id: ModelId) -> UndoResult:
+        """Undo the most recent operation in the active SketchUp model."""
+        return await invoke("undo", UndoResult, model_id=model_id)
+
+    @server.tool(annotations=CHANGE)
+    async def run_batch(
+        model_id: ModelId,
+        steps: Annotated[list[BatchStep], Field(min_length=1, max_length=25)],
+        name: Name = "MCP Batch",
+    ) -> BatchResult:
+        """Execute 1-25 modeling commands inside one SketchUp Undo operation. Supports $step_N as group_id."""
+        return await invoke(
+            "run_batch",
+            BatchResult,
+            model_id=model_id,
+            name=name,
+            steps=[step.model_dump() for step in steps],
+        )
+
+    @server.tool(annotations=ADD)
+    async def import_asset(
+        model_id: ModelId,
+        file_path: FilePath,
+        name: Name,
+        origin_mm: Origin = ORIGIN_MM,
+        target_height_mm: Length | None = None,
+        rotation_z_deg: AngleDeg = 0.0,
+    ) -> Group:
+        """Import a local .skp, .glb, .gltf, .dae, .3ds, .stl, or .usdz file as an auto-grounded top-level group."""
+        try:
+            resolved = manager.store.validate_allowed_path(file_path)
+        except AssetError as error:
+            raise ToolError(f"{error.code}: {error.message}") from error
+        payload: dict[str, object] = {
+            "model_id": model_id,
+            "file_path": str(resolved),
+            "name": name,
+            "origin_mm": list(origin_mm),
+            "rotation_z_deg": rotation_z_deg,
+        }
+        if target_height_mm is not None:
+            payload["target_height_mm"] = target_height_mm
+        return await invoke("import_asset", Group, **payload)
+
+    @server.tool(annotations=ADD)
+    async def create_textured_material(
+        model_id: ModelId,
+        name: Name,
+        diffuse_path: FilePath,
+        width_mm: Length = 1000.0,
+        height_mm: Length = 1000.0,
+        normal_path: FilePath | None = None,
+        roughness_path: FilePath | None = None,
+        ao_path: FilePath | None = None,
+        metallic_path: FilePath | None = None,
+        opacity: Opacity = 1.0,
+        overwrite: Transparency = False,
+    ) -> TexturedMaterial:
+        """Create a textured material (and native PBR maps on SketchUp 2025+) from local JPG/PNG images."""
+        payload: dict[str, object] = {
+            "model_id": model_id,
+            "name": name,
+            "diffuse_path": diffuse_path,
+            "width_mm": width_mm,
+            "height_mm": height_mm,
+            "opacity": opacity,
+            "overwrite": overwrite,
+        }
+        for key, value in (
+            ("normal_path", normal_path),
+            ("roughness_path", roughness_path),
+            ("ao_path", ao_path),
+            ("metallic_path", metallic_path),
+        ):
+            if value is not None:
+                payload[key] = value
+        return await invoke("create_textured_material", TexturedMaterial, **payload)
+
+    @server.tool(annotations=CHANGE)
+    async def configure_asset_providers(
+        poly_pizza_api_key: str | None = None,
+        sketchfab_client_id: str | None = None,
+        sketchfab_client_secret: str | None = None,
+        sketchfab_access_token: str | None = None,
+        sketchfab_refresh_token: str | None = None,
+        add_local_dir: str | None = None,
+        remove_local_dir: str | None = None,
+        clear_sketchfab_tokens: Transparency = False,
+    ) -> ProviderStatus:
+        """Save or inspect persistent credentials and local asset library folders in %LOCALAPPDATA%\\BimaSketchUpMCP."""
+        status = await run_asset_task(
+            manager.store.configure,
+            poly_pizza_api_key=poly_pizza_api_key,
+            sketchfab_client_id=sketchfab_client_id,
+            sketchfab_client_secret=sketchfab_client_secret,
+            sketchfab_access_token=sketchfab_access_token,
+            sketchfab_refresh_token=sketchfab_refresh_token,
+            add_local_dir=add_local_dir,
+            remove_local_dir=remove_local_dir,
+            clear_sketchfab_tokens=clear_sketchfab_tokens,
+        )
+        return validate_model(ProviderStatus, status)
+
+    @server.tool(annotations=EXTERNAL_ADD)
+    async def connect_sketchfab(
+        timeout_sec: OAuthTimeout = 180,
+    ) -> SketchfabConnectResult:
+        """Open Sketchfab OAuth 2.0 login once in the browser and persist auto-refreshing tokens locally."""
+        connected = await run_asset_task(
+            manager.connect_sketchfab_oauth, timeout_sec=timeout_sec
+        )
+        return validate_model(SketchfabConnectResult, connected)
+
+    @server.tool(annotations=EXTERNAL_READ)
+    async def search_3d_assets(
+        query: SearchQuery,
+        provider: AssetProvider = "all",
+        limit: SearchLimit = 10,
+    ) -> AssetSearchResult:
+        """Search 3D models across local folders, Poly Haven (CC0), Poly Pizza, and Sketchfab."""
+        result = await run_asset_task(manager.search_3d_assets, query, provider, limit)
+        return validate_model(AssetSearchResult, result)
+
+    @server.tool(annotations=EXTERNAL_ADD)
+    async def import_3d_asset(
+        model_id: ModelId,
+        provider: AssetSource,
+        asset_id: AssetId,
+        name: Name,
+        origin_mm: Origin = ORIGIN_MM,
+        target_height_mm: Length | None = None,
+        rotation_z_deg: AngleDeg = 0.0,
+        resolution: Resolution = "1k",
+    ) -> ImportedAssetResult:
+        """Download, pack (.gltf -> .glb), cache, and import a 3D asset into the active SketchUp model."""
+        cached_path = await run_asset_task(
+            manager.prepare_3d_asset, provider, asset_id, resolution
+        )
+        payload: dict[str, object] = {
+            "model_id": model_id,
+            "file_path": str(cached_path),
+            "name": name,
+            "origin_mm": list(origin_mm),
+            "rotation_z_deg": rotation_z_deg,
+        }
+        if target_height_mm is not None:
+            payload["target_height_mm"] = target_height_mm
+        group = await invoke("import_asset", Group, **payload)
+        return validate_model(
+            ImportedAssetResult,
+            {
+                "provider": provider,
+                "asset_id": asset_id,
+                "cached_path": str(cached_path),
+                "group": group.model_dump(),
+            },
+        )
+
+    @server.tool(annotations=EXTERNAL_READ)
+    async def search_textures(
+        query: SearchQuery,
+        provider: TextureProvider = "all",
+        limit: SearchLimit = 10,
+    ) -> TextureSearchResult:
+        """Search CC0 PBR surface textures across Poly Haven and ambientCG."""
+        result = await run_asset_task(manager.search_textures, query, provider, limit)
+        return validate_model(TextureSearchResult, result)
+
+    @server.tool(annotations=EXTERNAL_ADD)
+    async def apply_external_texture(
+        model_id: ModelId,
+        provider: TextureSource,
+        asset_id: AssetId,
+        group_id: GroupId | None = None,
+        material_name: Name | None = None,
+        width_mm: Length | None = None,
+        height_mm: Length | None = None,
+        resolution: Resolution = "1k",
+    ) -> AppliedTextureResult:
+        """Download CC0 PBR texture maps, create the material in SketchUp, and optionally apply it to a group."""
+        prepared = await run_asset_task(
+            manager.prepare_texture, provider, asset_id, resolution
+        )
+        resolved_name = (material_name or f"{provider}_{asset_id}")[:80]
+        resolved_w = float(width_mm if width_mm is not None else prepared["width_mm"])
+        resolved_h = float(height_mm if height_mm is not None else prepared["height_mm"])
+
+        mat_payload: dict[str, object] = {
+            "model_id": model_id,
+            "name": resolved_name,
+            "diffuse_path": str(prepared["diffuse_path"]),
+            "width_mm": resolved_w,
+            "height_mm": resolved_h,
+            "opacity": 1.0,
+            "overwrite": True,
+        }
+        for key in ("normal_path", "roughness_path", "ao_path", "metallic_path"):
+            val = prepared.get(key)
+            if isinstance(val, str) and val:
+                mat_payload[key] = val
+
+        material = await invoke("create_textured_material", TexturedMaterial, **mat_payload)
+        applied_group = None
+        if group_id is not None:
+            applied_group = await invoke(
+                "apply_material",
+                Group,
+                model_id=model_id,
+                group_id=group_id,
+                material_name=material.name,
+            )
+
+        return validate_model(
+            AppliedTextureResult,
+            {
+                "provider": provider,
+                "asset_id": asset_id,
+                "material": material.model_dump(),
+                "group": applied_group.model_dump() if applied_group is not None else None,
+                "maps": {
+                    key: prepared.get(key)  # type: ignore[misc]
+                    for key in (
+                        "diffuse_path",
+                        "normal_path",
+                        "roughness_path",
+                        "ao_path",
+                        "metallic_path",
+                    )
+                },
+            },
+        )
+
+    @server.tool(annotations=READ)
+    async def export_model(
+        model_id: ModelId, format: ExportFormat = "usdz"
+    ) -> ExportResult:
+        """Export the active SketchUp model silently to .usdz, .obj, .fbx, or .dae inside the local MCP folder."""
+        return await invoke("export_model", ExportResult, model_id=model_id, format=format)
+
+    @server.tool(annotations=ADD)
+    async def render_studio_cycles(
+        model_id: ModelId,
+        width_px: Pixels = 1920,
+        height_px: Pixels = 1080,
+        samples: StudioSamples = 96,
+        angle: StudioAngle = "hero",
+        format: ExportFormat = "usdz",
+        include_image: Transparency = True,
+    ) -> CallToolResult:
+        """Export the active SketchUp model and render a photorealistic Cycles studio shot using Blender + GPU."""
+        exported = await invoke("export_model", ExportResult, model_id=model_id, format=format)
+        renders_dir = (
+            active_bridge.render_directory()
+            if isinstance(active_bridge, BridgeClient)
+            else manager.store.root() / "renders"
+        )
+        render_data = await run_asset_task(
+            render_scene_cycles,
+            scene_path=Path(exported.path),
+            renders_dir=renders_dir,
+            manager=manager,
+            width_px=width_px,
+            height_px=height_px,
+            samples=samples,
+            angle=angle,
+        )
+        studio = validate_model(StudioRenderResult, render_data)
+        content: list[TextContent | ImageContent] = [
+            TextContent(type="text", text=studio.model_dump_json())
+        ]
+        if include_image:
+            raw = _read_preview_image(studio.path, active_bridge)
+            if raw is not None:
+                content.append(
+                    ImageContent(
+                        type="image",
+                        data=base64.b64encode(raw).decode("ascii"),
+                        mimeType="image/png",
+                    )
+                )
+        return CallToolResult(content=content, structuredContent=studio.model_dump())
+
+    return server
+
+
+def main() -> None:
+    create_server().run(transport="stdio")

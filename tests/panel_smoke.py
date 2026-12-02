@@ -1,0 +1,193 @@
+"""Run the real panel assets in Chromium with simulated SketchUp callbacks."""
+
+import argparse
+from pathlib import Path
+
+from playwright.sync_api import Page, expect, sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+PANEL = ROOT / "extension" / "luciansvon_sketchup_mcp" / "panel" / "index.html"
+HOST = ROOT / "tests" / "fixtures" / "panel_host.js"
+
+
+def exercise(page: Page, output: Path) -> None:
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on(
+        "console",
+        lambda message: (
+            errors.append(message.text) if message.type == "error" else None
+        ),
+    )
+    page.add_init_script(path=HOST)
+    page.goto(PANEL.as_uri())
+    expect(page.locator("#model-label")).to_have_text("Model uji · mm")
+
+    connection = page.locator("#connection")
+    expect(connection).to_have_attribute("aria-pressed", "false")
+    connection.click()
+    expect(connection).to_have_attribute("aria-pressed", "true")
+
+    readonly = page.locator("#readonly-toggle")
+    expect(readonly).to_have_attribute("aria-pressed", "false")
+    readonly.click()
+    expect(readonly).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("#readonly-text")).to_have_text("Hanya lihat")
+    readonly.click()
+    expect(readonly).to_have_attribute("aria-pressed", "false")
+
+    command = page.get_by_role("textbox", name="Perintah")
+    help_toggle = page.locator("#command-help summary")
+    help_toggle.focus()
+    help_toggle.press("Enter")
+    expect(page.get_by_text("Format perintah")).to_be_visible()
+    help_toggle.press("Escape")
+    expect(page.get_by_text("Format perintah")).to_be_hidden()
+    command.fill("contoh tidak didukung")
+    command.press("Enter")
+    expect(
+        page.get_by_role("status").filter(has_text="Perintah belum dikenali")
+    ).to_be_visible()
+
+    page.get_by_role("button", name="Balok", exact=True).click()
+    expect(command).to_be_focused()
+    expect(command).to_have_value("Buat balok 600 x 350 x 25")
+    command.press("Enter")
+    expect(page.locator('#activity [data-state="pending"]')).to_contain_text(
+        "Menjalankan"
+    )
+    expect(page.locator('#activity [data-state="done"]')).to_contain_text("ID 42")
+
+    page.get_by_role("button", name="Material", exact=True).click()
+    page.get_by_role("button", name="Jalankan").click()
+    expect(page.locator('#activity [data-state="done"]').first).to_contain_text(
+        "#A66C47"
+    )
+
+    # Simulate live external AI command notification pushed from Ruby.
+    page.evaluate(
+        """() => window.BimaSketPanel.pushActivity({
+            command: "create_cylinder",
+            arguments: { name: "Kaki" },
+            result: { id: "44", name: "Kaki", material: null, bounds_mm: { min: [0,0,0], max: [60,60,420] } },
+            error: null
+        })"""
+    )
+    expect(page.locator("#activity .source-tag").first).to_have_text("AI")
+
+    page.locator("h2").first.click()
+    page.mouse.move(401, 635)
+    assert page.locator("#composer").evaluate(
+        "(composer) => composer.style.getPropertyValue('--glass-x').endsWith('%')"
+    )
+    assert page.locator("#composer").evaluate(
+        "(composer) => getComputedStyle(composer).backdropFilter.includes('blur(22px)')"
+    )
+    page.screenshot(path=output / "panel-aksi.png", animations="disabled")
+
+    command.fill("Pasang material Kayu ke 9000")
+    command.press("Enter")
+    expect(page.locator('#activity [data-state="error"]')).to_contain_text(
+        "Grup atau material yang diminta tidak ditemukan"
+    )
+    page.get_by_role("button", name="Batal", exact=True).click()
+    expect(page.locator('#activity [data-state="done"]').first).to_contain_text(
+        "Langkah terakhir dibatalkan"
+    )
+    command.fill("")
+    page.get_by_role("button", name="PNG", exact=True).click()
+    expect(command).to_have_value("Render preview")
+    command.fill("")
+
+    page.get_by_role("button", name="Model", exact=True).click()
+    expect(page.locator("#model")).to_be_visible()
+    expect(page.locator("#group-list li")).to_have_count(1)
+    page.get_by_role("button", name="Muat berikutnya").click()
+    expect(page.locator("#group-list li")).to_have_count(2)
+    page.screenshot(path=output / "panel-model.png", animations="disabled")
+    page.get_by_role("button", name="Sorot").first.click()
+    expect(page.locator("#refresh-groups")).to_be_enabled()
+    page.get_by_role("button", name="Muat ulang").click()
+    expect(page.locator("#group-list li")).to_have_count(1)
+
+    page.get_by_role("button", name="Preview", exact=True).click()
+    expect(page.get_by_text("Belum ada preview.")).to_be_visible()
+    page.get_by_role("button", name="Render PNG").click()
+    expect(page.locator("#preview-image")).to_be_visible()
+    expect(page.locator("#preview-path")).to_have_value(
+        "C:/Example/renders/preview.png"
+    )
+    page.get_by_role("button", name="Salin jalur").click()
+    expect(page.get_by_role("status")).to_be_visible()
+    page.screenshot(path=output / "panel-preview.png", animations="disabled")
+    assert page.locator("#preview-image").evaluate(
+        "(image) => image.complete && image.naturalWidth > 0"
+    )
+    assert not errors, errors
+    print(
+        "PASS panel actions, read-only toggle, AI stream, keyboard, connection toggle, group quick actions, copy path, and PNG."
+    )
+
+
+def check_layout(page: Page) -> None:
+    page.add_init_script(path=HOST)
+    page.goto(PANEL.as_uri())
+    expect(page.locator("#model-label")).to_have_text("Model uji · mm")
+    assert page.locator(".rail-indicator").evaluate(
+        "(marker) => getComputedStyle(marker).transitionDuration === '0s'"
+    )
+    for width in (360, 445, 640, 900):
+        page.set_viewport_size({"width": width, "height": 560})
+        for button in page.locator("[data-view]").all():
+            button.click()
+            assert page.evaluate(
+                """() => [document.documentElement, ...document.querySelectorAll('.page:not([hidden])')]
+                .every(element => element.scrollWidth <= element.clientWidth)"""
+            ), (width, button.inner_text())
+    print(
+        "PASS all three views at 360, 445, 640 and 900 px. Reduced Motion removes the tab transition."
+    )
+
+
+def check_accessibility(page: Page, axe: Path) -> None:
+    page.evaluate(axe.read_text(encoding="utf-8"))
+    for route in ("actions", "model", "preview"):
+        page.locator(f'button[data-view="{route}"]').click()
+        report = page.evaluate(
+            """async () => {
+                const result = await axe.run({runOnly: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']});
+                return {
+                    violations: result.violations.map(item => [item.id, item.nodes.map(node => node.target)]),
+                    review: result.incomplete.map(item => item.id),
+                };
+            }"""
+        )
+        assert not report["violations"], (route, report)
+        print(
+            f"PASS axe WCAG A/AA checks for {route}; manual checks: {report['review']}."
+        )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--browser", type=Path, required=True)
+    parser.add_argument("--output", type=Path, default=ROOT / ".artifacts" / "panel")
+    parser.add_argument(
+        "--axe", type=Path, help="Optional local axe-core minified script"
+    )
+    args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=True)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=args.browser)
+        print("Chromium " + browser.version)
+        desktop = browser.new_page(viewport={"width": 640, "height": 700})
+        exercise(desktop, args.output)
+        if args.axe:
+            check_accessibility(desktop, args.axe)
+        reduced = browser.new_page(reduced_motion="reduce")
+        check_layout(reduced)
+        browser.close()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
+  <title>SketchUp MCP</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="panel.js" defer></script>
+</head>
+<body>
+  <div class="shell">
+    <aside class="rail">
+      <div class="rail-mark" aria-hidden="true"><i></i><i></i><i></i></div>
+      <nav class="rail-nav" aria-label="Ruang kerja">
+        <span id="rail-indicator" class="rail-indicator" aria-hidden="true"></span>
+        <button type="button" data-view="actions" aria-controls="actions" aria-current="page">
+          <span class="glyph glyph-prompt" aria-hidden="true"></span>Aksi
+        </button>
+        <button type="button" data-view="model" aria-controls="model">
+          <span class="glyph glyph-model" aria-hidden="true"></span>Model
+        </button>
+        <button type="button" data-view="preview" aria-controls="preview">
+          <span class="glyph glyph-preview" aria-hidden="true"></span>Preview
+        </button>
+      </nav>
+    </aside>
+    <main class="workbench">
+      <header class="bar">
+        <div class="title-stack">
+          <h1>SketchUp MCP</h1>
+          <p id="model-label" class="model-label" aria-live="polite">Memeriksa model…</p>
+        </div>
+        <div class="bar-controls">
+          <button id="readonly-toggle" type="button" class="bar-chip" aria-pressed="false" disabled>
+            <span class="chip-dot" aria-hidden="true"></span>
+            <span id="readonly-text">Mode ubah</span>
+          </button>
+          <button id="connection" type="button" class="connection" aria-pressed="false" disabled>
+            <span class="connection-dot" aria-hidden="true"></span>
+            <span id="connection-text">MCP nonaktif</span>
+          </button>
+        </div>
+      </header>
+      <div id="notice" class="notice" role="status" hidden></div>
+      <section id="actions" class="page action-page" aria-labelledby="actions-title">
+        <div class="page-top">
+          <h2 id="actions-title">Aktivitas model</h2>
+          <p>Perintah dari panel maupun asisten AI tampil langsung di sini.</p>
+        </div>
+        <p id="activity-empty" class="empty-row">Pilih Balok untuk mengisi perintah pertama, atau aktifkan MCP untuk menerima perintah AI.</p>
+        <ol id="activity" class="activity" aria-live="polite" aria-relevant="additions text"></ol>
+      </section>
+      <section id="model" class="page" aria-labelledby="model-title" hidden>
+        <div class="page-top page-top-row">
+          <div>
+            <h2 id="model-title">Grup model</h2>
+            <p>Grup tingkat teratas di dokumen aktif.</p>
+          </div>
+          <button type="button" id="refresh-groups" class="secondary">Muat ulang</button>
+        </div>
+        <p id="groups-meta" class="empty-row" role="status">Membaca grup…</p>
+        <ul id="group-list" class="group-list" aria-label="Daftar grup"></ul>
+        <button type="button" id="more-groups" class="secondary more-groups" hidden>Muat berikutnya</button>
+      </section>
+      <section id="preview" class="page" aria-labelledby="preview-title" hidden>
+        <div class="page-top page-top-row">
+          <div>
+            <h2 id="preview-title">Preview</h2>
+            <p>Ambil gambar dari kamera aktif.</p>
+          </div>
+          <button type="button" id="render-preview" class="secondary">Render PNG</button>
+        </div>
+        <figure class="preview-frame">
+          <div id="preview-empty" class="preview-empty">
+            <span class="glyph glyph-preview" aria-hidden="true"></span>
+            <span>Belum ada preview.</span>
+          </div>
+          <img id="preview-image" width="1280" height="960" alt="Pratinjau model SketchUp yang dirender" hidden>
+        </figure>
+        <div id="preview-file" class="preview-file" hidden>
+          <label for="preview-path" id="preview-size">File PNG</label>
+          <div class="preview-path-row">
+            <input id="preview-path" class="path" type="text" readonly>
+            <button type="button" id="copy-path" class="secondary">Salin jalur</button>
+          </div>
+        </div>
+      </section>
+      <div id="dock" class="dock">
+        <form id="composer" class="composer">
+          <div class="shortcuts" role="group" aria-label="Contoh siap pakai">
+            <button type="button" data-command="Buat balok 600 x 350 x 25" title="Isi contoh perintah balok">
+              <span class="glyph glyph-box" aria-hidden="true"></span>Balok
+            </button>
+            <button type="button" data-command="Buat silinder 32 x 180" title="Isi contoh perintah silinder">
+              <span class="glyph glyph-cylinder" aria-hidden="true"></span>Silinder
+            </button>
+            <button type="button" data-command="Buat material Kayu #A66C47" title="Isi contoh perintah material">
+              <span class="glyph glyph-swatch" aria-hidden="true"></span>Material
+            </button>
+            <button type="button" data-command="Render preview" title="Isi perintah render PNG">
+              <span class="glyph glyph-preview" aria-hidden="true"></span>PNG
+            </button>
+            <button type="button" id="undo-quick" class="shortcut-undo" title="Batalkan langkah terakhir di SketchUp">
+              <span class="glyph glyph-undo" aria-hidden="true"></span>Batal
+            </button>
+          </div>
+          <div class="composer-top">
+            <label for="prompt">Perintah</label>
+            <details id="command-help" class="help">
+              <summary>Contoh</summary>
+              <div class="help-panel">
+                <strong>Format perintah</strong>
+                <p>Buat balok 600 x 350 x 25 [di 0 x 0 x 0]</p>
+                <p>Buat silinder 32 x 180 (jari-jari x tinggi)</p>
+                <p>Geser 42 15 x 0 x 0 · Putar 42 z 45</p>
+                <p>Gandakan 42 200 x 0 x 0 x 3 · Hapus 42</p>
+                <p>Buat material Kayu #A66C47 [opasitas 0.8]</p>
+                <p>Pasang material Kayu ke 42</p>
+                <p>Kamera isometrik [perspektif] · Render preview · Batal</p>
+              </div>
+            </details>
+          </div>
+          <div class="composer-row">
+            <input id="prompt" name="prompt" type="text" autocomplete="off" maxlength="235" placeholder="Contoh: Buat balok 600 x 350 x 25" required>
+            <button id="run" class="primary" type="submit">Jalankan</button>
+          </div>
+        </form>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

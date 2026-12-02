@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "required_files": [
+    "README.md",
+    "AGENTS.md",
+    "ARCHITECTURE.md",
+    "DESIGN.md",
+    "HANDOFF.md",
+    "docs/RESEARCH.md",
+    "docs/UI-REVIEW.md",
+    "docs/VERIFICATION.md",
+    "extension/luciansvon_sketchup_mcp.rb",
+    "server/pyproject.toml",
+    "server/uv.lock",
+    ".gitattributes",
+    ".gitignore",
+    ".bima/audit.json",
+    ".github/workflows/bima-shared-audit.yml"
+  ],
+  "max_file_bytes": 1048576
+}
