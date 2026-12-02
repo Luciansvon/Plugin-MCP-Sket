@@ -71,6 +71,14 @@ module Luciansvon
 
       def execute_bridge_command(handler, command, arguments, renders_dir)
         result = handler.call(command, arguments, render_directory: renders_dir)
+        if command == 'push_render_preview'
+          @panel&.push_preview(result, renders_dir)
+        elsif command == 'render_view'
+          @panel&.push_preview(
+            result.merge('stage' => 'done', 'progress' => 100, 'label' => 'Pratinjau SketchUp'),
+            renders_dir
+          )
+        end
         notify_panel_activity(command, arguments, result: result)
         result
       rescue CommandError => error
@@ -80,6 +88,7 @@ module Luciansvon
 
       def notify_panel_activity(command, arguments, result: nil, error: nil)
         return if command == 'get_model_info' || command == 'list_groups'
+        return if command == 'push_render_preview' && error.nil? && result&.fetch('stage', nil) != 'done'
 
         @panel&.push_activity(command, arguments, result: result, error: error)
       rescue StandardError

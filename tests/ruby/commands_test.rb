@@ -360,6 +360,16 @@ class CommandsTest < Minitest::Test
       exported = @commands.call('export_model', { 'model_id' => @id, 'format' => 'usdz' }, render_directory: directory)
       assert_equal 'usdz', exported.fetch('format')
       assert_equal 8, exported.fetch('bytes')
+
+      stream_png = File.join(directory, 'draft.png')
+      File.binwrite(stream_png, png(128, 128))
+      preview_ack = @commands.call(
+        'push_render_preview',
+        { 'model_id' => @id, 'stage' => 'rendering', 'progress' => 35, 'label' => 'Sudut 1', 'path' => stream_png },
+        render_directory: directory
+      )
+      assert_equal true, preview_ack.fetch('shown')
+      assert_equal 35, preview_ack.fetch('progress')
     end
   end
 

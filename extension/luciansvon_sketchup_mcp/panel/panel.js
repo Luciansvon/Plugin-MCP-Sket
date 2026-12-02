@@ -34,6 +34,7 @@ const commandLabels = {
   list_materials: "Daftar material",
   import_asset: "Impor aset 3D",
   export_model: "Ekspor model 3D",
+  push_render_preview: "Pratinjau render studio",
   get_selection: "Baca pilihan layar",
   select_group: "Sorot grup",
   set_camera: "Atur kamera",
@@ -66,6 +67,8 @@ let model = null;
 let running = false;
 let groupsLoading = false;
 let nextOffset = null;
+const galleryShots = [];
+let activeShotIndex = -1;
 
 window.BimaSketPanel = Object.freeze({
   receive(response) {
@@ -91,6 +94,39 @@ window.BimaSketPanel = Object.freeze({
     }
     if (command === "render_view" && entry.result) showPreview(entry.result);
     complete("done", resultText(command, entry.result || {}));
+  },
+  pushPreview(payload) {
+    if (!payload) return;
+    showPage("preview", false);
+    const stage = payload.stage || "done";
+    const progress = Math.max(0, Math.min(100, Number(payload.progress || 0)));
+    const label = payload.label || "Render studio";
+    const box = byId("render-progress");
+    const track = box?.querySelector(".progress-track");
+
+    if (box && stage === "rendering") {
+      box.hidden = false;
+      byId("render-progress-label").textContent = label;
+      byId("render-progress-pct").textContent = progress + "%";
+      byId("render-progress-bar").style.width = progress + "%";
+      if (track) track.setAttribute("aria-valuenow", String(progress));
+    } else if (box) {
+      box.hidden = true;
+    }
+
+    if (payload.path || payload.image_base64 || payload.png_base64) {
+      showPreview(payload);
+      if (stage === "done" && (payload.image_base64 || payload.png_base64)) {
+        addGalleryShot({
+          label,
+          path: payload.path || "",
+          width_px: payload.width_px || 1280,
+          height_px: payload.height_px || 960,
+          image_base64: payload.image_base64 || payload.png_base64,
+          mime_type: payload.mime_type || "image/png",
+        });
+      }
+    }
   },
 });
 
@@ -281,6 +317,7 @@ function resultText(command, result) {
   if (command === "create_material") return result.name + " · " + result.color_hex;
   if (command === "create_textured_material") return result.name + (result.pbr ? " · PBR" : " · Tekstur");
   if (command === "export_model") return (result.format || "3D").toUpperCase() + " · tersimpan";
+  if (command === "push_render_preview") return (result.label || "Render studio") + " · " + (result.progress || 0) + "%";
   if (command === "render_view") return result.width_px + " × " + result.height_px + " px · PNG tersimpan";
   if (command === "delete_group") return "Grup ID " + result.id + " dihapus";
   if (command === "duplicate_group") return (result.groups?.length || 0) + " salinan dibuat";
@@ -331,15 +368,54 @@ async function runCommand(command, args, title) {
 function showPreview(result) {
   const image = byId("preview-image");
   const placeholder = byId("preview-empty");
-  image.width = result.width_px;
-  image.height = result.height_px;
-  image.hidden = !result.png_base64;
-  placeholder.hidden = !!result.png_base64;
-  if (result.png_base64) image.src = "data:image/png;base64," + result.png_base64;
-  else placeholder.lastElementChild.textContent = "PNG tersimpan. Buka file dari lokasi di bawah.";
-  byId("preview-path").value = result.path;
-  byId("preview-size").textContent = "PNG · " + result.width_px + " × " + result.height_px + " px";
-  byId("preview-file").hidden = false;
+  const encoded = result.image_base64 || result.png_base64;
+  const mime = result.mime_type || "image/png";
+  const widthPx = result.width_px || 1280;
+  const heightPx = result.height_px || 960;
+  image.width = widthPx;
+  image.height = heightPx;
+  image.hidden = !encoded;
+  placeholder.hidden = !!encoded;
+  if (encoded) image.src = "data:" + mime + ";base64," + encoded;
+  else placeholder.lastElementChild.textContent = "Gambar tersimpan. Buka file dari lokasi di bawah.";
+  byId("preview-path").value = result.path || "";
+  const fmt = mime === "image/jpeg" ? "JPEG" : "PNG";
+  byId("preview-size").textContent = fmt + " · " + widthPx + " × " + heightPx + " px";
+  byId("preview-file").hidden = !result.path;
+}
+
+function addGalleryShot(shot) {
+  const existing = galleryShots.findIndex((item) => item.path && item.path === shot.path);
+  if (existing >= 0) {
+    galleryShots[existing] = shot;
+    activeShotIndex = existing;
+  } else {
+    galleryShots.unshift(shot);
+    if (galleryShots.length > 8) galleryShots.pop();
+    activeShotIndex = 0;
+  }
+  renderGallery();
+}
+
+function renderGallery() {
+  const strip = byId("preview-gallery");
+  if (!strip) return;
+  strip.replaceChildren();
+  strip.hidden = galleryShots.length < 2;
+  if (strip.hidden) return;
+  galleryShots.forEach((shot, index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "gallery-chip";
+    button.setAttribute("aria-pressed", String(index === activeShotIndex));
+    button.textContent = shot.label || ("Sudut " + (index + 1));
+    button.addEventListener("click", () => {
+      activeShotIndex = index;
+      showPreview(shot);
+      renderGallery();
+    });
+    strip.append(button);
+  });
 }
 
 function prefillComposer(text) {

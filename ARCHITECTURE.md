@@ -1,8 +1,8 @@
 # Arsitektur Plugin MCP SketchUp
 
-## Scope v0.4
+## Scope v0.5
 
-Targetnya SketchUp Desktop 2023+ di Windows (dukungan penuh impor `.glb` bawaan dan material PBR Metallic-Roughness tersedia mulai SketchUp 2025/2027). Asisten dapat membaca model dan pilihan layar aktif, membuat bentuk dasar maupun bentuk poligon bebas, mengubah posisi/rotasi/skala/nama/salinan grup, menghapus grup, mengatur material warna maupun material tekstur PBR, mencari serta mengimpor aset 3D dan tekstur PBR otomatis dari **Poly Haven**, **ambientCG**, **Poly Pizza**, **Sketchfab** (OAuth 2.0 resmi), dan pustaka lokal (`.skp`/`.glb`/`.dae`/`.3ds`/`.stl`/`.usdz`), mengatur kamera, mengekspor pratinjau viewport maupun mengekspor scene untuk render fotorealistis otomatis **Blender Cycles GPU**, membatalkan langkah terakhir, serta menjalankan perintah paket dalam satu operasi Undo.
+Targetnya SketchUp Desktop 2023+ di Windows (dukungan penuh impor `.glb` bawaan dan material PBR Metallic-Roughness tersedia mulai SketchUp 2025/2027). Asisten dapat membaca model dan pilihan layar aktif, membuat bentuk dasar maupun bentuk poligon bebas, mengubah posisi/rotasi/skala/nama/salinan grup, menghapus grup, mengatur material warna maupun material tekstur PBR, mencari serta mengimpor aset 3D dan tekstur PBR otomatis dari **Poly Haven**, **ambientCG**, **Poly Pizza**, **Sketchfab** (OAuth 2.0 resmi), dan pustaka lokal (`.skp`/`.glb`/`.dae`/`.3ds`/`.stl`/`.usdz`), mengatur kamera, mengekspor pratinjau viewport maupun mengekspor scene untuk render fotorealistis otomatis **Blender Cycles GPU** (`AgX`, mikro-bevel, kaca arsitektural, Depth of Field optik, multi-sudut fokus produk utama) sambil mengirim pratinjau bertahap dan galeri sudut langsung ke Panel **Preview**, membatalkan langkah terakhir, serta menjalankan perintah paket dalam satu operasi Undo.
 
 | Tool | Aksi |
 | --- | --- |
@@ -17,7 +17,8 @@ Targetnya SketchUp Desktop 2023+ di Windows (dukungan penuh impor `.glb` bawaan 
 | `search_3d_assets`, `import_3d_asset` | Cari model 3D lintas Poly Haven, Poly Pizza, Sketchfab, dan folder lokal, kemas `.gltf` menjadi `.glb`, lalu impor ke SketchUp. |
 | `search_textures`, `apply_external_texture` | Cari dan unduh paket tekstur PBR CC0 dari Poly Haven atau ambientCG, buat material PBR skala milimeter, lalu pasang ke grup opsional. |
 | `get_selection`, `select_group` | Baca grup yang sedang dipilih pengguna di layar SketchUp atau sorot grup tertentu. |
-| `set_camera`, `render_view`, `render_studio_cycles` | Atur kamera, ekspor pratinjau cepat PNG, atau render fotorealistis kualitas studio lewat **Blender Cycles GPU** + HDRI + pencahayaan tiga titik. |
+| `set_camera`, `render_view`, `push_render_preview` | Atur kamera, ekspor pratinjau cepat PNG, atau kirim progres serta gambar pratinjau langsung ke tab **Preview** di panel SketchUp. |
+| `render_studio_cycles`, `render_studio_gallery` | Render foto fotorealistis fokus produk utama (1 sudut atau galeri multi-sudut: `hero`, `left`, `front`, `detail_chair`, `detail_desk`, `isometric`) memakai **Blender Cycles GPU (`AgX`)** sambil menayangkan progres dan pratinjau langsung di panel. |
 | `undo`, `run_batch` | Batalkan aksi terakhir atau jalankan 1–25 perintah dalam satu langkah Undo (mendukung rujukan `$step_N`). |
 
 ## Struktur project

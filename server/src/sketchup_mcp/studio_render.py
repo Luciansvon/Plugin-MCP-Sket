@@ -9,14 +9,15 @@ import secrets
 import shutil
 import subprocess
 import tempfile
-import urllib.parse
+from collections.abc import Callable
 from pathlib import Path
 
 from .assets import POLYHAVEN_API, AssetManager, _write_atomic
-from .credentials import AssetError, CredentialStore
+from .credentials import AssetError
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 DEFAULT_HDRI_ID = "brown_photostudio_02"
+SAMPLE_RE = re.compile(r"Sample\s+(\d+)\s*/\s*(\d+)")
 BLENDER_SEARCH_PATHS = (
     Path(r"C:\Program Files\Blender Foundation\Blender 5.1\blender.exe"),
     Path(r"C:\Program Files\Blender Foundation\Blender 5.0\blender.exe"),
@@ -24,6 +25,8 @@ BLENDER_SEARCH_PATHS = (
     Path(r"C:\Program Files\Blender Foundation\Blender 4.3\blender.exe"),
     Path(r"C:\Program Files\Blender Foundation\Blender 4.2\blender.exe"),
 )
+
+ProgressCallback = Callable[[str, int, str, str | None, int | None, int | None], None]
 
 BLENDER_WORKER_SCRIPT = r'''
 import json
@@ -56,60 +59,254 @@ else:
 
 bpy.context.view_layer.update()
 depsgraph = bpy.context.evaluated_depsgraph_get()
-meshes = [
+visible_meshes = [
     obj for obj in bpy.context.scene.objects
     if obj.type == "MESH" and obj.visible_get()
 ]
-if not meshes:
-    meshes = [obj for obj in bpy.context.scene.objects if obj.type == "MESH"]
-if not meshes:
+if not visible_meshes:
+    visible_meshes = [obj for obj in bpy.context.scene.objects if obj.type == "MESH"]
+if not visible_meshes:
     raise RuntimeError("No 3D mesh objects found after importing scene.")
 
-# Compute overall bounding box strictly from visible scene meshes (excludes hidden USD prototypes)
-mins = [float("inf")] * 3
-maxs = [float("-inf")] * 3
-for obj in meshes:
-    eo = obj.evaluated_get(depsgraph)
-    mat = eo.matrix_world
-    for corner in eo.bound_box:
-        world_pt = mat @ Vector(corner)
+def hierarchy_name(obj):
+    parts = []
+    cur = obj
+    while cur:
+        parts.append(cur.name.lower())
+        cur = cur.parent
+    return "/".join(parts)
+
+def update_bounds(bmin, bmax, pts):
+    for pt in pts:
         for i in range(3):
-            if world_pt[i] < mins[i]:
-                mins[i] = world_pt[i]
-            if world_pt[i] > maxs[i]:
-                maxs[i] = world_pt[i]
+            if pt[i] < bmin[i]:
+                bmin[i] = pt[i]
+            if pt[i] > bmax[i]:
+                bmax[i] = pt[i]
 
-size = Vector((maxs[0] - mins[0], maxs[1] - mins[1], maxs[2] - mins[2]))
-center = Vector(((mins[0] + maxs[0]) * 0.5, (mins[1] + maxs[1]) * 0.5, (mins[2] + maxs[2]) * 0.5))
-span = max(size.x, size.y, size.z, 1.0)
+rmin = [float("inf")] * 3
+rmax = [float("-inf")] * 3
+hmin = [float("inf")] * 3
+hmax = [float("-inf")] * 3
+lmin = [float("inf")] * 3
+lmax = [float("-inf")] * 3
+has_hero = False
+has_lamp = False
 
-# Gently calibrate imported SketchUp/glTF materials for physically believable light bounce
-for mat in bpy.data.materials:
-    if not mat.use_nodes or not mat.node_tree:
-        continue
-    low_name = mat.name.lower()
-    for node in mat.node_tree.nodes:
-        if node.type != "BSDF_PRINCIPLED":
+for obj in visible_meshes:
+    eo = obj.evaluated_get(depsgraph)
+    mw = eo.matrix_world
+    pts = [mw @ Vector(c) for c in eo.bound_box]
+    update_bounds(rmin, rmax, pts)
+    full = hierarchy_name(obj)
+    if "studio_lampu_kap" in full:
+        has_lamp = True
+        update_bounds(lmin, lmax, pts)
+    if "studio_" not in full:
+        has_hero = True
+        update_bounds(hmin, hmax, pts)
+
+if not has_hero:
+    hmin, hmax = list(rmin), list(rmax)
+
+rsize = Vector((rmax[0] - rmin[0], rmax[1] - rmin[1], rmax[2] - rmin[2]))
+rcenter = Vector(((rmin[0] + rmax[0]) * 0.5, (rmin[1] + rmax[1]) * 0.5, (rmin[2] + rmax[2]) * 0.5))
+rspan = max(rsize.x, rsize.y, rsize.z, 1.0)
+hsize = Vector((hmax[0] - hmin[0], hmax[1] - hmin[1], hmax[2] - hmin[2]))
+hcenter = Vector(((hmin[0] + hmax[0]) * 0.5, (hmin[1] + hmax[1]) * 0.5, (hmin[2] + hmax[2]) * 0.5))
+hspan = max(hsize.x, hsize.y, hsize.z, 0.8)
+is_room = rspan >= 3.0
+
+# ── Fast, physically rich Cycles shader calibration ──────────────────────────
+def set_sock(node, names, value):
+    for name in names:
+        sock = node.inputs.get(name)
+        if sock is not None:
+            if not sock.is_linked:
+                sock.default_value = value
+            return sock
+    return None
+
+def add_birch_grain(nt, bsdf, base_rgb):
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+    mp = nt.nodes.new("ShaderNodeMapping")
+    mp.inputs["Scale"].default_value = (1.5, 16.0, 4.0)
+    noise = nt.nodes.new("ShaderNodeTexNoise")
+    noise.inputs["Scale"].default_value = 14.0
+    noise.inputs["Detail"].default_value = 5.0
+    noise.inputs["Roughness"].default_value = 0.6
+    ramp = nt.nodes.new("ShaderNodeValToRGB")
+    ramp.color_ramp.elements[0].position = 0.25
+    ramp.color_ramp.elements[0].color = (base_rgb[0] * 0.90, base_rgb[1] * 0.88, base_rgb[2] * 0.83, 1.0)
+    ramp.color_ramp.elements[1].position = 0.78
+    ramp.color_ramp.elements[1].color = (min(1.0, base_rgb[0] * 1.03), min(1.0, base_rgb[1] * 1.02), base_rgb[2], 1.0)
+    bump = nt.nodes.new("ShaderNodeBump")
+    bump.inputs["Strength"].default_value = 0.03
+    bump.inputs["Distance"].default_value = 0.002
+    nt.links.new(tc.outputs["Object"], mp.inputs["Vector"])
+    nt.links.new(mp.outputs["Vector"], noise.inputs["Vector"])
+    nt.links.new(noise.outputs["Fac"], ramp.inputs["Fac"])
+    nt.links.new(ramp.outputs["Color"], bsdf.inputs["Base Color"])
+    nt.links.new(noise.outputs["Fac"], bump.inputs["Height"])
+    if bsdf.inputs.get("Normal"):
+        nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+
+def upgrade_materials():
+    for mat in bpy.data.materials:
+        if not mat.use_nodes or not mat.node_tree:
             continue
-        rough_in = node.inputs.get("Roughness")
-        trans_in = node.inputs.get("Transmission Weight") or node.inputs.get("Transmission")
-        if "kaca" in low_name or "glass" in low_name:
-            if rough_in:
-                rough_in.default_value = 0.04
-            if trans_in and not trans_in.is_linked:
-                trans_in.default_value = 0.92
-            if "Alpha" in node.inputs and not node.inputs["Alpha"].is_linked:
-                node.inputs["Alpha"].default_value = 0.25
+        nt = mat.node_tree
+        low = mat.name.lower()
+        bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
+        out_node = next((n for n in nt.nodes if n.type == "OUTPUT_MATERIAL"), None)
+        if bsdf is None:
             continue
-        if rough_in and not rough_in.is_linked:
-            if any(k in low_name for k in ("dinding", "wall", "karpet", "carpet", "tanah", "kap")):
-                rough_in.default_value = 0.82
-            elif any(k in low_name for k in ("oak", "kayu", "wood", "lantai")):
-                rough_in.default_value = 0.36
-            elif any(k in low_name for k in ("navy", "cream", "plin")):
-                rough_in.default_value = 0.42
 
-# Configure Cycles + GPU (OptiX -> CUDA -> CPU)
+        # 1. Architectural window glass: crisp specular + 100% sunbeam shadow transparency
+        if "studio_kaca" in low or "glass" in low:
+            if out_node is not None:
+                nt.nodes.clear()
+                out_node = nt.nodes.new("ShaderNodeOutputMaterial")
+                lp = nt.nodes.new("ShaderNodeLightPath")
+                mix = nt.nodes.new("ShaderNodeMixShader")
+                trans = nt.nodes.new("ShaderNodeBsdfTransparent")
+                glass = nt.nodes.new("ShaderNodeBsdfPrincipled")
+                set_sock(glass, ("Base Color",), (0.94, 0.97, 0.99, 1.0))
+                set_sock(glass, ("Roughness",), 0.025)
+                set_sock(glass, ("IOR",), 1.52)
+                set_sock(glass, ("Transmission Weight", "Transmission"), 0.95)
+                set_sock(glass, ("Alpha",), 0.28)
+                nt.links.new(lp.outputs["Is Shadow Ray"], mix.inputs["Fac"])
+                nt.links.new(glass.outputs["BSDF"], mix.inputs[1])
+                nt.links.new(trans.outputs["BSDF"], mix.inputs[2])
+                nt.links.new(mix.outputs["Shader"], out_node.inputs["Surface"])
+            continue
+
+        # 2. Glowing warm studio floor lamp shade (lightweight emission + sheen, no SSS stall)
+        if "studio_kap_lampu" in low:
+            set_sock(bsdf, ("Base Color",), (0.99, 0.95, 0.88, 1.0))
+            set_sock(bsdf, ("Roughness",), 0.84)
+            set_sock(bsdf, ("Sheen Weight", "Sheen"), 0.45)
+            set_sock(bsdf, ("Emission Color", "Emission"), (1.0, 0.78, 0.46, 1.0))
+            set_sock(bsdf, ("Emission Strength",), 1.5)
+            continue
+
+        # 3. Birch plywood hero frames (procedural grain + satin lacquer)
+        if "c01_vanilla_cream" in low or "vanilla_cream" in low:
+            base = tuple(bsdf.inputs["Base Color"].default_value[:3]) if not bsdf.inputs["Base Color"].is_linked else (0.87, 0.80, 0.70)
+            if not bsdf.inputs["Base Color"].is_linked:
+                add_birch_grain(nt, bsdf, base)
+            set_sock(bsdf, ("Roughness",), 0.34)
+            set_sock(bsdf, ("Coat Weight", "Clearcoat"), 0.24)
+            set_sock(bsdf, ("Coat Roughness", "Clearcoat Roughness"), 0.20)
+            continue
+
+        # 4. Satin navy laminate panels
+        if "9440_navy" in low or "440_navy" in low or "navy" in low:
+            set_sock(bsdf, ("Roughness",), 0.25)
+            set_sock(bsdf, ("Coat Weight", "Clearcoat"), 0.30)
+            set_sock(bsdf, ("Coat Roughness", "Clearcoat Roughness"), 0.16)
+            continue
+
+        # 5. Woven chair linen fabric (bump from texture + plush sheen)
+        if "grey_linen" in low or "linen" in low or "fabric" in low:
+            set_sock(bsdf, ("Roughness",), 0.86)
+            set_sock(bsdf, ("Sheen Weight", "Sheen"), 0.65)
+            set_sock(bsdf, ("Sheen Roughness",), 0.45)
+            base_sock = bsdf.inputs.get("Base Color")
+            if base_sock and base_sock.is_linked:
+                tex_out = base_sock.links[0].from_socket
+                bump = nt.nodes.new("ShaderNodeBump")
+                bump.inputs["Strength"].default_value = 0.14
+                bump.inputs["Distance"].default_value = 0.002
+                nt.links.new(tex_out, bump.inputs["Height"])
+                if bsdf.inputs.get("Normal") and not bsdf.inputs["Normal"].is_linked:
+                    nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+            continue
+
+        # 6. Oak wood floor & slats (boost normal strength + satin varnish)
+        if "studio_lantai" in low or "studio_kayu" in low:
+            for n in nt.nodes:
+                if n.type == "NORMAL_MAP":
+                    n.inputs["Strength"].default_value = 1.25
+            set_sock(bsdf, ("Coat Weight", "Clearcoat"), 0.24)
+            set_sock(bsdf, ("Coat Roughness", "Clearcoat Roughness"), 0.22)
+            continue
+
+        # 7. Woven carpet (normal boost + plush sheen)
+        if "studio_karpet" in low or "carpet" in low:
+            for n in nt.nodes:
+                if n.type == "NORMAL_MAP":
+                    n.inputs["Strength"].default_value = 1.35
+            set_sock(bsdf, ("Sheen Weight", "Sheen"), 0.48)
+            set_sock(bsdf, ("Sheen Roughness",), 0.56)
+            continue
+
+        # 8. Matte plaster walls & baseboards
+        if "studio_dinding" in low or "studio_plin" in low or "studio_kanvas" in low:
+            tc = nt.nodes.new("ShaderNodeTexCoord")
+            noise = nt.nodes.new("ShaderNodeTexNoise")
+            noise.inputs["Scale"].default_value = 75.0
+            noise.inputs["Detail"].default_value = 4.0
+            bump = nt.nodes.new("ShaderNodeBump")
+            bump.inputs["Strength"].default_value = 0.018
+            bump.inputs["Distance"].default_value = 0.002
+            nt.links.new(tc.outputs["Object"], noise.inputs["Vector"])
+            nt.links.new(noise.outputs["Fac"], bump.inputs["Height"])
+            if bsdf.inputs.get("Normal") and not bsdf.inputs["Normal"].is_linked:
+                nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+            set_sock(bsdf, ("Roughness",), 0.88)
+            set_sock(bsdf, ("Specular IOR Level", "Specular"), 0.22)
+            continue
+
+        # 9. Charcoal aluminum window frames & hardware bolts
+        if "bingkai" in low or "color_001" in low:
+            set_sock(bsdf, ("Base Color",), (0.09, 0.10, 0.11, 1.0))
+            set_sock(bsdf, ("Metallic",), 0.85)
+            set_sock(bsdf, ("Roughness",), 0.28)
+
+upgrade_materials()
+
+# ── Architectural light enclosure for true interior bounce & contrast ──────────
+def add_enclosure_plane(name, location, scale, rot_deg, color=(0.86, 0.85, 0.83, 1.0)):
+    bpy.ops.mesh.primitive_plane_add(size=1.0, location=location)
+    plane = bpy.context.active_object
+    plane.name = name
+    plane.scale = scale
+    plane.rotation_euler = tuple(math.radians(a) for a in rot_deg)
+    plane.visible_camera = False
+    mat = bpy.data.materials.new(name + "_Mat")
+    mat.use_nodes = True
+    bsdf = next(n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+    set_sock(bsdf, ("Base Color",), color)
+    set_sock(bsdf, ("Roughness",), 0.90)
+    plane.data.materials.append(mat)
+    return plane
+
+if is_room:
+    add_enclosure_plane(
+        "StudioCeilingBounce",
+        (rcenter.x, rcenter.y, rmax[2]),
+        (rsize.x + 1.5, rsize.y + 1.5, 1.0),
+        (0.0, 180.0, 0.0),
+        color=(0.90, 0.89, 0.87, 1.0),
+    )
+    add_enclosure_plane(
+        "StudioNegFillFront",
+        (rcenter.x, rmin[1] - 2.4, rcenter.z),
+        (rsize.x + 3.0, rsize.z + 2.0, 1.0),
+        (90.0, 0.0, 0.0),
+        color=(0.45, 0.44, 0.43, 1.0),
+    )
+    add_enclosure_plane(
+        "StudioNegFillRight",
+        (rmax[0] + 2.2, rcenter.y, rcenter.z),
+        (rsize.y + 3.0, rsize.z + 2.0, 1.0),
+        (90.0, 0.0, 90.0),
+        color=(0.55, 0.54, 0.52, 1.0),
+    )
+
+# ── Cycles GPU + Denoise + Real AgX Color Management ─────────────────────────
 scene.render.engine = "CYCLES"
 prefs = bpy.context.preferences.addons["cycles"].preferences
 chosen_backend = "CPU"
@@ -129,31 +326,31 @@ for backend in ("OPTIX", "CUDA"):
 if chosen_backend == "CPU":
     scene.cycles.device = "CPU"
 
-scene.cycles.samples = int(cfg["samples"])
 scene.cycles.use_adaptive_sampling = True
-scene.cycles.adaptive_threshold = 0.02
+scene.cycles.adaptive_threshold = 0.025
 scene.cycles.use_denoising = True
-scene.cycles.max_bounces = 8
-scene.cycles.diffuse_bounces = 4
-scene.cycles.glossy_bounces = 4
-scene.cycles.transmission_bounces = 6
+scene.cycles.max_bounces = 6
+scene.cycles.diffuse_bounces = 3
+scene.cycles.glossy_bounces = 3
+scene.cycles.transmission_bounces = 4
 scene.cycles.transparent_max_bounces = 6
 
-# Safe color management setup across Blender 4.x / 5.x
 view_settings = scene.view_settings
-vt_items = {item.identifier for item in view_settings.bl_rna.properties["view_transform"].enum_items}
-for preferred_vt in ("AgX", "Filmic", "Standard"):
-    if preferred_vt in vt_items:
-        view_settings.view_transform = preferred_vt
+for vt in ("AgX", "Filmic", "Standard"):
+    try:
+        view_settings.view_transform = vt
         break
-look_items = {item.identifier for item in view_settings.bl_rna.properties["look"].enum_items}
-for preferred_look in ("AgX - Medium High Contrast", "Medium High Contrast", "None"):
-    if preferred_look in look_items:
-        view_settings.look = preferred_look
+    except Exception:
+        continue
+for lk in ("AgX - Medium High Contrast", "AgX - Punchy", "Medium High Contrast", "None"):
+    try:
+        view_settings.look = lk
         break
-view_settings.exposure = -0.35
+    except Exception:
+        continue
+view_settings.exposure = 0.05
 
-# Studio World HDRI for lighting/reflections, clean seamless ivory studio backdrop for camera rays
+# World: subtle HDRI reflections + crisp bright daylight through window
 world = bpy.data.worlds.new("StudioWorld")
 scene.world = world
 world.use_nodes = True
@@ -165,12 +362,12 @@ w_mix = wnodes.new("ShaderNodeMixShader")
 w_lp = wnodes.new("ShaderNodeLightPath")
 w_bg_light = wnodes.new("ShaderNodeBackground")
 w_bg_cam = wnodes.new("ShaderNodeBackground")
-w_bg_cam.inputs["Color"].default_value = (0.91, 0.90, 0.88, 1.0)
-w_bg_cam.inputs["Strength"].default_value = 0.85
+w_bg_cam.inputs["Color"].default_value = (0.93, 0.95, 0.98, 1.0)
+w_bg_cam.inputs["Strength"].default_value = 1.15
 
 hdri_path = cfg.get("hdri_path")
 if hdri_path and os.path.isfile(hdri_path):
-    w_bg_light.inputs["Strength"].default_value = 0.45
+    w_bg_light.inputs["Strength"].default_value = 0.28 if is_room else 0.55
     tex_coord = wnodes.new("ShaderNodeTexCoord")
     mapping = wnodes.new("ShaderNodeMapping")
     mapping.inputs["Rotation"].default_value = (0.0, 0.0, math.radians(35.0))
@@ -180,114 +377,187 @@ if hdri_path and os.path.isfile(hdri_path):
     wlinks.new(mapping.outputs["Vector"], env_tex.inputs["Vector"])
     wlinks.new(env_tex.outputs["Color"], w_bg_light.inputs["Color"])
 else:
-    w_bg_light.inputs["Color"].default_value = (0.80, 0.82, 0.86, 1.0)
-    w_bg_light.inputs["Strength"].default_value = 0.50
+    w_bg_light.inputs["Color"].default_value = (0.85, 0.89, 0.95, 1.0)
+    w_bg_light.inputs["Strength"].default_value = 0.35
 
 wlinks.new(w_lp.outputs["Is Camera Ray"], w_mix.inputs["Fac"])
 wlinks.new(w_bg_light.outputs["Background"], w_mix.inputs[1])
 wlinks.new(w_bg_cam.outputs["Background"], w_mix.inputs[2])
 wlinks.new(w_mix.outputs["Shader"], w_out.inputs["Surface"])
 
-# 3-part Architectural Studio Lighting calibrated for rich contrast without clipping:
-# 1) Warm afternoon sun shining from upper-left (-X) through studio window
-sun_data = bpy.data.lights.new(name="StudioDaylightSun", type="SUN")
-sun_data.energy = 2.4
-sun_data.angle = math.radians(3.5)
-sun_data.color = (1.0, 0.945, 0.88)
-sun_obj = bpy.data.objects.new(name="StudioDaylightSun", object_data=sun_data)
+# ── Dramatic Studio Daylight + Practical Lamp Lighting ───────────────────────
+sun_data = bpy.data.lights.new(name="GoldenWindowSun", type="SUN")
+sun_data.energy = 5.4 if is_room else 2.2
+sun_data.angle = math.radians(1.6)
+sun_data.color = (1.0, 0.915, 0.79)
+sun_obj = bpy.data.objects.new(name="GoldenWindowSun", object_data=sun_data)
 bpy.context.collection.objects.link(sun_obj)
-sun_obj.rotation_euler = (math.radians(54.0), math.radians(14.0), math.radians(-58.0))
+if is_room:
+    win_center = Vector((rmin[0], rmin[1] + rsize.y * 0.56, rmin[2] + rsize.z * 0.52))
+    sun_dir = (Vector((hcenter.x - 0.1, hcenter.y + 0.1, hmin[2] + 0.25)) - win_center).normalized()
+    sun_obj.rotation_euler = sun_dir.to_track_quat("-Z", "Y").to_euler()
+else:
+    sun_obj.rotation_euler = (math.radians(52.0), math.radians(14.0), math.radians(-58.0))
 
-# 2) Large photographic Softbox key light from open front-right studio side
-key_data = bpy.data.lights.new(name="StudioSoftbox", type="AREA")
-key_data.shape = "RECTANGLE"
-key_data.size = max(span * 0.45, 1.4)
-key_data.size_y = max(span * 0.30, 1.0)
-key_data.energy = max(span * span * 10.5, 30.0)
-key_data.color = (1.0, 0.975, 0.945)
-key_obj = bpy.data.objects.new(name="StudioSoftbox", object_data=key_data)
-bpy.context.collection.objects.link(key_obj)
-key_pos = Vector((
-    center.x + span * 0.46,
-    center.y - span * 0.65,
-    mins[2] + max(size.z * 0.95, span * 0.46),
-))
-key_target = Vector((center.x - size.x * 0.05, center.y + size.y * 0.05, mins[2] + size.z * 0.32))
-key_obj.location = key_pos
-key_obj.rotation_euler = (key_target - key_pos).to_track_quat("-Z", "Y").to_euler()
+if is_room:
+    win_data = bpy.data.lights.new(name="WindowSkyDaylight", type="AREA")
+    win_data.shape = "RECTANGLE"
+    win_data.size = 2.0
+    win_data.size_y = 1.7
+    win_data.energy = 240.0
+    win_data.color = (0.86, 0.93, 1.0)
+    win_obj = bpy.data.objects.new(name="WindowSkyDaylight", object_data=win_data)
+    bpy.context.collection.objects.link(win_obj)
+    win_pos = Vector((rmin[0] - 0.32, rmin[1] + rsize.y * 0.57, rmin[2] + 1.70))
+    win_obj.location = win_pos
+    win_obj.rotation_euler = (Vector((hcenter.x, hcenter.y, hmin[2] + 0.45)) - win_pos).to_track_quat("-Z", "Y").to_euler()
 
-# 3) Subtle cool ceiling bounce fill so shadowed corners stay clean
-fill_data = bpy.data.lights.new(name="StudioCeilingFill", type="AREA")
-fill_data.shape = "DISK"
-fill_data.size = max(span * 0.65, 2.0)
-fill_data.energy = max(span * span * 3.5, 12.0)
-fill_data.color = (0.94, 0.96, 1.0)
-fill_obj = bpy.data.objects.new(name="StudioCeilingFill", object_data=fill_data)
-bpy.context.collection.objects.link(fill_obj)
-fill_obj.location = (center.x - size.x * 0.1, center.y - span * 0.25, maxs[2] + span * 0.30)
-fill_obj.rotation_euler = (0.0, 0.0, 0.0)
+    key_data = bpy.data.lights.new(name="StudioSoftRimFill", type="AREA")
+    key_data.shape = "RECTANGLE"
+    key_data.size = 2.6
+    key_data.size_y = 1.8
+    key_data.energy = 85.0
+    key_data.color = (1.0, 0.975, 0.94)
+    key_obj = bpy.data.objects.new(name="StudioSoftRimFill", object_data=key_data)
+    bpy.context.collection.objects.link(key_obj)
+    key_pos = Vector((hmax[0] + 1.8, hmin[1] - 2.0, rmax[2] - 0.45))
+    key_obj.location = key_pos
+    key_obj.rotation_euler = (hcenter - key_pos).to_track_quat("-Z", "Y").to_euler()
 
-# Camera framing aligned cleanly with open (-Y / +X) studio front (architectural 42-45mm lens)
-angle = cfg["angle"]
-is_room = span >= 3.0
-focus_target = Vector((
-    center.x - size.x * 0.05,
-    center.y + size.y * (0.12 if is_room else 0.02),
-    mins[2] + (size.z * 0.42 if not is_room else min(size.z * 0.34, 1.15)),
-))
-if angle == "front":
-    cam_pos = Vector((
-        center.x - size.x * 0.03,
-        mins[1] - span * (0.36 if is_room else 0.68),
-        mins[2] + (1.42 if is_room else size.z * 0.65),
-    ))
-    lens = 34.0 if is_room else 42.0
-elif angle == "isometric":
-    cam_pos = Vector((
-        center.x + span * (0.58 if is_room else 0.68),
-        center.y - span * (0.68 if is_room else 0.84),
-        mins[2] + span * 0.44,
-    ))
-    lens = 40.0
-elif angle == "detail":
-    cam_pos = Vector((
-        center.x + span * 0.32,
-        center.y - span * 0.46,
-        mins[2] + (1.28 if is_room else size.z * 0.55),
-    ))
-    lens = 50.0
-else:  # "hero" architectural editorial shot inside open side of studio
-    cam_pos = Vector((
-        center.x + span * (0.52 if is_room else 0.60),
-        center.y - span * (0.56 if is_room else 0.82),
-        mins[2] + (1.68 if is_room else span * 0.45),
-    ))
-    lens = 35.0 if is_room else 38.0
+    if has_lamp:
+        lamp_center = Vector(((lmin[0] + lmax[0]) * 0.5, (lmin[1] + lmax[1]) * 0.5, (lmin[2] + lmax[2]) * 0.5))
+        pt_data = bpy.data.lights.new(name="FloorLampWarmGlow", type="POINT")
+        pt_data.energy = 65.0
+        pt_data.shadow_soft_size = 0.14
+        pt_data.color = (1.0, 0.78, 0.48)
+        pt_obj = bpy.data.objects.new(name="FloorLampWarmGlow", object_data=pt_data)
+        bpy.context.collection.objects.link(pt_obj)
+        pt_obj.location = lamp_center
+else:
+    key_data = bpy.data.lights.new(name="ProductSoftbox", type="AREA")
+    key_data.shape = "RECTANGLE"
+    key_data.size = max(rspan * 0.6, 1.4)
+    key_data.size_y = max(rspan * 0.4, 1.0)
+    key_data.energy = max(rspan * rspan * 14.0, 35.0)
+    key_data.color = (1.0, 0.975, 0.945)
+    key_obj = bpy.data.objects.new(name="ProductSoftbox", object_data=key_data)
+    bpy.context.collection.objects.link(key_obj)
+    key_pos = Vector((rcenter.x + rspan * 0.55, rcenter.y - rspan * 0.72, rmin[2] + rspan * 0.52))
+    key_obj.location = key_pos
+    key_obj.rotation_euler = (rcenter - key_pos).to_track_quat("-Z", "Y").to_euler()
 
+# ── Camera Rig + Multi-Job Execution (imports scene ONCE for all angles!) ────
 cam_data = bpy.data.cameras.new("StudioCamera")
-cam_data.lens = lens
+cam_data.sensor_width = 36.0
 cam_data.clip_start = 0.05
-cam_data.clip_end = max(span * 20.0, 200.0)
+cam_data.clip_end = max(rspan * 20.0, 200.0)
+cam_data.dof.use_dof = True
+cam_data.dof.aperture_blades = 7
 cam_obj = bpy.data.objects.new("StudioCamera", cam_data)
 bpy.context.collection.objects.link(cam_obj)
-cam_obj.location = cam_pos
-cam_obj.rotation_euler = (focus_target - cam_pos).to_track_quat("-Z", "Y").to_euler()
 scene.camera = cam_obj
 
-scene.render.resolution_x = int(cfg["width_px"])
-scene.render.resolution_y = int(cfg["height_px"])
-scene.render.resolution_percentage = 100
-scene.render.image_settings.file_format = "PNG"
-scene.render.image_settings.color_mode = "RGB"
-scene.render.filepath = cfg["output_png"]
+def camera_pose_for(angle_name):
+    if not is_room:
+        return (
+            Vector((rcenter.x + rspan * 0.62, rcenter.y - rspan * 0.84, rmin[2] + rspan * 0.46)),
+            rcenter,
+            44.0,
+            3.5,
+        )
+    if angle_name == "left":
+        return (
+            Vector((hmin[0] - 0.92, hmin[1] - 1.78, hmin[2] + 1.06)),
+            Vector((hcenter.x + 0.12, hcenter.y + 0.15, hmin[2] + 0.42)),
+            46.0,
+            4.0,
+        )
+    if angle_name == "front":
+        return (
+            Vector((hcenter.x, hmin[1] - 2.38, hmin[2] + 1.02)),
+            Vector((hcenter.x, hcenter.y + 0.05, hmin[2] + 0.52)),
+            48.0,
+            4.5,
+        )
+    if angle_name == "detail_chair":
+        return (
+            Vector((hmin[0] + 1.08, hmin[1] - 1.38, hmin[2] + 0.86)),
+            Vector((hmin[0] + 0.46, hcenter.y + 0.02, hmin[2] + 0.42)),
+            65.0,
+            2.8,
+        )
+    if angle_name == "detail_desk":
+        return (
+            Vector((hmax[0] + 0.92, hmin[1] - 1.48, hmin[2] + 0.94)),
+            Vector((hmax[0] - 0.58, hcenter.y + 0.20, hmin[2] + 0.52)),
+            65.0,
+            2.8,
+        )
+    if angle_name == "isometric":
+        return (
+            Vector((rcenter.x + rspan * 0.44, rcenter.y - rspan * 0.56, rmin[2] + rspan * 0.36)),
+            Vector((hcenter.x, hcenter.y + 0.25, hmin[2] + 0.48)),
+            42.0,
+            5.6,
+        )
+    # "hero" editorial 3/4 focused on the modular furniture product set
+    return (
+        Vector((hmax[0] + 1.02, hmin[1] - 1.88, hmin[2] + 1.08)),
+        Vector((hcenter.x - 0.08, hcenter.y + 0.16, hmin[2] + 0.44)),
+        48.0,
+        4.0,
+    )
 
-bpy.ops.render.render(write_still=True)
-print(json.dumps({
-    "backend": chosen_backend,
-    "meshes": len(meshes),
-    "span_m": round(span, 3),
-    "output_png": cfg["output_png"],
-}))
+jobs = cfg["jobs"]
+for idx, job in enumerate(jobs):
+    angle_name = job["angle"]
+    cam_pos, focus_pt, lens, fstop = camera_pose_for(angle_name)
+    cam_data.lens = lens
+    cam_data.dof.focus_distance = (focus_pt - cam_pos).length
+    cam_data.dof.aperture_fstop = fstop
+    cam_obj.location = cam_pos
+    cam_obj.rotation_euler = (focus_pt - cam_pos).to_track_quat("-Z", "Y").to_euler()
+
+    draft_jpg = job.get("draft_jpg")
+    if job.get("draft_preview") and draft_jpg:
+        dw = int(job.get("draft_width_px", 800))
+        dh = int(job.get("draft_height_px", 450))
+        scene.render.resolution_x = dw
+        scene.render.resolution_y = dh
+        scene.render.resolution_percentage = 100
+        scene.cycles.samples = 10
+        scene.render.image_settings.file_format = "JPEG"
+        scene.render.image_settings.quality = 82
+        scene.render.filepath = draft_jpg
+        bpy.ops.render.render(write_still=True)
+        print(json.dumps({
+            "event": "draft_ready",
+            "index": idx,
+            "angle": angle_name,
+            "path": draft_jpg,
+            "width_px": dw,
+            "height_px": dh,
+            "backend": chosen_backend,
+        }), flush=True)
+
+    scene.render.resolution_x = int(job["width_px"])
+    scene.render.resolution_y = int(job["height_px"])
+    scene.render.resolution_percentage = 100
+    scene.cycles.samples = int(job["samples"])
+    scene.render.image_settings.file_format = "PNG"
+    scene.render.image_settings.color_mode = "RGB"
+    scene.render.filepath = job["output_png"]
+    bpy.ops.render.render(write_still=True)
+    print(json.dumps({
+        "event": "job_done",
+        "index": idx,
+        "angle": angle_name,
+        "path": job["output_png"],
+        "width_px": int(job["width_px"]),
+        "height_px": int(job["height_px"]),
+        "samples": int(job["samples"]),
+        "backend": chosen_backend,
+    }), flush=True)
 '''
 
 
@@ -336,24 +606,76 @@ def ensure_studio_hdri(manager: AssetManager, hdri_id: str = DEFAULT_HDRI_ID) ->
         return None
 
 
-def render_scene_cycles(
+def _emit_progress(
+    cb: ProgressCallback | None,
+    stage: str,
+    progress: int,
+    label: str,
+    path: str | None = None,
+    width_px: int | None = None,
+    height_px: int | None = None,
+) -> None:
+    if cb is None:
+        return
+    try:
+        cb(stage, progress, label, path, width_px, height_px)
+    except Exception:
+        pass
+
+
+def render_gallery_cycles(
     *,
     scene_path: Path,
     renders_dir: Path,
     manager: AssetManager,
-    width_px: int = 1920,
-    height_px: int = 1080,
-    samples: int = 96,
-    angle: str = "hero",
+    angles: list[str],
+    labels: list[str] | None = None,
+    width_px: int = 1600,
+    height_px: int = 900,
+    samples: int = 64,
+    draft_preview: bool = True,
+    on_progress: ProgressCallback | None = None,
     blender_path: Path | None = None,
-) -> dict[str, object]:
-    """Run headless Blender Cycles studio render with GPU acceleration and return PNG metadata."""
+) -> list[dict[str, object]]:
+    """Import scene ONCE into Blender Cycles GPU and render one or more studio angles."""
     resolved_scene = scene_path.resolve(strict=True)
     blender = blender_path or find_blender_executable()
     hdri = ensure_studio_hdri(manager)
 
     renders_dir.mkdir(parents=True, exist_ok=True)
-    output_png = renders_dir.resolve() / f"studio-{secrets.token_hex(12)}.png"
+    renders_resolved = renders_dir.resolve()
+    draft_w = 800
+    draft_h = max(256, int(round(draft_w * height_px / max(width_px, 1))))
+
+    jobs: list[dict[str, object]] = []
+    job_labels: list[str] = []
+    draft_paths: list[Path] = []
+    for idx, angle in enumerate(angles):
+        tok = secrets.token_hex(12)
+        out_png = renders_resolved / f"studio-{tok}.png"
+        draft_jpg = renders_resolved / f"draft-{tok}.jpg" if draft_preview else None
+        if draft_jpg is not None:
+            draft_paths.append(draft_jpg)
+        lbl = (labels[idx] if labels and idx < len(labels) else f"Studio · {angle}")
+        job_labels.append(lbl)
+        jobs.append(
+            {
+                "angle": angle,
+                "output_png": str(out_png),
+                "draft_jpg": str(draft_jpg) if draft_jpg else None,
+                "draft_preview": bool(draft_preview),
+                "draft_width_px": draft_w,
+                "draft_height_px": draft_h,
+                "width_px": int(width_px),
+                "height_px": int(height_px),
+                "samples": int(samples),
+            }
+        )
+
+    _emit_progress(on_progress, "rendering", 5, f"Menyiapkan {job_labels[0]}…")
+
+    tail_lines: list[str] = []
+    completed_shots: list[dict[str, object]] = []
 
     with tempfile.TemporaryDirectory(prefix="sket-cycles-") as tmp:
         tmp_dir = Path(tmp)
@@ -364,49 +686,147 @@ def render_scene_cycles(
             json.dumps(
                 {
                     "scene_path": str(resolved_scene),
-                    "output_png": str(output_png),
                     "hdri_path": str(hdri.resolve()) if hdri else None,
-                    "width_px": int(width_px),
-                    "height_px": int(height_px),
-                    "samples": int(samples),
-                    "angle": angle,
+                    "jobs": jobs,
                 }
             ),
             encoding="utf-8",
         )
-        proc = subprocess.run(
+
+        proc = subprocess.Popen(
             [str(blender), "--background", "--python", str(script_file), "--", str(config_file)],
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
             text=True,
-            timeout=360,
-            check=False,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
         )
-        if proc.returncode != 0:
-            tail = (proc.stderr or proc.stdout or "").strip()[-400:]
+        current_idx = 0
+        draft_pushed = False
+        last_pct = 8
+        try:
+            assert proc.stdout is not None
+            for raw_line in proc.stdout:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                tail_lines.append(line)
+                if len(tail_lines) > 30:
+                    tail_lines.pop(0)
+                if line.startswith("{"):
+                    try:
+                        event = json.loads(line)
+                        ev_type = event.get("event")
+                        if ev_type == "draft_ready":
+                            current_idx = int(event.get("index", current_idx))
+                            draft_pushed = True
+                            last_pct = 24
+                            dp = Path(str(event["path"]))
+                            if dp.is_file():
+                                _emit_progress(
+                                    on_progress,
+                                    "rendering",
+                                    24,
+                                    f"Pratinjau awal {job_labels[current_idx]} · merender penuh…",
+                                    str(dp),
+                                    int(event["width_px"]),
+                                    int(event["height_px"]),
+                                )
+                        elif ev_type == "job_done":
+                            idx = int(event["index"])
+                            out_p = Path(str(event["path"]))
+                            backend = str(event.get("backend", "UNKNOWN"))
+                            if out_p.is_file() and out_p.read_bytes().startswith(PNG_SIGNATURE):
+                                _emit_progress(
+                                    on_progress,
+                                    "done",
+                                    100,
+                                    job_labels[idx],
+                                    str(out_p),
+                                    int(event["width_px"]),
+                                    int(event["height_px"]),
+                                )
+                                completed_shots.append(
+                                    {
+                                        "path": str(out_p),
+                                        "width_px": int(event["width_px"]),
+                                        "height_px": int(event["height_px"]),
+                                        "samples": int(event["samples"]),
+                                        "angle": str(event["angle"]),
+                                        "backend": backend,
+                                        "engine": f"Blender Cycles ({backend})",
+                                    }
+                                )
+                            draft_pushed = False
+                            last_pct = 8
+                        continue
+                    except ValueError:
+                        pass
+                match = SAMPLE_RE.search(line)
+                if match and (draft_pushed or not draft_preview):
+                    done_s, total_s = int(match.group(1)), max(int(match.group(2)), 1)
+                    pct = min(96, 25 + int((done_s / total_s) * 70))
+                    if pct - last_pct >= 14:
+                        last_pct = pct
+                        lbl = job_labels[min(current_idx, len(job_labels) - 1)]
+                        _emit_progress(
+                            on_progress,
+                            "rendering",
+                            pct,
+                            f"{lbl} · sampel {done_s}/{total_s}",
+                        )
+            timeout_sec = 240 + 180 * len(jobs)
+            returncode = proc.wait(timeout=timeout_sec)
+        except subprocess.TimeoutExpired as error:
+            proc.kill()
+            _emit_progress(on_progress, "error", 0, "Render studio melewati batas waktu.")
+            raise AssetError(
+                "render_failed", f"Blender Cycles timed out after {timeout_sec}s."
+            ) from error
+        finally:
+            for dp in draft_paths:
+                dp.unlink(missing_ok=True)
+
+        if returncode != 0:
+            _emit_progress(on_progress, "error", 0, "Render studio gagal.")
             raise AssetError(
                 "render_failed",
-                f"Blender Cycles exited with code {proc.returncode}: {tail}",
+                f"Blender Cycles exited with code {returncode}: {' '.join(tail_lines[-6:])}",
             )
 
-    if not output_png.is_file() or not output_png.read_bytes().startswith(PNG_SIGNATURE):
-        raise AssetError("render_failed", "Blender completed without producing a valid PNG.")
+    if len(completed_shots) != len(jobs):
+        raise AssetError("render_failed", "Blender completed without producing all expected PNGs.")
 
-    backend = "UNKNOWN"
-    for line in reversed(proc.stdout.splitlines()):
-        if line.strip().startswith("{") and '"backend"' in line:
-            try:
-                info = json.loads(line.strip())
-                backend = str(info.get("backend", backend))
-                break
-            except ValueError:
-                pass
+    return completed_shots
 
-    return {
-        "path": str(output_png),
-        "width_px": int(width_px),
-        "height_px": int(height_px),
-        "samples": int(samples),
-        "angle": angle,
-        "backend": backend,
-        "engine": f"Blender Cycles ({backend})",
-    }
+
+def render_scene_cycles(
+    *,
+    scene_path: Path,
+    renders_dir: Path,
+    manager: AssetManager,
+    width_px: int = 1600,
+    height_px: int = 900,
+    samples: int = 64,
+    angle: str = "hero",
+    draft_preview: bool = True,
+    on_progress: ProgressCallback | None = None,
+    shot_label: str | None = None,
+    blender_path: Path | None = None,
+) -> dict[str, object]:
+    """Run headless Blender Cycles render for one angle with live draft/progress streaming."""
+    shots = render_gallery_cycles(
+        scene_path=scene_path,
+        renders_dir=renders_dir,
+        manager=manager,
+        angles=[angle],
+        labels=[shot_label] if shot_label else None,
+        width_px=width_px,
+        height_px=height_px,
+        samples=samples,
+        draft_preview=draft_preview,
+        on_progress=on_progress,
+        blender_path=blender_path,
+    )
+    return shots[0]

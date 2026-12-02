@@ -63,8 +63,11 @@ TextureProvider = Literal["all", "polyhaven", "ambientcg"]
 TextureSource = Literal["polyhaven", "ambientcg"]
 Resolution = Literal["1k", "2k"]
 ExportFormat = Literal["usdz", "obj", "fbx", "dae"]
-StudioAngle = Literal["hero", "isometric", "front", "detail"]
+StudioAngle = Literal["hero", "left", "front", "detail_chair", "detail_desk", "isometric"]
 StudioSamples = Annotated[int, Field(strict=True, ge=16, le=512)]
+RenderStage = Literal["rendering", "done", "error"]
+PreviewProgress = Annotated[int, Field(strict=True, ge=0, le=100)]
+PreviewLabel = Annotated[str, Field(min_length=1, max_length=120, pattern=r"^[^\x00]+$")]
 BatchCommand = Literal[
     "create_box",
     "create_cylinder",
@@ -258,3 +261,18 @@ class StudioRenderResult(BridgeResult):
     angle: StudioAngle
     backend: str
     engine: str
+
+
+class RenderPreviewAck(BridgeResult):
+    shown: StrictBool
+    stage: RenderStage
+    progress: PreviewProgress
+    label: PreviewLabel
+    path: str | None = None
+    width_px: int | None = None
+    height_px: int | None = None
+
+
+class StudioGalleryResult(BridgeResult):
+    export_path: str
+    shots: list[StudioRenderResult]

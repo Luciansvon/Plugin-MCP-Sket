@@ -67,9 +67,18 @@
         <div class="page-top page-top-row">
           <div>
             <h2 id="preview-title">Preview</h2>
-            <p>Ambil gambar dari kamera aktif.</p>
+            <p>Pratinjau kamera SketchUp dan render studio Blender langsung di sini.</p>
           </div>
           <button type="button" id="render-preview" class="secondary">Render PNG</button>
+        </div>
+        <div id="render-progress" class="render-progress" hidden>
+          <div class="render-progress-head">
+            <strong id="render-progress-label" role="status" aria-live="polite">Menyiapkan render studio…</strong>
+            <span id="render-progress-pct">0%</span>
+          </div>
+          <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-labelledby="render-progress-label">
+            <div id="render-progress-bar" class="progress-fill"></div>
+          </div>
         </div>
         <figure class="preview-frame">
           <div id="preview-empty" class="preview-empty">
@@ -78,8 +87,9 @@
           </div>
           <img id="preview-image" width="1280" height="960" alt="Pratinjau model SketchUp yang dirender" hidden>
         </figure>
+        <div id="preview-gallery" class="preview-gallery" role="group" aria-label="Galeri sudut render" hidden></div>
         <div id="preview-file" class="preview-file" hidden>
-          <label for="preview-path" id="preview-size">File PNG</label>
+          <label for="preview-path" id="preview-size">File gambar</label>
           <div class="preview-path-row">
             <input id="preview-path" class="path" type="text" readonly>
             <button type="button" id="copy-path" class="secondary">Salin jalur</button>

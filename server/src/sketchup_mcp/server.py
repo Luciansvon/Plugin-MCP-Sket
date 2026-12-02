@@ -11,7 +11,7 @@ from pydantic import Field, ValidationError
 from .assets import AssetManager
 from .bridge import BridgeClient, BridgeError
 from .credentials import AssetError, CredentialStore
-from .studio_render import render_scene_cycles
+from .studio_render import render_gallery_cycles, render_scene_cycles
 from .schemas import (
     ORIGIN_MM,
     AngleDeg,
@@ -52,7 +52,11 @@ from .schemas import (
     Pixels,
     PolygonPoints,
     Preview,
+    PreviewLabel,
+    PreviewProgress,
     ProviderStatus,
+    RenderPreviewAck,
+    RenderStage,
     Resolution,
     ScaleFactors,
     SearchLimit,
@@ -61,6 +65,7 @@ from .schemas import (
     SelectionInfo,
     SketchfabConnectResult,
     StudioAngle,
+    StudioGalleryResult,
     StudioRenderResult,
     StudioSamples,
     TextureProvider,
@@ -147,7 +152,7 @@ def create_server(
     server = MCPServer(
         "sketchup-mcp",
         title="SketchUp Desktop",
-        version="0.4.0",
+        version="0.5.0",
         instructions=(
             "Choose Extensions > SketchUp MCP > Start Bridge in SketchUp Desktop. "
             "Call get_model_info first and use its model_id for subsequent calls. "
@@ -682,6 +687,43 @@ def create_server(
             },
         )
 
+    ANGLE_LABELS = {
+        "hero": "Sudut Utama Kanan",
+        "left": "Sudut Kiri Jendela",
+        "front": "Tampak Depan Produk",
+        "detail_chair": "Detail Kursi & Meja Kopi",
+        "detail_desk": "Detail Meja & Rak",
+        "isometric": "Tampak Sudut Atas",
+    }
+
+    def make_panel_streamer(loop: asyncio.AbstractEventLoop, model_id: str):
+        def callback(
+            stage: str,
+            progress: int,
+            label: str,
+            path: str | None = None,
+            width_px: int | None = None,
+            height_px: int | None = None,
+        ) -> None:
+            payload: dict[str, object] = {
+                "model_id": model_id,
+                "stage": stage,
+                "progress": progress,
+                "label": label,
+            }
+            if path is not None:
+                payload["path"] = path
+            if width_px is not None:
+                payload["width_px"] = width_px
+            if height_px is not None:
+                payload["height_px"] = height_px
+            fut = asyncio.run_coroutine_threadsafe(
+                active_bridge.call("push_render_preview", payload), loop
+            )
+            fut.result(timeout=4.0)
+
+        return callback
+
     @server.tool(annotations=READ)
     async def export_model(
         model_id: ModelId, format: ExportFormat = "usdz"
@@ -690,22 +732,50 @@ def create_server(
         return await invoke("export_model", ExportResult, model_id=model_id, format=format)
 
     @server.tool(annotations=ADD)
+    async def push_render_preview(
+        model_id: ModelId,
+        stage: RenderStage = "rendering",
+        progress: PreviewProgress = 0,
+        label: PreviewLabel = "Render studio",
+        path: FilePath | None = None,
+        width_px: Pixels | None = None,
+        height_px: Pixels | None = None,
+    ) -> RenderPreviewAck:
+        """Push a live render progress update or preview image straight to the SketchUp MCP panel."""
+        payload: dict[str, object] = {
+            "model_id": model_id,
+            "stage": stage,
+            "progress": progress,
+            "label": label,
+        }
+        if path is not None:
+            payload["path"] = path
+        if width_px is not None:
+            payload["width_px"] = width_px
+        if height_px is not None:
+            payload["height_px"] = height_px
+        return await invoke("push_render_preview", RenderPreviewAck, **payload)
+
+    @server.tool(annotations=ADD)
     async def render_studio_cycles(
         model_id: ModelId,
-        width_px: Pixels = 1920,
-        height_px: Pixels = 1080,
-        samples: StudioSamples = 96,
+        width_px: Pixels = 1600,
+        height_px: Pixels = 900,
+        samples: StudioSamples = 64,
         angle: StudioAngle = "hero",
         format: ExportFormat = "usdz",
         include_image: Transparency = True,
+        live_panel_preview: Transparency = True,
     ) -> CallToolResult:
-        """Export the active SketchUp model and render a photorealistic Cycles studio shot using Blender + GPU."""
+        """Export the active SketchUp model, stream live draft preview to the SketchUp panel, and render Cycles GPU studio output."""
         exported = await invoke("export_model", ExportResult, model_id=model_id, format=format)
         renders_dir = (
             active_bridge.render_directory()
             if isinstance(active_bridge, BridgeClient)
             else manager.store.root() / "renders"
         )
+        loop = asyncio.get_running_loop()
+        on_progress = make_panel_streamer(loop, model_id) if live_panel_preview else None
         render_data = await run_asset_task(
             render_scene_cycles,
             scene_path=Path(exported.path),
@@ -715,6 +785,9 @@ def create_server(
             height_px=height_px,
             samples=samples,
             angle=angle,
+            draft_preview=bool(live_panel_preview),
+            on_progress=on_progress,
+            shot_label=ANGLE_LABELS.get(angle, angle),
         )
         studio = validate_model(StudioRenderResult, render_data)
         content: list[TextContent | ImageContent] = [
@@ -731,6 +804,54 @@ def create_server(
                     )
                 )
         return CallToolResult(content=content, structuredContent=studio.model_dump())
+
+    @server.tool(annotations=ADD)
+    async def render_studio_gallery(
+        model_id: ModelId,
+        angles: Annotated[list[StudioAngle], Field(min_length=1, max_length=6)] = [
+            "hero",
+            "left",
+            "detail_chair",
+            "detail_desk",
+        ],
+        width_px: Pixels = 1600,
+        height_px: Pixels = 900,
+        samples: StudioSamples = 64,
+        format: ExportFormat = "usdz",
+        live_panel_preview: Transparency = True,
+    ) -> StudioGalleryResult:
+        """Export the SketchUp model once and render multiple hero-focused studio angles in one Blender run with live SketchUp panel preview."""
+        exported = await invoke("export_model", ExportResult, model_id=model_id, format=format)
+        renders_dir = (
+            active_bridge.render_directory()
+            if isinstance(active_bridge, BridgeClient)
+            else manager.store.root() / "renders"
+        )
+        loop = asyncio.get_running_loop()
+        on_progress = make_panel_streamer(loop, model_id) if live_panel_preview else None
+        total = len(angles)
+        labels = [
+            f"{idx}/{total} · {ANGLE_LABELS.get(chosen_angle, chosen_angle)}"
+            for idx, chosen_angle in enumerate(angles, start=1)
+        ]
+        raw_shots = await run_asset_task(
+            render_gallery_cycles,
+            scene_path=Path(exported.path),
+            renders_dir=renders_dir,
+            manager=manager,
+            angles=list(angles),
+            labels=labels,
+            width_px=width_px,
+            height_px=height_px,
+            samples=samples,
+            draft_preview=bool(live_panel_preview),
+            on_progress=on_progress,
+        )
+        shots = [validate_model(StudioRenderResult, item).model_dump() for item in raw_shots]
+        return validate_model(
+            StudioGalleryResult,
+            {"export_path": exported.path, "shots": shots},
+        )
 
     return server
 

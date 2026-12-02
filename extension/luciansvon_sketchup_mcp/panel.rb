@@ -6,7 +6,12 @@ require 'json'
 module Luciansvon
   module SketchUpMcp
     class Panel
-      PREVIEW_LIMIT = 4 * 1024 * 1024
+      PREVIEW_LIMIT = 12 * 1024 * 1024
+      IMAGE_MIMES = {
+        '.png' => 'image/png',
+        '.jpg' => 'image/jpeg',
+        '.jpeg' => 'image/jpeg'
+      }.freeze
 
       def initialize(commands:, bridge_running:, start_bridge:, stop_bridge:)
         @commands = commands
@@ -58,6 +63,21 @@ module Luciansvon
         }
         json = JSON.generate(payload)
         @dialog.execute_script("window.BimaSketPanel.pushActivity(#{json});")
+      rescue StandardError
+        nil
+      end
+
+      def push_preview(payload, directory)
+        return unless @dialog&.visible? && payload.is_a?(Hash)
+
+        enriched = payload.dup
+        raw_path = enriched['path']
+        if raw_path.is_a?(String) && directory && Dir.exist?(directory)
+          encoded = encode_preview_image(raw_path, directory)
+          enriched.merge!(encoded) if encoded
+        end
+        json = JSON.generate(enriched)
+        @dialog.execute_script("window.BimaSketPanel && window.BimaSketPanel.pushPreview(#{json});")
       rescue StandardError
         nil
       end
@@ -121,16 +141,27 @@ module Luciansvon
       end
 
       def with_preview(result, directory)
-        render_dir = File.realpath(directory)
-        path = File.realpath(result.fetch('path'))
-        return result unless File.dirname(path) == render_dir && File.extname(path) == '.png'
+        encoded = encode_preview_image(result.fetch('path'), directory)
+        return result unless encoded
 
-        bytes = File.binread(path, PREVIEW_LIMIT + 1)
-        return result unless bytes.bytesize <= PREVIEW_LIMIT && bytes.start_with?("\x89PNG\r\n\x1A\n".b)
-
-        result.merge('png_base64' => Base64.strict_encode64(bytes))
+        result.merge('png_base64' => encoded['image_base64'], **encoded)
       rescue SystemCallError
         result
+      end
+
+      def encode_preview_image(file_path, directory)
+        render_dir = File.realpath(directory)
+        path = File.realpath(file_path)
+        ext = File.extname(path).downcase
+        mime = IMAGE_MIMES[ext]
+        return nil unless File.dirname(path) == render_dir && mime
+
+        bytes = File.binread(path, PREVIEW_LIMIT + 1)
+        return nil unless bytes.bytesize <= PREVIEW_LIMIT
+
+        { 'image_base64' => Base64.strict_encode64(bytes), 'mime_type' => mime }
+      rescue SystemCallError
+        nil
       end
 
       def respond(dialog, response)

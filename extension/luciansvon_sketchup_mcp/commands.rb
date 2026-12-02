@@ -24,9 +24,11 @@ module Luciansvon
       MAX_RENDERS = 20
       MAX_ASSET_BYTES = 250 * 1024 * 1024
       MAX_IMAGE_BYTES = 50 * 1024 * 1024
+      PREVIEW_STREAM_LIMIT = 12 * 1024 * 1024
       IMPORT_SCALE_RANGE = 0.0001..10_000.0
       ASSET_EXTENSIONS = %w[.skp .glb .gltf .dae .3ds .stl .usdz].freeze
       IMAGE_EXTENSIONS = %w[.jpg .jpeg .png].freeze
+      RENDER_STAGES = %w[rendering done error].freeze
       EXPORT_FORMATS = {
         'usdz' => '.usdz',
         'obj' => '.obj',
@@ -60,6 +62,7 @@ module Luciansvon
         'select_group' => %w[model_id group_id zoom].freeze,
         'set_camera' => %w[model_id view perspective].freeze,
         'render_view' => %w[model_id width_px height_px transparent].freeze,
+        'push_render_preview' => %w[model_id stage progress label path width_px height_px].freeze,
         'undo' => %w[model_id].freeze,
         'run_batch' => %w[model_id name steps].freeze
       }.freeze
@@ -149,6 +152,7 @@ module Luciansvon
 
         return render_view(model, arguments, render_directory) if command == 'render_view'
         return export_model(model, arguments, render_directory) if command == 'export_model'
+        return push_render_preview(model, arguments, render_directory) if command == 'push_render_preview'
 
         send(command, model, arguments)
       rescue CommandError
@@ -548,6 +552,41 @@ module Luciansvon
         end
       end
 
+      def push_render_preview(_model, arguments, render_directory)
+        stage = arguments.fetch('stage', 'rendering')
+        invalid('stage must be rendering, done, or error.') unless RENDER_STAGES.include?(stage)
+        progress = integer(arguments.fetch('progress', 0), 'progress', 0..100)
+        label = preview_label_argument(arguments.fetch('label', 'Render studio'))
+
+        raw_path = arguments['path']
+        real_path = nil
+        unless raw_path.nil?
+          unless render_directory && Dir.exist?(render_directory)
+            operation_failed('The render directory is unavailable.')
+          end
+          candidate = validate_local_file(raw_path, 'path', IMAGE_EXTENSIONS, PREVIEW_STREAM_LIMIT)
+          real_dir = File.realpath(render_directory)
+          invalid('path must reside inside the SketchUp MCP render directory.') unless File.dirname(candidate) == real_dir
+          real_path = candidate
+        end
+
+        raw_w = arguments['width_px']
+        raw_h = arguments['height_px']
+        width_px = raw_w.nil? ? nil : integer(raw_w, 'width_px', 128..4096)
+        height_px = raw_h.nil? ? nil : integer(raw_h, 'height_px', 128..4096)
+
+        result = {
+          'shown' => true,
+          'stage' => stage,
+          'progress' => progress,
+          'label' => label
+        }
+        result['path'] = real_path if real_path
+        result['width_px'] = width_px if width_px
+        result['height_px'] = height_px if height_px
+        result
+      end
+
       def undo(_model, _arguments)
         check_result(Sketchup.undo, 'Could not undo the last SketchUp action.')
         { 'model_id' => @model_id, 'undone' => true }
@@ -806,6 +845,14 @@ module Luciansvon
         end
 
         invalid("#{name} must be a string between 1 and 80 characters without NUL characters.")
+      end
+
+      def preview_label_argument(value)
+        if value.is_a?(String) && value.valid_encoding? && value.length.between?(1, 120) && !value.include?("\0")
+          return value
+        end
+
+        invalid('label must be a string between 1 and 120 characters without NUL characters.')
       end
 
       def integer(value, name, range)

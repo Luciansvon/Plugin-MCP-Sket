@@ -62,6 +62,15 @@ RESULTS = {
         "width_px": 1280,
         "height_px": 960,
     },
+    "push_render_preview": {
+        "shown": True,
+        "stage": "rendering",
+        "progress": 0,
+        "label": "Render studio",
+        "path": None,
+        "width_px": None,
+        "height_px": None,
+    },
     "undo": {"model_id": MODEL_ID, "undone": True},
     "run_batch": {"model_id": MODEL_ID, "name": "Table", "results": [GROUP]},
 }
@@ -147,6 +156,10 @@ class ToolTests(IsolatedAsyncioTestCase):
                 {"width_mm": 1000.0, "height_mm": 1000.0, "opacity": 1.0, "overwrite": False},
             ),
             "export_model": ({}, {"format": "usdz"}),
+            "push_render_preview": (
+                {},
+                {"stage": "rendering", "progress": 0, "label": "Render studio"},
+            ),
         }
 
     async def test_tool_schemas_and_annotations(self):
@@ -162,6 +175,7 @@ class ToolTests(IsolatedAsyncioTestCase):
             "search_textures",
             "apply_external_texture",
             "render_studio_cycles",
+            "render_studio_gallery",
         }
         self.assertEqual(tools.keys(), calls_spec.keys() | asset_tools)
         read_only_tools = {
@@ -196,6 +210,7 @@ class ToolTests(IsolatedAsyncioTestCase):
                     "scale_group": {"pivot_mm"},
                     "duplicate_group": {"name_prefix"},
                     "import_asset": {"target_height_mm"},
+                    "push_render_preview": {"path", "width_px", "height_px"},
                     "create_textured_material": {
                         "normal_path",
                         "roughness_path",

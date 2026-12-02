@@ -1,6 +1,6 @@
 # SketchUp MCP
 
-Extension untuk SketchUp Desktop 2023+ (Windows) yang menghubungkan asisten AI melalui MCP stdio dengan model SketchUp aktif. Versi **0.4.0** menghadirkan **30 tool** (pemodelan, kamera, pratinjau PNG, render fotorealistis **Blender Cycles GPU** kualitas studio otomatis, ekspor scene `.usdz`/`.obj`/`.fbx`/`.dae`, impor aset 3D `.skp`/`.glb`/`.dae`, material tekstur PBR, pencarian otomatis ke **Poly Haven**, **ambientCG**, **Poly Pizza**, **Sketchfab** OAuth 2.0, dan pustaka lokal) serta Panel kaca cair biru gradasi.
+Extension untuk SketchUp Desktop 2023+ (Windows) yang menghubungkan asisten AI melalui MCP stdio dengan model SketchUp aktif. Versi **0.5.0** menghadirkan **32 tool** (pemodelan, kamera, pratinjau PNG, render fotorealistis **Blender Cycles GPU (`AgX`, mikro-bevel, multi-sudut fokus produk utama)** yang menayangkan pratinjau serta bilah progres langsung di dalam tab **Preview** panel, galeri perbandingan sudut, ekspor scene `.usdz`/`.obj`/`.fbx`/`.dae`, impor aset 3D `.skp`/`.glb`/`.dae`, material tekstur PBR, pencarian otomatis ke **Poly Haven**, **ambientCG**, **Poly Pizza**, **Sketchfab** OAuth 2.0, dan pustaka lokal) serta Panel kaca cair biru gradasi.
 
 ## Jalankan panel
 
@@ -10,7 +10,7 @@ Extension untuk SketchUp Desktop 2023+ (Windows) yang menghubungkan asisten AI m
    python scripts/build_rbz.py
    ```
 
-2. Di SketchUp Desktop, buka **Extension Manager → Install Extension** dan pilih paket `SketchUp-MCP-0.4.0.rbz` di folder **dist**.
+2. Di SketchUp Desktop, buka **Extension Manager → Install Extension** dan pilih paket `SketchUp-MCP-0.5.0.rbz` di folder **dist**.
 3. Buka **Extensions → SketchUp MCP → Open Panel**. Pilih **Balok**, **Silinder**, atau tulis perintah di kolom bawah, lalu klik **Jalankan**.
 
 Target produk adalah SketchUp Desktop 2023+ di Windows. Lihat status uji dan syarat distribusi di [Verifikasi](docs/VERIFICATION.md).

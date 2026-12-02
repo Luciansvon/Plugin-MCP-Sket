@@ -123,6 +123,32 @@ def exercise(page: Page, output: Path) -> None:
     assert page.locator("#preview-image").evaluate(
         "(image) => image.complete && image.naturalWidth > 0"
     )
+    # Test live render progress streaming & multi-angle gallery switching in panel
+    page.evaluate(
+        """() => window.BimaSketPanel.pushPreview({
+            stage: "rendering",
+            progress: 45,
+            label: "Sudut Kiri Jendela",
+            path: "C:/Example/renders/draft.jpg",
+            width_px: 896,
+            height_px: 504,
+            image_base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=",
+            mime_type: "image/png"
+        })"""
+    )
+    expect(page.locator("#render-progress")).to_be_visible()
+    expect(page.locator("#render-progress-pct")).to_have_text("45%")
+    page.evaluate(
+        """() => {
+            const px = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=";
+            window.BimaSketPanel.pushPreview({ stage: "done", progress: 100, label: "Sudut Kiri", path: "C:/Example/renders/s1.png", width_px: 1600, height_px: 900, image_base64: px, mime_type: "image/png" });
+            window.BimaSketPanel.pushPreview({ stage: "done", progress: 100, label: "Detail Kursi", path: "C:/Example/renders/s2.png", width_px: 1600, height_px: 900, image_base64: px, mime_type: "image/png" });
+        }"""
+    )
+    expect(page.locator("#render-progress")).to_be_hidden()
+    expect(page.locator("#preview-gallery button")).to_have_count(2)
+    page.locator("#preview-gallery button").nth(1).click()
+    expect(page.locator("#preview-path")).to_have_value("C:/Example/renders/s1.png")
     assert not errors, errors
     print(
         "PASS panel actions, read-only toggle, AI stream, keyboard, connection toggle, group quick actions, copy path, and PNG."
