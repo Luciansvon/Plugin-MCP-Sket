@@ -60,11 +60,18 @@ module Luciansvon
         'export_model' => %w[model_id format].freeze,
         'get_selection' => %w[model_id].freeze,
         'select_group' => %w[model_id group_id zoom].freeze,
+        'select_groups' => %w[model_id group_ids zoom].freeze,
+        'new_model' => %w[model_id clear_template].freeze,
+        'close_model' => %w[model_id ignore_changes].freeze,
+        'open_plugin_panel' => %w[model_id plugin_id].freeze,
         'set_camera' => %w[model_id view perspective].freeze,
         'render_view' => %w[model_id width_px height_px transparent].freeze,
         'push_render_preview' => %w[model_id stage progress label path width_px height_px].freeze,
         'undo' => %w[model_id].freeze,
-        'run_batch' => %w[model_id name steps].freeze
+        'run_batch' => %w[model_id name steps].freeze,
+        'list_ecosystem_plugins' => %w[model_id].freeze,
+        'call_plugin_tool' => %w[model_id plugin_id tool_name arguments].freeze,
+        'reload_ecosystem_plugins' => %w[model_id plugin_ids].freeze
       }.freeze
       MODEL_WRITES = %w[
         create_box create_cylinder create_polygon move_group rotate_group scale_group
@@ -92,13 +99,16 @@ module Luciansvon
       def initialize
         @read_only = false
         @in_batch_operation = false
+        @scratch_model_object_ids = {}
       end
 
       def read_only=(flag)
         @read_only = !!flag
       end
 
-      def reset_model
+      def reset_model(active_model = nil)
+        return if active_model && @model.equal?(active_model)
+
         @model = @model_id = nil
       end
 
@@ -154,7 +164,11 @@ module Luciansvon
         return export_model(model, arguments, render_directory) if command == 'export_model'
         return push_render_preview(model, arguments, render_directory) if command == 'push_render_preview'
 
-        send(command, model, arguments)
+        result = send(command, model, arguments)
+        if MODEL_WRITES.include?(command) && defined?(Registry)
+          Registry.notify_model_changed(model, command)
+        end
+        result
       rescue CommandError
         raise
       rescue StandardError => error
@@ -461,6 +475,111 @@ module Luciansvon
         group_data(group)
       end
 
+      def select_groups(model, arguments)
+        raw_ids = arguments['group_ids']
+        unless raw_ids.is_a?(Array) && raw_ids.length <= 100
+          invalid('group_ids must be an array of at most 100 persistent group IDs.')
+        end
+
+        zoom = boolean_argument(arguments.fetch('zoom', false), 'zoom')
+        groups = raw_ids.map { |gid| find_root_group(model, gid) }
+        selection = model.selection
+        selection.clear
+        groups.each { |group| selection.add(group) }
+        if zoom && !groups.empty?
+          view = model.active_view
+          view.zoom(groups) if view.respond_to?(:zoom)
+          refresh_view(view)
+        end
+        {
+          'model_id' => @model_id,
+          'groups' => groups.map { |group| group_data(group) },
+          'total_selected' => selection.length
+        }
+      end
+
+      def new_model(model, arguments)
+        clear_template = boolean_argument(arguments.fetch('clear_template', true), 'clear_template')
+        if Sketchup.respond_to?(:platform) && Sketchup.platform == :platform_win && Sketchup.version.to_i < 26 &&
+           ((model.respond_to?(:path) && !model.path.to_s.strip.empty?) || model.entities.length.positive?)
+          raise CommandError.new(
+            'unsupported_action',
+            'Opening a separate model tab requires SketchUp 2026+ on Windows (or macOS).'
+          )
+        end
+        unless Sketchup.respond_to?(:file_new)
+          raise CommandError.new('unsupported_action', 'This SketchUp version does not support Sketchup.file_new.')
+        end
+
+        previous_model = model
+        created = Sketchup.file_new
+        operation_failed('SketchUp could not create a new model tab.') if created.equal?(false)
+
+        new_active = Sketchup.active_model
+        if new_active.nil? || new_active.equal?(previous_model)
+          operation_failed('SketchUp did not switch to a new blank model tab.')
+        end
+
+        new_path = new_active.respond_to?(:path) ? new_active.path.to_s.strip : ''
+        @scratch_model_object_ids[new_active.object_id] = true if new_path.empty?
+
+        cleared_count = 0
+        if clear_template && new_path.empty? &&
+           new_active.entities.respond_to?(:clear!) && new_active.entities.length.positive?
+          cleared_count = new_active.entities.length
+          in_operation(new_active, 'MCP Clear Template') { new_active.entities.clear! }
+        end
+
+        @model = new_active
+        @model_id = SecureRandom.hex(16)
+        {
+          'model_id' => @model_id,
+          'title' => new_active.title.to_s,
+          'sketchup_version' => Sketchup.version,
+          'editing_group' => editing_group?(new_active),
+          'units' => 'mm',
+          'read_only' => !!@read_only,
+          'created' => true,
+          'cleared_entities' => cleared_count
+        }
+      end
+
+      def close_model(model, arguments)
+        ignore_changes = boolean_argument(arguments.fetch('ignore_changes', true), 'ignore_changes')
+        model_path = model.respond_to?(:path) ? model.path.to_s.strip : ''
+        unless model_path.empty?
+          raise CommandError.new(
+            'protected_model',
+            'Refusing to close a saved model file. Only unsaved scratch tabs can be closed via MCP.'
+          )
+        end
+        unless @scratch_model_object_ids[model.object_id]
+          raise CommandError.new('protected_model', 'Only scratch tabs created by new_model can be closed via MCP.')
+        end
+        unless model.respond_to?(:close)
+          raise CommandError.new(
+            'unsupported_action',
+            'This SketchUp version does not support closing a model tab via Ruby API.'
+          )
+        end
+
+        closed = model.close(ignore_changes)
+        operation_failed('SketchUp could not close the scratch model tab.') if closed.equal?(false)
+
+        @scratch_model_object_ids.delete(model.object_id)
+        reset_model
+        active = Sketchup.active_model
+        if active
+          @model = active
+          @model_id = SecureRandom.hex(16)
+        end
+        {
+          'closed' => true,
+          'active_model_id' => @model_id,
+          'active_title' => active ? active.title.to_s : nil
+        }
+      end
+
       def set_camera(model, arguments)
         name = arguments.fetch('view', 'isometric')
         directions = CAMERA_VIEWS[name]
@@ -590,6 +709,79 @@ module Luciansvon
       def undo(_model, _arguments)
         check_result(Sketchup.undo, 'Could not undo the last SketchUp action.')
         { 'model_id' => @model_id, 'undone' => true }
+      end
+
+      def list_ecosystem_plugins(_model, _arguments)
+        plugins = defined?(Registry) ? Registry.list_plugins : []
+        { 'model_id' => @model_id, 'plugins' => plugins }
+      end
+
+      def reload_ecosystem_plugins(_model, arguments)
+        raise CommandError.new('plugin_not_installed', 'Ecosystem registry is not available.') unless defined?(Registry)
+
+        plugin_ids = arguments['plugin_ids']
+        unless plugin_ids.nil? || (plugin_ids.is_a?(Array) && plugin_ids.all? { |item| item.is_a?(String) })
+          invalid('plugin_ids must be an array of plugin IDs.')
+        end
+
+        { 'model_id' => @model_id, 'results' => Registry.reload_plugins(plugin_ids) }
+      end
+
+      def open_plugin_panel(_model, arguments)
+        raise CommandError.new('plugin_not_installed', 'Ecosystem registry is not available.') unless defined?(Registry)
+
+        res = Registry.open_plugin_panel(arguments['plugin_id'])
+        {
+          'model_id' => @model_id,
+          'plugin_id' => res.fetch('plugin_id'),
+          'opened' => !!res.fetch('opened')
+        }
+      end
+
+      def call_plugin_tool(model, arguments)
+        raise CommandError.new('plugin_not_installed', 'Ecosystem registry is not available.') unless defined?(Registry)
+
+        plugin_id = arguments['plugin_id']
+        tool_name = arguments['tool_name']
+        unless plugin_id.is_a?(String) && Registry::PLUGIN_ID_PATTERN.match?(plugin_id)
+          invalid('plugin_id must be a valid lowercase plugin identifier.')
+        end
+        unless tool_name.is_a?(String) && Registry::TOOL_NAME_PATTERN.match?(tool_name)
+          invalid('tool_name must be a valid lowercase tool identifier.')
+        end
+
+        tool_args = arguments['arguments']
+        tool_args = {} if tool_args.nil?
+        invalid('arguments must be an object.') unless tool_args.is_a?(Hash)
+
+        unless Registry.registered?(plugin_id)
+          raise CommandError.new('plugin_not_installed', "Plugin #{plugin_id} is not installed or active in SketchUp.")
+        end
+
+        tool = Registry.find_tool(plugin_id, tool_name)
+        raise CommandError.new('unknown_plugin_tool', "Unknown tool #{tool_name} on plugin #{plugin_id}.") unless tool
+
+        if tool[:writes_model]
+          raise CommandError.new('read_only_mode', 'Model is locked in read-only mode. Unlock it in the SketchUp MCP panel.') if @read_only
+          if !tool[:allow_in_edit_mode] && editing_group?(model)
+            raise CommandError.new('editing_group', 'Close the open group or component before editing the model.')
+          end
+        end
+
+        result = if tool[:writes_model] && tool[:auto_undo]
+                   in_operation(model, "MCP #{plugin_id}: #{tool_name}") { tool[:handler].call(model, tool_args) }
+                 else
+                   tool[:handler].call(model, tool_args)
+                 end
+
+        Registry.notify_model_changed(model, "plugin:#{plugin_id}.#{tool_name}") if tool[:writes_model]
+
+        {
+          'model_id' => @model_id,
+          'plugin_id' => plugin_id,
+          'tool_name' => tool_name,
+          'result' => result.is_a?(Hash) ? result : { 'value' => result }
+        }
       end
 
       def run_batch(model, arguments)

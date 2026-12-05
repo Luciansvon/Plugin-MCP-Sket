@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "required_files": [
+    "README.md",
+    "AGENTS.md",
+    "ARCHITECTURE.md",
+    "docs/ROADMAP.md",
+    "docs/VERIFICATION.md",
+    "src/joinery_studio.rb",
+    "src/joinery_studio/main.rb",
+    "scripts/build_rbz.py",
+    "tests/test_geometry.rb"
+  ],
+  "max_file_bytes": 1048576
+}

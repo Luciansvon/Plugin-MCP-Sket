@@ -41,6 +41,9 @@ const commandLabels = {
   render_view: "Render preview",
   undo: "Batalkan langkah",
   run_batch: "Jalankan paket",
+  list_ecosystem_plugins: "Daftar pengaya ekosistem",
+  call_plugin_tool: "Alat pengaya ekosistem",
+  reload_ecosystem_plugins: "Muat ulang pengaya ekosistem",
 };
 const errors = {
   no_active_model: "Buka dokumen SketchUp untuk menjalankan aksi.",
@@ -58,12 +61,15 @@ const errors = {
   unknown_command: "Perintah tidak dikenali oleh extension SketchUp.",
   file_not_found: "Berkas aset atau tekstur tidak ditemukan di komputer.",
   unsupported_format: "Format berkas 3D ini belum didukung versi SketchUp Anda.",
+  plugin_not_installed: "Pengaya ekosistem yang diminta belum terpasang di SketchUp.",
+  unknown_plugin_tool: "Alat pada pengaya ekosistem tersebut tidak ditemukan.",
 };
 
 let requestId = 0;
 let bridgeRunning = false;
 let readOnlyMode = false;
 let model = null;
+let ecosystemPlugins = [];
 let running = false;
 let groupsLoading = false;
 let nextOffset = null;
@@ -92,7 +98,14 @@ window.BimaSketPanel = Object.freeze({
       complete("error", errorMessage(entry.error));
       return;
     }
-    if (command === "render_view" && entry.result) showPreview(entry.result);
+    if (command === "render_view" && entry.result && !entry.result.preview_pushed) {
+      const hasImage = !!(entry.result.image_base64 || entry.result.png_base64);
+      const currentPath = byId("preview-path")?.value || "";
+      const imageVisible = !byId("preview-image")?.hidden;
+      if (hasImage || !(imageVisible && entry.result.path && currentPath === entry.result.path)) {
+        showPreview(entry.result);
+      }
+    }
     complete("done", resultText(command, entry.result || {}));
   },
   pushPreview(payload) {
@@ -181,6 +194,47 @@ function updateStatus(status) {
   byId("model-label").textContent = model
     ? (model.title || "Model tanpa judul") + (model.editing_group ? " · Edit grup" : " · mm")
     : "Belum ada model aktif";
+
+  if (Array.isArray(status.ecosystem_plugins)) {
+    ecosystemPlugins = status.ecosystem_plugins;
+  }
+  renderEcosystemPlugins(ecosystemPlugins);
+}
+
+function renderEcosystemPlugins(plugins) {
+  const box = byId("ecosystem-box");
+  const list = byId("ecosystem-list");
+  if (!box || !list) return;
+  list.replaceChildren();
+  if (!Array.isArray(plugins) || plugins.length === 0) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  plugins.forEach((plugin) => {
+    const label = `${plugin.name} v${plugin.version} · ${plugin.tool_count} alat`;
+    if (plugin.can_open_panel) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "ecosystem-chip ecosystem-chip-btn";
+      btn.textContent = label;
+      btn.title = `Buka panel ${plugin.name}`;
+      btn.addEventListener("click", async () => {
+        showNotice();
+        try {
+          await host("open_plugin_panel", { plugin_id: plugin.id });
+        } catch (error) {
+          showNotice(errorMessage(error));
+        }
+      });
+      list.append(btn);
+      return;
+    }
+    const chip = document.createElement("span");
+    chip.className = "ecosystem-chip";
+    chip.textContent = label;
+    list.append(chip);
+  });
 }
 
 async function refreshStatus() {
@@ -325,6 +379,14 @@ function resultText(command, result) {
   if (command === "list_materials") return (result.materials?.length || 0) + " material";
   if (command === "get_selection") return (result.groups?.length || 0) + " grup dipilih";
   if (command === "run_batch") return (result.name || "Paket") + " · " + (result.results?.length || 0) + " langkah";
+  if (command === "list_ecosystem_plugins") return (result.plugins?.length || 0) + " pengaya terdaftar";
+  if (command === "call_plugin_tool") return (result.plugin_id || "Pengaya") + "." + (result.tool_name || "alat");
+  if (command === "reload_ecosystem_plugins") {
+    const items = result.results || [];
+    const okCount = items.filter((item) => item.status === "reloaded").length;
+    return okCount + " dari " + items.length + " pengaya dimuat ulang";
+  }
+  if (!result.bounds_mm) return "Selesai";
   const material = result.material ? " · " + result.material : "";
   return groupSize(result) + " · ID " + result.id + material;
 }
@@ -343,7 +405,14 @@ async function runCommand(command, args, title) {
     if (!model && command !== "get_model_info") throw { code: "no_active_model" };
     const argumentsForModel = command === "get_model_info" ? args : { ...args, model_id: model.model_id };
     const result = await host("command", { command, arguments: argumentsForModel });
-    if (command === "get_model_info") updateStatus({ bridge_running: bridgeRunning, read_only: readOnlyMode, model: result });
+    if (command === "get_model_info") {
+      updateStatus({
+        bridge_running: bridgeRunning,
+        read_only: readOnlyMode,
+        model: result,
+        ecosystem_plugins: ecosystemPlugins,
+      });
+    }
     if (command === "render_view") {
       showPreview(result);
       showPage("preview");

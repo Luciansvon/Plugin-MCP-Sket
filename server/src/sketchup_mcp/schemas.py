@@ -8,6 +8,10 @@ ModelId = Annotated[
     str, Field(pattern=r"^[0-9a-f]{32}$", description="Session ID from get_model_info.")
 ]
 GroupId = Annotated[str, Field(pattern=r"^[0-9]+$", description="Persistent group ID.")]
+GroupIds = Annotated[
+    list[GroupId],
+    Field(max_length=100, description="List of top-level persistent group IDs (empty clears selection)."),
+]
 GroupRef = Annotated[
     str,
     Field(
@@ -49,6 +53,7 @@ Offset = Annotated[
 Color = Annotated[str, Field(pattern=r"^#[0-9A-Fa-f]{6}$")]
 Opacity = Annotated[float, Field(strict=True, ge=0, le=1, allow_inf_nan=False)]
 Pixels = Annotated[int, Field(strict=True, ge=128, le=2048)]
+StudioPixels = Annotated[int, Field(strict=True, ge=256, le=4096)]
 Transparency = StrictBool
 View = Literal["isometric", "front", "right", "top"]
 Point = Annotated[list[float], Field(min_length=3, max_length=3)]
@@ -61,13 +66,37 @@ AssetProvider = Literal["all", "local", "polyhaven", "polypizza", "sketchfab"]
 AssetSource = Literal["local", "polyhaven", "polypizza", "sketchfab"]
 TextureProvider = Literal["all", "polyhaven", "ambientcg"]
 TextureSource = Literal["polyhaven", "ambientcg"]
-Resolution = Literal["1k", "2k"]
+Resolution = Literal["1k", "2k", "4k"]
 ExportFormat = Literal["usdz", "obj", "fbx", "dae"]
 StudioAngle = Literal["hero", "left", "front", "detail_chair", "detail_desk", "isometric"]
 StudioSamples = Annotated[int, Field(strict=True, ge=16, le=512)]
 RenderStage = Literal["rendering", "done", "error"]
 PreviewProgress = Annotated[int, Field(strict=True, ge=0, le=100)]
 PreviewLabel = Annotated[str, Field(min_length=1, max_length=120, pattern=r"^[^\x00]+$")]
+PluginId = Annotated[
+    str, Field(pattern=r"^[a-z][a-z0-9_]{1,40}$", description="Ecosystem plugin identifier.")
+]
+PluginToolName = Annotated[
+    str, Field(pattern=r"^[a-z][a-z0-9_]{1,60}$", description="Tool name registered by the plugin.")
+]
+EntityPath = Annotated[
+    str,
+    Field(
+        pattern=r"^[0-9]+(?:\.[0-9]+)*$",
+        description="Dot-separated persistent_id path (e.g. '12.45').",
+    ),
+]
+VisibilityState = Literal["solid", "ghost", "hidden"]
+SequenceIndex = Annotated[int, Field(strict=True, ge=1, le=100_000)]
+SequenceDigits = Annotated[int, Field(strict=True, ge=1, le=6)]
+BomScope = Literal["selection", "model"]
+BomExportView = Literal["cutlist", "finishes", "shopping", "costs", "quotation"]
+BomSheetLength = Annotated[float, Field(strict=True, ge=50, le=20_000, allow_inf_nan=False)]
+BomKerf = Annotated[float, Field(strict=True, ge=0, le=25, allow_inf_nan=False)]
+BomPercent = Annotated[float, Field(strict=True, ge=0, le=100, allow_inf_nan=False)]
+BomMarginPercent = Annotated[float, Field(strict=True, ge=0, le=500, allow_inf_nan=False)]
+BomGlueRate = Annotated[float, Field(strict=True, ge=0, le=20, allow_inf_nan=False)]
+BomMoney = Annotated[float, Field(strict=True, ge=0, le=1_000_000_000, allow_inf_nan=False)]
 BatchCommand = Literal[
     "create_box",
     "create_cylinder",
@@ -255,8 +284,8 @@ class ExportResult(BridgeResult):
 
 class StudioRenderResult(BridgeResult):
     path: str
-    width_px: Pixels
-    height_px: Pixels
+    width_px: StudioPixels
+    height_px: StudioPixels
     samples: StudioSamples
     angle: StudioAngle
     backend: str
@@ -276,3 +305,67 @@ class RenderPreviewAck(BridgeResult):
 class StudioGalleryResult(BridgeResult):
     export_path: str
     shots: list[StudioRenderResult]
+
+
+class PluginToolSpec(BridgeResult):
+    name: str
+    description: str
+    writes_model: StrictBool
+    parameters: dict[str, str]
+
+
+class EcosystemPlugin(BridgeResult):
+    id: str
+    name: str
+    version: str
+    description: str
+    tools: list[PluginToolSpec]
+
+
+class EcosystemPluginList(BridgeResult):
+    model_id: ModelId
+    plugins: list[EcosystemPlugin]
+
+
+class PluginToolCallResult(BridgeResult):
+    model_id: ModelId
+    plugin_id: str
+    tool_name: str
+    result: dict[str, object]
+
+
+class ReloadedPlugin(BridgeResult):
+    id: str
+    name: str
+    status: str
+    files_loaded: int
+    version: str | None = None
+    reason: str | None = None
+
+
+class ReloadPluginsResult(BridgeResult):
+    model_id: ModelId
+    results: list[ReloadedPlugin]
+
+
+class NewModelResult(BridgeResult):
+    model_id: ModelId
+    title: str
+    sketchup_version: str
+    editing_group: bool
+    units: Literal["mm"]
+    read_only: bool = False
+    created: Literal[True]
+    cleared_entities: Offset
+
+
+class CloseModelResult(BridgeResult):
+    closed: Literal[True]
+    active_model_id: ModelId | None
+    active_title: str | None
+
+
+class OpenPluginPanelResult(BridgeResult):
+    model_id: ModelId
+    plugin_id: PluginId
+    opened: Literal[True]

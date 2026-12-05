@@ -1,0 +1,8 @@
+/dist/
+/artifacts/
+*.rbz
+*.skb
+*.skp~
+/native/backend/target/
+__pycache__/
+*.pyc

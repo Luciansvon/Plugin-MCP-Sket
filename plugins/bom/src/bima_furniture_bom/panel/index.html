@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BOM Workshop</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="toolbar">
+    <div>
+      <h1>BOM Workshop</h1>
+      <p id="model-label">Membaca pilihan SketchUp</p>
+    </div>
+    <div class="actions" aria-label="Sumber data">
+      <button id="scan-selection" type="button">Pindai pilihan</button>
+      <button id="scan-model" type="button">Pindai model</button>
+    </div>
+  </header>
+
+  <div class="viewbar">
+    <nav class="segments" aria-label="Dokumen BOM">
+      <button type="button" data-view="cutlist" aria-controls="cutlist" aria-pressed="true">Potong</button>
+      <button type="button" data-view="finishes" aria-controls="finishes" aria-pressed="false">Finishing</button>
+      <button type="button" data-view="shopping" aria-controls="shopping" aria-pressed="false">Belanja</button>
+      <button type="button" data-view="costs" aria-controls="costs" aria-pressed="false">Biaya &amp; upah</button>
+    </nav>
+    <div class="actions">
+      <button id="save" type="button" disabled>Simpan setelan</button>
+      <button id="export" type="button" disabled>Ekspor CSV</button>
+    </div>
+  </div>
+  <output id="notice" class="notice" aria-live="polite" hidden></output>
+  <details id="warnings" class="warnings" hidden>
+    <summary id="warning-label"></summary>
+    <ul id="warning-list"></ul>
+  </details>
+
+  <main>
+    <section id="cutlist" class="split" aria-label="Daftar potong">
+      <div class="workspace">
+        <div class="section-head"><h2>Daftar potong</h2><span id="part-count" class="muted"></span></div>
+        <p id="cutlist-empty" class="empty">Pilih grup atau komponen di SketchUp, lalu pindai pilihan.</p>
+        <table id="parts-table" hidden>
+          <thead><tr><th scope="col">Komponen</th><th scope="col" class="numeric">Potong (mm)</th><th scope="col" class="numeric">Qty</th></tr></thead>
+          <tbody id="part-rows"></tbody>
+        </table>
+      </div>
+      <aside id="inspector" class="inspector" hidden aria-labelledby="part-title">
+        <div class="section-head">
+          <div><h2 id="part-title"></h2><p id="part-caption" class="muted"></p></div>
+          <div class="part-head-actions">
+            <span id="selected-qty" class="muted"></span>
+            <button id="focus-part" type="button">Sorot di SketchUp</button>
+          </div>
+        </div>
+        <figure class="drawing">
+          <canvas id="panel-image" width="420" height="190" role="img"></canvas>
+          <figcaption><span><i class="edge-mark" aria-hidden="true"></i> Edging</span><span id="grain-caption"></span></figcaption>
+        </figure>
+        <dl class="dimensions">
+          <div><dt>Ukuran jadi</dt><dd id="size-finished"></dd></div>
+          <div><dt>Ukuran potong</dt><dd id="size-cut"></dd></div>
+        </dl>
+        <form id="part-form">
+          <fieldset class="edge-fields">
+            <legend>Edging (mm)</legend>
+            <label>Kiri<input name="left" type="number" min="0" max="25" step="0.1" required></label>
+            <label>Kanan<input name="right" type="number" min="0" max="25" step="0.1" required></label>
+            <label>Atas<input name="top" type="number" min="0" max="25" step="0.1" required></label>
+            <label>Bawah<input name="bottom" type="number" min="0" max="25" step="0.1" required></label>
+          </fieldset>
+          <details>
+            <summary>Material, serat, dan machining</summary>
+            <div class="form-grid">
+              <label>Material inti<input name="material" maxlength="120" required></label>
+              <label>Arah serat<select name="grain"><option value="none">Bebas</option><option value="x">Sumbu X</option><option value="y">Sumbu Y</option></select></label>
+              <label>HPL depan<input name="front" maxlength="120"></label>
+              <label>HPL belakang<input name="back" maxlength="120"></label>
+              <label class="wide">Catatan machining<input name="note" maxlength="120"></label>
+              <label class="check"><input name="door" type="checkbox"> Hitung sebagai pintu</label>
+              <label class="check"><input name="drawer" type="checkbox"> Hitung sebagai laci</label>
+            </div>
+          </details>
+          <button type="submit" class="primary">Terapkan part</button>
+        </form>
+      </aside>
+    </section>
+
+    <section id="finishes" aria-labelledby="finish-title" hidden>
+      <div class="workspace">
+        <div class="section-head"><h2 id="finish-title">Peta HPL</h2></div>
+        <p id="finishes-empty" class="empty">Pilih part di Potong dan isi HPL depan atau belakang.</p>
+        <table id="finishes-table" hidden>
+          <thead><tr><th scope="col">Komponen</th><th scope="col">Sisi</th><th scope="col">HPL</th><th scope="col" class="numeric">Luas (m²)</th></tr></thead>
+          <tbody id="finish-rows"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="shopping" class="split" aria-label="Daftar belanja" hidden>
+      <div class="workspace">
+        <div class="section-head"><h2>Daftar belanja</h2></div>
+        <p id="shopping-empty" class="empty">Pindai model untuk menghitung kebutuhan belanja.</p>
+        <form id="shopping-form" hidden>
+          <table>
+            <thead><tr><th scope="col">Bahan</th><th scope="col" class="numeric">Beli</th><th scope="col" class="numeric">Rp/unit</th></tr></thead>
+            <tbody id="shopping-rows"></tbody>
+          </table>
+          <details class="stock-options">
+            <summary>Ukuran lembar dan bahan pembantu</summary>
+            <div class="form-grid">
+              <label>Lebar lembar (mm)<input name="sheet_width" type="number" min="50" max="20000" step="0.1" required></label>
+              <label>Panjang lembar (mm)<input name="sheet_length" type="number" min="50" max="20000" step="0.1" required></label>
+              <label>Kerf (mm)<input name="kerf" type="number" min="0" max="25" step="0.1" required></label>
+              <label>Cadangan edging (%)<input name="edge_waste" type="number" min="0" max="100" step="0.1" required></label>
+              <label>Lem HPL (L/m²)<input name="glue_rate" type="number" min="0" max="20" step="0.01" required></label>
+              <label class="check"><input name="auto_hardware" type="checkbox"> Aturan aksesori pintu &amp; laci</label>
+            </div>
+          </details>
+          <button type="submit" class="primary">Hitung belanja</button>
+        </form>
+      </div>
+      <aside id="layout-inspector" class="inspector" hidden aria-labelledby="layout-title">
+        <div class="section-head"><div><h2 id="layout-title">Pola lembar</h2><p class="muted" id="stock-caption"></p></div></div>
+        <label>Lembar <select id="layout-select"></select></label>
+        <figure class="sheet-stage">
+          <div id="sheet-image" role="img"></div>
+          <div class="efficiency-meter" aria-hidden="true"><span id="sheet-eff-fill"></span></div>
+          <figcaption id="sheet-caption" class="muted"></figcaption>
+        </figure>
+      </aside>
+    </section>
+
+    <section id="costs" class="split" aria-label="Biaya dan upah" hidden>
+      <div class="workspace">
+        <div class="section-head"><h2>Estimasi HPP &amp; Penawaran</h2></div>
+        <output id="hpp" class="hpp">Belum dihitung</output>
+        <p id="cost-status" class="muted"></p>
+        <dl class="cost-lines">
+          <div><dt>Total belanja</dt><dd id="purchase-total">Belum dihitung</dd></div>
+          <div><dt>Total upah</dt><dd id="labor-total">Belum dihitung</dd></div>
+        </dl>
+        <div class="quote-card">
+          <div class="section-head">
+            <div><h3>Estimasi Harga Jual (RAB)</h3><p class="muted">Modal + margin keuntungan + biaya tambahan</p></div>
+            <button id="export-quotation" type="button" disabled>Ekspor Penawaran (CSV)</button>
+          </div>
+          <output id="selling-price" class="selling-price">Belum dihitung</output>
+          <dl class="cost-lines">
+            <div><dt>Keuntungan</dt><dd id="margin-amount">Rp0</dd></div>
+            <div><dt>Biaya tambahan (ongkir/pasang)</dt><dd id="extra-amount">Rp0</dd></div>
+          </dl>
+        </div>
+      </div>
+      <aside class="inspector" aria-labelledby="labor-title">
+        <div class="section-head"><div><h2 id="labor-title">Tarif upah &amp; Margin</h2><p class="muted">Borongan &amp; target jual</p></div></div>
+        <form id="rates-form">
+          <label class="rate">Potong panel (Rp/part)<input name="cut" type="number" min="0" max="1000000000" step="1"></label>
+          <label class="rate">Tempel HPL (Rp/m²)<input name="finish" type="number" min="0" max="1000000000" step="1"></label>
+          <label class="rate">Pasang hardware (Rp/unit)<input name="install" type="number" min="0" max="1000000000" step="1"></label>
+          <label class="rate">Margin keuntungan (%)<input name="margin_pct" type="number" min="0" max="500" step="0.5"></label>
+          <label class="rate">Biaya tambahan (Rp)<input name="extra_cost" type="number" min="0" max="1000000000" step="1000"></label>
+          <button type="submit" class="primary">Hitung HPP &amp; Jual</button>
+        </form>
+      </aside>
+    </section>
+  </main>
+</body>
+</html>

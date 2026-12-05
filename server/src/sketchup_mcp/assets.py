@@ -306,7 +306,7 @@ class AssetManager:
                     "tags": [str(t) for t in (meta.get("tags") or [])[:8]],
                     "width_mm": round(w_mm, 2),
                     "height_mm": round(h_mm, 2),
-                    "resolutions": ["1k", "2k"],
+                    "resolutions": ["1k", "2k", "4k"],
                     "thumbnail_url": meta.get("thumbnail_url") if isinstance(meta.get("thumbnail_url"), str) else None,
                     "license": "CC0",
                 }
@@ -315,7 +315,7 @@ class AssetManager:
 
     def download_polyhaven_model(self, asset_id: str, resolution: str = "1k") -> Path:
         safe_id = _validate_asset_id(asset_id)
-        res = "2k" if resolution == "2k" else "1k"
+        res = resolution if resolution in ("1k", "2k", "4k") else "1k"
         cache_dir = self.store.assets_root() / "polyhaven" / "models" / safe_id / res
         glb_path = cache_dir / f"{safe_id}_{res}.glb"
         if is_valid_glb(glb_path):
@@ -349,7 +349,7 @@ class AssetManager:
 
     def download_polyhaven_texture(self, asset_id: str, resolution: str = "1k") -> dict[str, object]:
         safe_id = _validate_asset_id(asset_id)
-        res = "2k" if resolution == "2k" else "1k"
+        res = resolution if resolution in ("1k", "2k", "4k") else "1k"
         cache_dir = self.store.assets_root() / "polyhaven" / "textures" / safe_id / res
 
         catalog = self._polyhaven_catalog("textures")
@@ -437,7 +437,7 @@ class AssetManager:
 
     def download_ambientcg_texture(self, asset_id: str, resolution: str = "1k") -> dict[str, object]:
         safe_id = _validate_asset_id(asset_id)
-        desired = "2K-JPG" if resolution == "2k" else "1K-JPG"
+        desired = {"4k": "4K-JPG", "2k": "2K-JPG"}.get(resolution, "1K-JPG")
         cache_dir = self.store.assets_root() / "ambientcg" / safe_id / desired
 
         params = urllib.parse.urlencode(

@@ -126,6 +126,10 @@ module Luciansvon
           directory = Bridge.render_directory if command == 'render_view'
           result = @commands.call(command, arguments['arguments'], render_directory: directory)
           directory ? with_preview(result, directory) : result
+        when 'open_plugin_panel'
+          raise CommandError.new('plugin_not_installed', 'Registry ekosistem tidak tersedia.') unless defined?(Registry)
+
+          Registry.open_plugin_panel(arguments['plugin_id'])
         else
           raise CommandError.new('unknown_command', 'Aksi panel tidak dikenal.')
         end
@@ -133,11 +137,21 @@ module Luciansvon
 
       def status
         info = @commands.call('get_model_info', {}, render_directory: nil)
-        { bridge_running: @bridge_running.call, read_only: @commands.read_only, model: info }
+        {
+          bridge_running: @bridge_running.call,
+          read_only: @commands.read_only,
+          model: info,
+          ecosystem_plugins: defined?(Registry) ? Registry.summary : []
+        }
       rescue CommandError => error
         raise unless error.code == 'no_active_model'
 
-        { bridge_running: @bridge_running.call, read_only: @commands.read_only, model: nil }
+        {
+          bridge_running: @bridge_running.call,
+          read_only: @commands.read_only,
+          model: nil,
+          ecosystem_plugins: defined?(Registry) ? Registry.summary : []
+        }
       end
 
       def with_preview(result, directory)

@@ -56,6 +56,22 @@ RESULTS = {
     "export_model": {"path": r"C:\renders\scene.usdz", "format": "usdz", "bytes": 4096},
     "get_selection": {"model_id": MODEL_ID, "groups": [GROUP], "total_selected": 1},
     "select_group": GROUP,
+    "select_groups": {"model_id": MODEL_ID, "groups": [GROUP], "total_selected": 1},
+    "new_model": {
+        "model_id": MODEL_ID,
+        "title": "Untitled",
+        "sketchup_version": "27.0.277",
+        "editing_group": False,
+        "units": "mm",
+        "read_only": False,
+        "created": True,
+        "cleared_entities": 0,
+    },
+    "close_model": {
+        "closed": True,
+        "active_model_id": MODEL_ID,
+        "active_title": "produk-TA",
+    },
     "set_camera": {"view": "isometric", "perspective": False},
     "render_view": {
         "path": r"C:\renders\test.png",
@@ -73,6 +89,49 @@ RESULTS = {
     },
     "undo": {"model_id": MODEL_ID, "undone": True},
     "run_batch": {"model_id": MODEL_ID, "name": "Table", "results": [GROUP]},
+    "list_ecosystem_plugins": {
+        "model_id": MODEL_ID,
+        "plugins": [
+            {
+                "id": "pulgin_namer",
+                "name": "Sket Namer",
+                "version": "0.4.0",
+                "description": "Namer & HUD",
+                "tools": [
+                    {
+                        "name": "health_scan",
+                        "description": "Scan model",
+                        "writes_model": False,
+                        "parameters": {},
+                    }
+                ],
+            }
+        ],
+    },
+    "call_plugin_tool": {
+        "model_id": MODEL_ID,
+        "plugin_id": "pulgin_namer",
+        "tool_name": "health_scan",
+        "result": {"ok": True, "status": "sehat"},
+    },
+    "reload_ecosystem_plugins": {
+        "model_id": MODEL_ID,
+        "results": [
+            {
+                "id": "pulgin_namer",
+                "name": "Sket Namer",
+                "status": "reloaded",
+                "files_loaded": 12,
+                "version": "0.6.0",
+                "reason": None,
+            }
+        ],
+    },
+    "open_plugin_panel": {
+        "model_id": MODEL_ID,
+        "plugin_id": "palette_craft_su",
+        "opened": True,
+    },
 }
 BOX = {"name": "Leg", "width_mm": 20, "depth_mm": 20, "height_mm": 30}
 BATCH_STEP = {
@@ -102,10 +161,16 @@ CALLS = {
     "list_materials": ({}, {"limit": 50, "offset": 0}),
     "get_selection": ({}, {}),
     "select_group": ({"group_id": "42"}, {"zoom": False}),
+    "select_groups": ({"group_ids": ["42"]}, {"zoom": False}),
+    "new_model": ({}, {"clear_template": True}),
+    "close_model": ({}, {"ignore_changes": True}),
     "set_camera": ({}, {"view": "isometric", "perspective": False}),
     "render_view": ({}, {"width_px": 1280, "height_px": 960, "transparent": False}),
     "undo": ({}, {}),
     "run_batch": ({"steps": [BATCH_STEP]}, {"name": "MCP Batch"}),
+    "list_ecosystem_plugins": ({}, {}),
+    "reload_ecosystem_plugins": ({}, {"plugin_ids": None}),
+    "open_plugin_panel": ({"plugin_id": "palette_craft_su"}, {}),
 }
 
 
@@ -176,6 +241,15 @@ class ToolTests(IsolatedAsyncioTestCase):
             "apply_external_texture",
             "render_studio_cycles",
             "render_studio_gallery",
+            "call_plugin_tool",
+            "namer_inspect_object",
+            "namer_rename",
+            "namer_set_visibility",
+            "namer_focus_object",
+            "namer_health_scan",
+            "bom_scan",
+            "bom_update_settings",
+            "bom_export_csv",
         }
         self.assertEqual(tools.keys(), calls_spec.keys() | asset_tools)
         read_only_tools = {
@@ -186,6 +260,10 @@ class ToolTests(IsolatedAsyncioTestCase):
             "export_model",
             "search_3d_assets",
             "search_textures",
+            "list_ecosystem_plugins",
+            "namer_inspect_object",
+            "namer_health_scan",
+            "bom_scan",
         }
         open_world_tools = {
             "connect_sketchfab",
@@ -289,6 +367,8 @@ class ToolTests(IsolatedAsyncioTestCase):
             ("render_view", {"width_px": 127}),
             ("render_view", {"transparent": "false"}),
             ("run_batch", {"steps": []}),
+            ("select_groups", {"group_ids": ["bad"]}),
+            ("open_plugin_panel", {"plugin_id": "BAD!"}),
         ]
         async with Client(self.server, raise_exceptions=True) as client:
             for name, args in invalid:
@@ -312,3 +392,228 @@ class ToolTests(IsolatedAsyncioTestCase):
         self.assertTrue(result.is_error)
         self.assertIsNone(result.structured_content)
         self.assertIn("invalid_bridge_result", result.content[0].text)
+
+    async def test_ecosystem_and_namer_tools_forward_to_plugin_registry(self):
+        async with Client(self.server, raise_exceptions=True) as client:
+            res_call = await client.call_tool(
+                "call_plugin_tool",
+                {
+                    "model_id": MODEL_ID,
+                    "plugin_id": "pulgin_namer",
+                    "tool_name": "health_scan",
+                },
+            )
+            self.assertFalse(res_call.is_error, res_call.content)
+            self.assertEqual(
+                self.bridge.calls[-1],
+                (
+                    "call_plugin_tool",
+                    {
+                        "model_id": MODEL_ID,
+                        "plugin_id": "pulgin_namer",
+                        "tool_name": "health_scan",
+                        "arguments": {},
+                    },
+                ),
+            )
+
+            await client.call_tool(
+                "namer_inspect_object",
+                {"model_id": MODEL_ID, "entity_path": "12.45"},
+            )
+            self.assertEqual(
+                self.bridge.calls[-1],
+                (
+                    "call_plugin_tool",
+                    {
+                        "model_id": MODEL_ID,
+                        "plugin_id": "pulgin_namer",
+                        "tool_name": "inspect_object",
+                        "arguments": {"entity_path": "12.45"},
+                    },
+                ),
+            )
+
+            await client.call_tool(
+                "namer_rename",
+                {
+                    "model_id": MODEL_ID,
+                    "group_id": "42",
+                    "prefix": "Kaki_",
+                    "index": 3,
+                    "digits": 2,
+                },
+            )
+            self.assertEqual(
+                self.bridge.calls[-1][1]["tool_name"],
+                "rename_sequence",
+            )
+            self.assertEqual(
+                self.bridge.calls[-1][1]["arguments"],
+                {"index": 3, "digits": 2, "group_id": "42", "prefix": "Kaki_"},
+            )
+
+            await client.call_tool(
+                "namer_rename",
+                {
+                    "model_id": MODEL_ID,
+                    "entity_paths": ["12.45", "12.46"],
+                    "pattern": "[Kategori]_[Urut]",
+                    "category": "Laci",
+                },
+            )
+            self.assertEqual(self.bridge.calls[-1][1]["tool_name"], "batch_rename")
+
+            await client.call_tool(
+                "namer_rename",
+                {
+                    "model_id": MODEL_ID,
+                    "entity_path": "12.45",
+                    "pattern": "[Kategori]_[Urut]",
+                    "category": "Pintu",
+                },
+            )
+            self.assertEqual(self.bridge.calls[-1][1]["tool_name"], "batch_rename")
+            self.assertEqual(
+                self.bridge.calls[-1][1]["arguments"],
+                {
+                    "start_index": 1,
+                    "digits": 2,
+                    "entity_paths": ["12.45"],
+                    "pattern": "[Kategori]_[Urut]",
+                    "category": "Pintu",
+                },
+            )
+
+            await client.call_tool(
+                "namer_rename",
+                {
+                    "model_id": MODEL_ID,
+                    "group_id": "42",
+                    "pattern": "[Kategori]_[Urut]",
+                },
+            )
+            self.assertEqual(self.bridge.calls[-1][1]["tool_name"], "batch_rename")
+            self.assertEqual(
+                self.bridge.calls[-1][1]["arguments"],
+                {
+                    "start_index": 1,
+                    "digits": 2,
+                    "group_ids": ["42"],
+                    "pattern": "[Kategori]_[Urut]",
+                },
+            )
+
+            await client.call_tool(
+                "namer_set_visibility",
+                {"model_id": MODEL_ID, "entity_path": "12.45", "state": "ghost"},
+            )
+            self.assertEqual(
+                self.bridge.calls[-1][1]["arguments"],
+                {"entity_path": "12.45", "state": "ghost"},
+            )
+
+            await client.call_tool(
+                "namer_set_visibility",
+                {"model_id": MODEL_ID, "unhide_all": True},
+            )
+            self.assertEqual(
+                self.bridge.calls[-1][1]["tool_name"],
+                "unhide_all_deep",
+            )
+
+            await client.call_tool(
+                "namer_focus_object",
+                {"model_id": MODEL_ID, "entity_path": "12.45"},
+            )
+            self.assertEqual(
+                self.bridge.calls[-1][1]["tool_name"],
+                "focus_object",
+            )
+
+            await client.call_tool("namer_health_scan", {"model_id": MODEL_ID})
+            self.assertEqual(
+                self.bridge.calls[-1][1]["tool_name"],
+                "health_scan",
+            )
+
+            bad = await client.call_tool(
+                "call_plugin_tool",
+                {
+                    "model_id": MODEL_ID,
+                    "plugin_id": "Invalid-ID!",
+                    "tool_name": "health_scan",
+                },
+            )
+            self.assertTrue(bad.is_error)
+
+            await client.call_tool(
+                "bom_scan",
+                {"model_id": MODEL_ID, "scope": "model", "summary_only": True},
+            )
+            self.assertEqual(
+                self.bridge.calls[-1],
+                (
+                    "call_plugin_tool",
+                    {
+                        "model_id": MODEL_ID,
+                        "plugin_id": "bima_bom",
+                        "tool_name": "scan_bom",
+                        "arguments": {"scope": "model", "summary_only": True},
+                    },
+                ),
+            )
+
+            await client.call_tool(
+                "bom_update_settings",
+                {
+                    "model_id": MODEL_ID,
+                    "margin_pct": 25.0,
+                    "extra_cost": 150000,
+                    "prices": {"panel:Multipleks:18": 290000},
+                    "scope": "model",
+                },
+            )
+            self.assertEqual(self.bridge.calls[-1][1]["plugin_id"], "bima_bom")
+            self.assertEqual(self.bridge.calls[-1][1]["tool_name"], "update_settings")
+            self.assertEqual(
+                self.bridge.calls[-1][1]["arguments"],
+                {
+                    "save_to_model": True,
+                    "margin_pct": 25.0,
+                    "extra_cost": 150000,
+                    "prices": {"panel:Multipleks:18": 290000},
+                    "scope": "model",
+                },
+            )
+
+            await client.call_tool(
+                "bom_export_csv",
+                {"model_id": MODEL_ID, "view": "quotation", "scope": "model"},
+            )
+            self.assertEqual(
+                self.bridge.calls[-1][1]["tool_name"],
+                "export_csv",
+            )
+            self.assertEqual(
+                self.bridge.calls[-1][1]["arguments"],
+                {"view": "quotation", "scope": "model"},
+            )
+
+            bad_bom = await client.call_tool(
+                "bom_export_csv",
+                {"model_id": MODEL_ID, "view": "unknown_view"},
+            )
+            self.assertTrue(bad_bom.is_error)
+
+            await client.call_tool(
+                "reload_ecosystem_plugins",
+                {"model_id": MODEL_ID, "plugin_ids": ["pulgin_namer"]},
+            )
+            self.assertEqual(
+                self.bridge.calls[-1],
+                (
+                    "reload_ecosystem_plugins",
+                    {"model_id": MODEL_ID, "plugin_ids": ["pulgin_namer"]},
+                ),
+            )

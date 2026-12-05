@@ -1,18 +1,27 @@
-# Verifikasi v0.5.0
+# Verifikasi v0.7.0 & Ekosistem
 
-Tanggal pengujian: 2 Desember 2026, WIB. Pengujian di luar SketchUp dijalankan penuh setelah pembaruan v0.5.0, kecuali uji yang memerlukan interpreter `ruby.exe` mandiri (tidak terpasang di jalur sistem saat pengujian berlangsung).
+Tanggal pengujian: 4 Desember 2026, WIB. Seluruh rangkaian otomasi lintas 4 repositori (`scripts/dev_check.py`) dan audit langsung mode baca pada **SketchUp Desktop 27.0.277** (`scripts/live_audit.py --reload`) telah dijalankan dan lulus seluruhnya.
 
 | Pemeriksaan | Hasil dan bukti aktual |
 | --- | --- |
-| MCP Python, Aset & Studio Render (`server/tests/test_server.py`, `server/tests/test_assets.py`) | **LULUS**: 11 pengujian (32 tool MCP, validasi ketat schema/anotasi, pengemas biner `.gltf` ke `.glb`, penyimpanan & penyamaran kredensial lokal, blokir ZIP Slip, pembaruan token Sketchfab 401/refresh, konversi ukuran cm ke mm ambientCG, pemetaan material PBR, serta penemuan eksekutabel & skrip Cycles `AgX` multi-sudut). |
-| Uji Blender 5.1 Cycles RTX 3050 OptiX Galeri 4 Sudut | **LULUS**: Merender model penuh dari SketchUp (`.usdz`, 34,6 MB) untuk 4 sudut fokus produk (`hero`, `left`, `detail_chair`, `detail_desk`) beresolusi `1600 x 900` (`64` sampel, `AgX`, kaca tembus cahaya matahari, lampu lantai menyala, Depth of Field optik) beserta 4 pratinjau awal cepat dalam 1 proses Blender berdurasi total `138,1` detik. |
-| Panel UI + axe WCAG (`tests/panel_smoke.py`) | **LULUS**: Chromium 158.0.4370.45, 0 error console, 0 pelanggaran axe WCAG A/AA di seluruh 3 tab pada lebar 360, 445, 640, 900 px serta `Reduced Motion`, termasuk simulasi bilah progres render dan galeri pemilih sudut `pushPreview`. |
-| Pemindaian em dash (`\u2014`) | **LULUS**: 0 temuan di `index.html`, `panel.js`, `style.css`. |
-| Uji Ruby mandiri & integrasi lintas proses (`tests/ruby/commands_test.rb`, `tests/test_integration.py`) | **BELUM DIJALANKAN**: interpreter `ruby.exe` mandiri tidak tersedia di sistem saat sesi verifikasi ini (SketchUp Desktop hanya menyertakan DLL Ruby tertanam). |
-| Paket RBZ (`scripts/build_rbz.py`) | **LULUS**: Dua proses pembuatan beruntun untuk `dist/SketchUp-MCP-0.5.0.rbz` memverifikasi tata letak ZIP, CRC untuk 8 anggota, dan menghasilkan SHA-256 identik (`5aed0b5903ae92a0e939dc13398c7dae2b352d10525cdf603f5ece3530b66fba`). |
+| MCP Python, Aset & Hub Ekosistem (`server/tests/test_server.py`, `server/tests/test_assets.py`, `tests/test_integration.py`) | **LULUS**: `14 passed, 132 subtests passed` (`uv run --project server --with pytest --with pytest-asyncio pytest -q ...`). |
+| Uji Ruby seluruh 4 repo (`Ruby 3.2.11`) | **LULUS**: `Plugin-MCP-Sket` (`commands_test.rb`: 16/123, `main_autostart_test.rb`: 3/24, `registry_test.rb`: 3/19), `pulgin-namer` (`test_core.rb`: 12/135), `plugin-BOM` (`test_bom.rb`: 12/64, `test_integration.rb`: 3/53, `test_scanner.rb`: 6/21), `plugin-palleteGen` (`foundation_test.rb`: 29/482). |
+| Sintaks JS, Scaffold & Smoke Panel Chromium (`158.0.4370.45`) | **LULUS**: `node --check` nol galat di semua panel JS, `verify_scaffold.ps1` (`AUDIT_AND_LF_VERIFIED_OK`), `panel_smoke.py` lulus pada `Plugin-MCP-Sket`, `pulgin-namer` (`PASS_SKET_NAMER_PANEL_SMOKE`), dan `plugin-palleteGen` (4 viewport terang/gelap). |
+| Paket RBZ & Pemasangan Ekosistem (`scripts/install_ecosystem.py --version 2027`) | **LULUS**: `DEV_CHECK_PIPELINE_OK` dan `ECOSYSTEM_INSTALL_VERIFIED_OK` — `Plugin-MCP-Sket` (9 berkas, SHA-256 `ff855eb21fdec2a971ada82fe8b0c51226699400671a9f4cb0cbcc9b932d8fe3`), `pulgin-namer` (21 berkas), `plugin-BOM` (13 berkas), dan `plugin-palleteGen` (22 berkas) tersalin dan terverifikasi identik ke `%APPDATA%\SketchUp\SketchUp 2027\SketchUp\Plugins`. |
+| Audit Langsung SketchUp Desktop 27.0.277 (`scripts/live_audit.py --reload`, model `produk-TA`) | **LULUS 8/8 (`failed: 0`)**: `bima_bom` v0.2.0 (8 berkas), `palette_craft_su` v1.0.0 (14 berkas), dan `pulgin_namer` v0.6.0 (12 berkas) berhasil hot-reload langsung di memori SketchUp; seluruh pengecekan baca (`list_ecosystem_plugins`, `list_groups`, `namer_inspect_object`, `namer_health_scan`, `bom_scan_model_summary`, `palette_craft_su_readonly`) lulus. |
 
-## Gerbang rilis Desktop
+## Panduan Ringkas untuk Agent & Pengembang
 
-1. Pasang `dist/SketchUp-MCP-0.5.0.rbz` di SketchUp Desktop (Extension Manager → Install Extension).
-2. Buka **Extensions → SketchUp MCP → Open Panel**, nyalakan **MCP aktif**.
-3. Panggil `render_studio_cycles` atau `render_studio_gallery` untuk memotret fokus produk utama sekaligus menyaksikan pratinjau bertahap, bilah progres, dan galeri sudut langsung di tab **Preview** panel SketchUp.
+1. Untuk memverifikasi perubahan di seluruh ekosistem secara offline beserta sinkronisasi ke SketchUp 2027, jalankan:
+   ```powershell
+   python scripts/dev_check.py
+   ```
+2. Untuk memuat ulang pengaya yang baru diperbarui dan menguji langsung terhadap SketchUp yang sedang berjalan tanpa menyentuh geometri model pengguna (jembatan MCP kini menyala otomatis sebagai bawaan saat SketchUp dibuka), jalankan:
+   ```powershell
+   uv run --project .\server python scripts/live_audit.py --reload
+   ```
+3. Untuk menjalankan pengujian tulis menyeluruh lintas 4 pengaya pada tab kosong mandiri tanpa menyentuh file kerja yang sedang terbuka (setelah SketchUp dibuka ulang sekali pasca pembaruan jembatan MCP), jalankan:
+   ```powershell
+   uv run --project .\server python scripts/live_audit.py --sandbox-tab
+   ```
+4. Lihat kontrak teknis lengkap di [Kontrak Pengaya Ekosistem](ECOSYSTEM-PLUGIN-CONTRACT.md).

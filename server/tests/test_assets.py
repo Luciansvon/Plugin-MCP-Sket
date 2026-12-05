@@ -410,6 +410,9 @@ class AssetProvidersAndServerTests(IsolatedAsyncioTestCase):
         self.assertIn("bpy.ops.wm.usd_import", BLENDER_WORKER_SCRIPT)
         self.assertIn("GoldenWindowSun", BLENDER_WORKER_SCRIPT)
         self.assertIn("draft_ready", BLENDER_WORKER_SCRIPT)
+        self.assertIn("adaptive_min_samples", BLENDER_WORKER_SCRIPT)
+        self.assertIn("filter_width", BLENDER_WORKER_SCRIPT)
+        self.assertIn("OPENIMAGEDENOISE", BLENDER_WORKER_SCRIPT)
         fake_exe = self.root / "blender.exe"
         fake_exe.write_bytes(b"MZ")
         import os

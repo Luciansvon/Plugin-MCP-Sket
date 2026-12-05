@@ -7,7 +7,7 @@ require_relative '../../extension/luciansvon_sketchup_mcp/commands'
 
 module Sketchup
   class << self
-    attr_accessor :active_model, :undo_result
+    attr_accessor :active_model, :undo_result, :next_new_model
 
     def version
       '23.0'
@@ -16,6 +16,15 @@ module Sketchup
     def undo
       active_model&.record_undo
       undo_result.nil? ? true : undo_result
+    end
+
+    def file_new
+      created = next_new_model
+      self.next_new_model = nil
+      return false if created.equal?(false)
+
+      @active_model = created
+      true
     end
   end
 
@@ -36,7 +45,7 @@ module Sketchup
   Texture = Struct.new(:name, :size)
   Material = Struct.new(:name, :color, :alpha, :texture, :workflow, :roughness_texture, :roughness_enabled, :normal_texture, :normal_enabled, :normal_style, :ao_texture, :ao_enabled, :metallic_texture, :metalness_enabled) do
     def texture=(path)
-      self.texture = Texture.new(path, nil)
+      self[:texture] = path ? Texture.new(path, nil) : nil
     end
   end
   Color = Struct.new(:red, :green, :blue)
@@ -127,6 +136,10 @@ module Geom
   end
 
   module Transformation
+    def self.new
+      :identity
+    end
+
     def self.translation(vector)
       [:translation, vector]
     end
@@ -145,6 +158,7 @@ class CommandsTest < Minitest::Test
   MCP = Luciansvon::SketchUpMcp
 
   class Entities < Array
+    undef_method :empty?
     attr_reader :transforms
 
     def initialize
@@ -154,6 +168,11 @@ class CommandsTest < Minitest::Test
 
     def transform_entities(transform, targets)
       @transforms << [transform, targets]
+      true
+    end
+
+    def clear!
+      clear
       true
     end
   end
@@ -179,14 +198,27 @@ class CommandsTest < Minitest::Test
 
   class Model
     attr_reader :operations, :entities, :materials, :selection, :definitions
-    attr_accessor :active_path, :active_view, :fail_commit, :export_handler
+    attr_accessor :active_path, :active_view, :fail_commit, :export_handler, :path, :closed
 
-    def initialize
+    def initialize(title: 'Desk', path: '', previous_model: nil)
+      @title = title
+      @path = path
+      @previous_model = previous_model
+      @closed = false
       @operations = []
       @entities = Entities.new
       @materials = { 'Oak' => Sketchup::Material.new('Oak', Sketchup::Color.new(160, 100, 60), 1.0) }
+      @materials.define_singleton_method(:add) do |name|
+        self[name] = Sketchup::Material.new(name, Sketchup::Color.new(255, 255, 255), 1.0)
+      end
       @selection = Sketchup::Selection.new
       @definitions = DefinitionList.new
+    end
+
+    def close(_ignore_changes = false)
+      @closed = true
+      Sketchup.active_model = @previous_model if @previous_model
+      true
     end
 
     def export(path, **_opts)
@@ -196,7 +228,7 @@ class CommandsTest < Minitest::Test
     end
 
     def title
-      'Desk'
+      @title
     end
 
     def start_operation(name, disable_ui)
@@ -453,6 +485,71 @@ class CommandsTest < Minitest::Test
       assert_equal 'operation_failed', error.code
       assert_equal 20, Dir.children(directory).length
     end
+  end
+
+  def test_select_groups_selects_multiple_groups_and_clears_when_empty
+    second = Sketchup::Group.new(8, 'Leg')
+    @model.entities << second
+
+    selected = call('select_groups', 'group_ids' => %w[7 8])
+    assert_equal 2, selected.fetch('total_selected')
+    assert_equal %w[7 8], selected.fetch('groups').map { |item| item.fetch('id') }
+    assert_equal [@group, second], @model.selection.items
+
+    cleared = call('select_groups', 'group_ids' => [])
+    assert_equal 0, cleared.fetch('total_selected')
+    assert_empty @model.selection.items
+  end
+
+  def test_new_model_and_close_model_sandbox_lifecycle_and_safety_guards
+    @model.path = 'C:/work/produk-TA.skp'
+    assert_error('protected_model', 'close_model', 'ignore_changes' => true)
+
+    @model.path = ''
+    assert_error('protected_model', 'close_model', 'ignore_changes' => true)
+
+    @model.path = 'C:/work/produk-TA.skp'
+    sandbox = Model.new(title: '', path: '', previous_model: @model)
+    sandbox.entities << Sketchup::Group.new(99, 'ScaleFigure')
+    Sketchup.next_new_model = sandbox
+
+    opened = call('new_model', 'clear_template' => true)
+    assert_equal true, opened.fetch('created')
+    assert_equal 1, opened.fetch('cleared_entities')
+    assert_equal 0, sandbox.entities.length
+    sandbox_id = opened.fetch('model_id')
+    refute_equal @id, sandbox_id
+
+    @commands.reset_model(sandbox)
+    assert_equal sandbox_id, @commands.call('get_model_info', {}).fetch('model_id')
+
+    closed = @commands.call('close_model', { 'model_id' => sandbox_id, 'ignore_changes' => true })
+    assert_equal true, closed.fetch('closed')
+    assert_equal true, sandbox.closed
+    assert_same @model, Sketchup.active_model
+    assert_equal 'Desk', closed.fetch('active_title')
+    refute_equal sandbox_id, closed.fetch('active_model_id')
+  ensure
+    Sketchup.next_new_model = nil
+  end
+
+  def test_open_plugin_panel_delegates_to_registry
+    require_relative '../../extension/luciansvon_sketchup_mcp/registry'
+    opened = false
+    MCP::Registry.register(
+      id: 'palette_craft_su',
+      name: 'plugin-palleteGen',
+      version: '1.0.0',
+      description: 'Test',
+      open_panel: -> { opened = true },
+      tools: []
+    )
+    res = call('open_plugin_panel', 'plugin_id' => 'palette_craft_su')
+    assert_equal true, res.fetch('opened')
+    assert_equal 'palette_craft_su', res.fetch('plugin_id')
+    assert opened
+  ensure
+    MCP::Registry.reset! if defined?(MCP::Registry)
   end
 
   def png(width, height)

@@ -1,0 +1,147 @@
+[
+  {
+    "kind": "mortise_tenon", "variant": "blind",
+    "host_min_mm": [0, 0, 0], "host_max_mm": [45, 45, 280],
+    "guest_min_mm": [45, 10, 180], "guest_max_mm": [345, 35, 235],
+    "params": {"width_mm": 10, "height_mm": 25, "depth_mm": 20, "cheek_clearance_mm": 0, "edge_clearance_mm": 0, "end_clearance_mm": 0, "chamfer_mm": 0}
+  },
+  {
+    "kind": "mortise_tenon", "variant": "through",
+    "host_min_mm": [0, 0, 0], "host_max_mm": [45, 45, 280],
+    "guest_min_mm": [45, 10, 180], "guest_max_mm": [345, 35, 235],
+    "params": {"width_mm": 10, "height_mm": 25, "depth_mm": 48, "cheek_clearance_mm": 0, "edge_clearance_mm": 0, "end_clearance_mm": 0, "chamfer_mm": 0}
+  },
+  {
+    "kind": "mortise_tenon", "variant": "haunched",
+    "host_min_mm": [0, 0, 0], "host_max_mm": [45, 45, 280],
+    "guest_min_mm": [45, 10, 180], "guest_max_mm": [345, 35, 235],
+    "params": {"width_mm": 10, "height_mm": 25, "depth_mm": 20, "haunch_height_mm": 7, "haunch_depth_mm": 6, "cheek_clearance_mm": 0, "edge_clearance_mm": 0, "end_clearance_mm": 0}
+  },
+  {
+    "kind": "mortise_tenon", "variant": "offset",
+    "host_min_mm": [0, 0, 0], "host_max_mm": [45, 45, 280],
+    "guest_min_mm": [45, 10, 180], "guest_max_mm": [345, 35, 235],
+    "params": {"width_mm": 10, "height_mm": 25, "depth_mm": 20, "alignment": "flush_back", "cheek_clearance_mm": 0, "edge_clearance_mm": 0, "end_clearance_mm": 0, "chamfer_mm": 0}
+  },
+  {
+    "kind": "mortise_tenon", "variant": "mitred",
+    "host_min_mm": [0, 0, 0], "host_max_mm": [45, 45, 280],
+    "guest_min_mm": [45, 10, 180], "guest_max_mm": [345, 35, 235],
+    "params": {"width_mm": 10, "height_mm": 25, "depth_mm": 20, "cheek_clearance_mm": 0, "edge_clearance_mm": 0, "end_clearance_mm": 0}
+  },
+  {
+    "kind": "mortise_tenon", "variant": "drawbore",
+    "host_min_mm": [0, 0, 0], "host_max_mm": [45, 45, 280],
+    "guest_min_mm": [45, 10, 180], "guest_max_mm": [345, 35, 235],
+    "params": {"width_mm": 10, "height_mm": 25, "depth_mm": 20, "tool_diameter_mm": 6, "drawbore_offset_mm": 0.8, "cheek_clearance_mm": 0, "edge_clearance_mm": 0, "end_clearance_mm": 0, "chamfer_mm": 0}
+  },
+  {
+    "kind": "mortise_tenon", "variant": "twin",
+    "host_min_mm": [0, 0, 0], "host_max_mm": [45, 45, 280],
+    "guest_min_mm": [45, 10, 180], "guest_max_mm": [345, 35, 235],
+    "params": {"width_mm": 10, "height_mm": 12, "depth_mm": 20, "spacing_mm": 30, "cheek_clearance_mm": 0, "edge_clearance_mm": 0, "end_clearance_mm": 0, "chamfer_mm": 0}
+  },
+  {
+    "kind": "mortise_tenon", "variant": "wedged",
+    "host_min_mm": [0, 0, 0], "host_max_mm": [45, 45, 280],
+    "guest_min_mm": [45, 10, 180], "guest_max_mm": [345, 35, 235],
+    "params": {"width_mm": 10, "height_mm": 25, "depth_mm": 48, "kerf_mm": 1, "wedge_depth_mm": 12, "wedge_flare_mm": 1, "cheek_clearance_mm": 0, "edge_clearance_mm": 0, "end_clearance_mm": 0}
+  },
+  {
+    "kind": "mortise_tenon", "variant": "angled",
+    "host_min_mm": [0, 0, 0], "host_max_mm": [45, 90, 140],
+    "guest_min_mm": [-30, -10, -25], "guest_max_mm": [130, 10, 25],
+    "guest_rotation_deg": 30, "guest_origin_mm": [45, 45, 70],
+    "params": {"width_mm": 10, "height_mm": 25, "depth_mm": 20, "cheek_clearance_mm": 0, "edge_clearance_mm": 0, "end_clearance_mm": 0}
+  },
+  {
+    "kind": "half_lap", "variant": "corner",
+    "host_min_mm": [0, 0, 0], "host_max_mm": [200, 50, 24],
+    "guest_min_mm": [150, 0, 0], "guest_max_mm": [200, 200, 24],
+    "params": {"depth_mm": 12}
+  },
+  {
+    "kind": "half_lap", "variant": "t_lap",
+    "host_min_mm": [0, 0, 0], "host_max_mm": [200, 50, 24],
+    "guest_min_mm": [75, 0, 0], "guest_max_mm": [125, 200, 24],
+    "params": {"depth_mm": 12}
+  },
+  {
+    "kind": "half_lap", "variant": "cross_lap",
+    "host_min_mm": [0, 0, 0], "host_max_mm": [200, 50, 24],
+    "guest_min_mm": [75, -75, 0], "guest_max_mm": [125, 125, 24],
+    "params": {"depth_mm": 12}
+  },
+  {
+    "kind": "dado_rabbet", "variant": "through",
+    "host_min_mm": [0, 0, 0], "host_max_mm": [300, 250, 18],
+    "guest_min_mm": [100, 0, 18], "guest_max_mm": [118, 250, 150],
+    "params": {"depth_mm": 6, "cheek_clearance_mm": 0, "edge_clearance_mm": 0}
+  },
+  {
+    "kind": "dado_rabbet", "variant": "stopped",
+    "host_min_mm": [0, 0, 0], "host_max_mm": [300, 250, 18],
+    "guest_min_mm": [100, 0, 18], "guest_max_mm": [118, 250, 150],
+    "params": {"depth_mm": 6, "stop_mm": 12, "cheek_clearance_mm": 0, "edge_clearance_mm": 0}
+  },
+  {
+    "kind": "dado_rabbet", "variant": "rabbet",
+    "host_min_mm": [0, 0, 0], "host_max_mm": [300, 250, 18],
+    "guest_min_mm": [0, 0, 18], "guest_max_mm": [18, 250, 150],
+    "params": {"depth_mm": 6, "cheek_clearance_mm": 0.2}
+  },
+  {
+    "kind": "bridle_joint", "variant": "corner",
+    "host_min_mm": [0, 0, 0], "host_max_mm": [200, 50, 24],
+    "guest_min_mm": [150, 0, 0], "guest_max_mm": [200, 200, 24],
+    "params": {"width_mm": 8, "cheek_clearance_mm": 0}
+  },
+  {
+    "kind": "bridle_joint", "variant": "t_bridle",
+    "host_min_mm": [0, 0, 0], "host_max_mm": [200, 50, 24],
+    "guest_min_mm": [150, -75, 0], "guest_max_mm": [200, 125, 24],
+    "params": {"width_mm": 9.5, "cheek_clearance_mm": 0.25}
+  },
+  {
+    "kind": "dowel_domino", "variant": "dowel",
+    "host_min_mm": [0, 0, 0], "host_max_mm": [45, 45, 280],
+    "guest_min_mm": [45, 10, 180], "guest_max_mm": [345, 35, 235],
+    "params": {"tool_diameter_mm": 8, "count": 2, "spacing_mm": 24, "depth_mm": 14, "guest_depth_mm": 17}
+  },
+  {
+    "kind": "dowel_domino", "variant": "loose_tenon",
+    "host_min_mm": [0, 0, 0], "host_max_mm": [45, 45, 280],
+    "guest_min_mm": [45, 10, 180], "guest_max_mm": [345, 35, 235],
+    "params": {"tool_diameter_mm": 6, "width_mm": 8, "height_mm": 18, "count": 2, "spacing_mm": 23}
+  },
+  {
+    "kind": "finger_joint", "variant": "box",
+    "host_min_mm": [0, 0, 0], "host_max_mm": [200, 18, 100],
+    "guest_min_mm": [182, 0, 0], "guest_max_mm": [200, 150, 100],
+    "params": {"count": 2}
+  },
+  {
+    "kind": "dovetail", "variant": "through",
+    "host_min_mm": [0, 0, 0], "host_max_mm": [200, 18, 100],
+    "guest_min_mm": [182, 0, 0], "guest_max_mm": [200, 150, 100],
+    "params": {"count": 2, "width_mm": 20}
+  },
+  {
+    "kind": "dovetail", "variant": "half_blind",
+    "host_min_mm": [0, 0, 0], "host_max_mm": [200, 18, 100],
+    "guest_min_mm": [182, 0, 0], "guest_max_mm": [200, 150, 100],
+    "params": {"count": 2, "blind_back_mm": 5}
+  },
+  {
+    "kind": "cam_lock", "variant": "cam_lock",
+    "host_min_mm": [0, 0, 0], "host_max_mm": [18, 300, 500],
+    "guest_min_mm": [18, 0, 160], "guest_max_mm": [400, 300, 178],
+    "params": {"count": 1}
+  },
+  {
+    "kind": "cam_lock", "variant": "shelf_pin",
+    "host_min_mm": [0, 0, 0], "host_max_mm": [18, 300, 500],
+    "guest_min_mm": [18, 0, 160], "guest_max_mm": [400, 300, 178],
+    "params": {"count": 3, "spacing_mm": 32, "setback_mm": 37, "tool_diameter_mm": 5, "depth_mm": 8}
+  }
+]

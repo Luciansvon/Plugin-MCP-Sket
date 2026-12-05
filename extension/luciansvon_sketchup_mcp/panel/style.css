@@ -502,6 +502,45 @@ h2 { font-size: clamp(22px, 4.5vw, 28px); line-height: 1.13; font-weight: 700; l
 .preview-path-row { display: flex; gap: 8px; align-items: stretch; margin-top: 6px; }
 .path { min-height: 36px; padding: 6px 9px; }
 
+.ecosystem-box {
+  margin-top: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(248, 251, 255, .82);
+}
+.ecosystem-box h3 {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  font-weight: 680;
+  color: var(--muted);
+}
+.ecosystem-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ecosystem-chip {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--ice-pill);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 650;
+}
+.ecosystem-chip-btn {
+  border: 1px solid #8eb6ea;
+  cursor: pointer;
+  transition: background 150ms ease, transform 180ms var(--spring);
+}
+.ecosystem-chip-btn:hover:not(:disabled) {
+  background: #cfe3fc;
+  transform: translateY(-1px);
+}
+.ecosystem-chip-btn:active:not(:disabled) {
+  transform: scale(.97);
+}
+
 @media (max-width: 445px) {
   :root { --page-padding: 14px; --bar-height: 106px; }
   .shell { grid-template-columns: 68px minmax(0, 1fr); }

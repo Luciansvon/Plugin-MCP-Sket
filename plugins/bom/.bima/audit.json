@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "required_files": [
+    "README.md",
+    "docs/bom-contract.schema.json",
+    "docs/VERIFICATION.md",
+    "src/bima_furniture_bom.rb",
+    "src/bima_furniture_bom/main.rb",
+    "src/bima_furniture_bom/ecosystem_bridge.rb",
+    "scripts/build_rbz.py",
+    "scripts/install_local.py"
+  ],
+  "max_file_bytes": 1048576
+}

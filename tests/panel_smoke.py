@@ -22,6 +22,8 @@ def exercise(page: Page, output: Path) -> None:
     page.add_init_script(path=HOST)
     page.goto(PANEL.as_uri())
     expect(page.locator("#model-label")).to_have_text("Model uji · mm")
+    expect(page.locator("#ecosystem-box")).to_have_js_property("hidden", False)
+    expect(page.locator("#ecosystem-list")).to_contain_text("Sket Namer v0.6.0")
 
     connection = page.locator("#connection")
     expect(connection).to_have_attribute("aria-pressed", "false")
@@ -75,6 +77,38 @@ def exercise(page: Page, output: Path) -> None:
     )
     expect(page.locator("#activity .source-tag").first).to_have_text("AI")
 
+    # Verify ecosystem commands in pushActivity do not throw TypeError and status preserves ecosystem list.
+    page.evaluate(
+        """() => {
+            window.BimaSketPanel.pushActivity({
+                command: "list_ecosystem_plugins",
+                arguments: {},
+                result: { plugins: [{ id: "pulgin_namer" }] },
+                error: null
+            });
+            window.BimaSketPanel.pushActivity({
+                command: "call_plugin_tool",
+                arguments: {},
+                result: { plugin_id: "pulgin_namer", tool_name: "health_scan", result: { ok: true } },
+                error: null
+            });
+            window.BimaSketPanel.pushActivity({
+                command: "reload_ecosystem_plugins",
+                arguments: {},
+                result: { results: [{ id: "pulgin_namer", status: "reloaded" }] },
+                error: null
+            });
+        }"""
+    )
+    expect(page.locator('#activity [data-state="done"]').first).to_contain_text(
+        "1 dari 1 pengaya dimuat ulang"
+    )
+    command.fill("status")
+    command.press("Enter")
+    expect(page.locator('#activity [data-state="done"]').first).to_contain_text("Model uji")
+    expect(page.locator("#ecosystem-box")).to_have_js_property("hidden", False)
+    expect(page.locator("#ecosystem-list")).to_contain_text("Sket Namer v0.6.0")
+
     page.locator("h2").first.click()
     page.mouse.move(401, 635)
     assert page.locator("#composer").evaluate(
@@ -101,6 +135,7 @@ def exercise(page: Page, output: Path) -> None:
 
     page.get_by_role("button", name="Model", exact=True).click()
     expect(page.locator("#model")).to_be_visible()
+    expect(page.locator("#ecosystem-box")).to_be_visible()
     expect(page.locator("#group-list li")).to_have_count(1)
     page.get_by_role("button", name="Muat berikutnya").click()
     expect(page.locator("#group-list li")).to_have_count(2)
@@ -149,6 +184,18 @@ def exercise(page: Page, output: Path) -> None:
     expect(page.locator("#preview-gallery button")).to_have_count(2)
     page.locator("#preview-gallery button").nth(1).click()
     expect(page.locator("#preview-path")).to_have_value("C:/Example/renders/s1.png")
+
+    # Verify render_view pushActivity does not overwrite pushPreview image with placeholder.
+    page.evaluate(
+        """() => {
+            const px = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=";
+            window.BimaSketPanel.pushPreview({ stage: "done", progress: 100, label: "Pratinjau SketchUp", path: "C:/Example/renders/s3.png", width_px: 1280, height_px: 960, image_base64: px, mime_type: "image/png" });
+            window.BimaSketPanel.pushActivity({ command: "render_view", arguments: {}, result: { path: "C:/Example/renders/s3.png", width_px: 1280, height_px: 960 }, error: null });
+        }"""
+    )
+    expect(page.locator("#preview-image")).to_be_visible()
+    expect(page.locator("#preview-empty")).to_be_hidden()
+    expect(page.locator("#preview-path")).to_have_value("C:/Example/renders/s3.png")
     assert not errors, errors
     print(
         "PASS panel actions, read-only toggle, AI stream, keyboard, connection toggle, group quick actions, copy path, and PNG."
@@ -159,6 +206,8 @@ def check_layout(page: Page) -> None:
     page.add_init_script(path=HOST)
     page.goto(PANEL.as_uri())
     expect(page.locator("#model-label")).to_have_text("Model uji · mm")
+    expect(page.locator("#ecosystem-box")).to_have_js_property("hidden", False)
+    expect(page.locator("#ecosystem-list")).to_contain_text("Sket Namer v0.6.0")
     assert page.locator(".rail-indicator").evaluate(
         "(marker) => getComputedStyle(marker).transitionDuration === '0s'"
     )

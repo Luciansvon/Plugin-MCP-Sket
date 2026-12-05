@@ -16,6 +16,7 @@ SUPPORT_FILES = (
     "commands.rb",
     "main.rb",
     "panel.rb",
+    "registry.rb",
     "panel/index.html",
     "panel/panel.js",
     "panel/style.css",

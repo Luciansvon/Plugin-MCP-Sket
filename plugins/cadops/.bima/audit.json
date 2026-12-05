@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "required_files": [
+    "README.md",
+    "AGENTS.md",
+    "ARCHITECTURE.md",
+    "docs/MASTER-PLAN.md",
+    "docs/ROADMAP.md",
+    "docs/VERIFICATION.md",
+    "src/cadops_studio.rb",
+    "src/cadops_studio/main.rb",
+    "scripts/build_rbz.py",
+    "scripts/install_local.py",
+    "tests/test_core.rb"
+  ],
+  "max_file_bytes": 1048576
+}

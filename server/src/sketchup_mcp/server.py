@@ -23,18 +23,30 @@ from .schemas import (
     Axis,
     BatchResult,
     BatchStep,
+    BomExportView,
+    BomGlueRate,
+    BomKerf,
+    BomMarginPercent,
+    BomMoney,
+    BomPercent,
+    BomScope,
+    BomSheetLength,
     BridgeResult,
     Camera,
+    CloseModelResult,
     Color,
     CopyCount,
     DeletedGroup,
     Delta,
+    EcosystemPluginList,
+    EntityPath,
     ExportFormat,
     ExportResult,
     FilePath,
     Group,
     GroupBatch,
     GroupId,
+    GroupIds,
     GroupPage,
     ImportedAssetResult,
     Length,
@@ -44,17 +56,23 @@ from .schemas import (
     ModelId,
     ModelInfo,
     Name,
+    NewModelResult,
     OAuthTimeout,
     Offset,
     Opacity,
+    OpenPluginPanelResult,
     Origin,
     Pivot,
     Pixels,
+    PluginId,
+    PluginToolCallResult,
+    PluginToolName,
     PolygonPoints,
     Preview,
     PreviewLabel,
     PreviewProgress,
     ProviderStatus,
+    ReloadPluginsResult,
     RenderPreviewAck,
     RenderStage,
     Resolution,
@@ -63,9 +81,12 @@ from .schemas import (
     SearchQuery,
     Segments,
     SelectionInfo,
+    SequenceDigits,
+    SequenceIndex,
     SketchfabConnectResult,
     StudioAngle,
     StudioGalleryResult,
+    StudioPixels,
     StudioRenderResult,
     StudioSamples,
     TextureProvider,
@@ -75,6 +96,7 @@ from .schemas import (
     Transparency,
     UndoResult,
     View,
+    VisibilityState,
 )
 
 Result = TypeVar("Result", bound=BridgeResult)
@@ -152,9 +174,9 @@ def create_server(
     server = MCPServer(
         "sketchup-mcp",
         title="SketchUp Desktop",
-        version="0.5.0",
+        version="0.6.0",
         instructions=(
-            "Choose Extensions > SketchUp MCP > Start Bridge in SketchUp Desktop. "
+            "SketchUp MCP Bridge auto-starts when SketchUp Desktop opens (or manually via Extensions > SketchUp MCP > Start Bridge). "
             "Call get_model_info first and use its model_id for subsequent calls. "
             "If the active model changes, call get_model_info again. All geometry values use millimeters."
         ),
@@ -405,6 +427,43 @@ def create_server(
         )
 
     @server.tool(annotations=CAMERA)
+    async def select_groups(
+        model_id: ModelId, group_ids: GroupIds, zoom: Transparency = False
+    ) -> SelectionInfo:
+        """Select zero or more top-level groups in the viewport and optionally frame them."""
+        return await invoke(
+            "select_groups",
+            SelectionInfo,
+            model_id=model_id,
+            group_ids=list(group_ids),
+            zoom=zoom,
+        )
+
+    @server.tool(annotations=ADD)
+    async def new_model(
+        model_id: ModelId, clear_template: Transparency = True
+    ) -> NewModelResult:
+        """Open a new unsaved scratch SketchUp model tab and optionally clear template starter entities."""
+        return await invoke(
+            "new_model",
+            NewModelResult,
+            model_id=model_id,
+            clear_template=clear_template,
+        )
+
+    @server.tool(annotations=CHANGE)
+    async def close_model(
+        model_id: ModelId, ignore_changes: Transparency = True
+    ) -> CloseModelResult:
+        """Close an unsaved scratch SketchUp tab created via new_model without touching saved files."""
+        return await invoke(
+            "close_model",
+            CloseModelResult,
+            model_id=model_id,
+            ignore_changes=ignore_changes,
+        )
+
+    @server.tool(annotations=CAMERA)
     async def set_camera(
         model_id: ModelId,
         view: View = "isometric",
@@ -632,7 +691,7 @@ def create_server(
         material_name: Name | None = None,
         width_mm: Length | None = None,
         height_mm: Length | None = None,
-        resolution: Resolution = "1k",
+        resolution: Resolution = "2k",
     ) -> AppliedTextureResult:
         """Download CC0 PBR texture maps, create the material in SketchUp, and optionally apply it to a group."""
         prepared = await run_asset_task(
@@ -738,8 +797,8 @@ def create_server(
         progress: PreviewProgress = 0,
         label: PreviewLabel = "Render studio",
         path: FilePath | None = None,
-        width_px: Pixels | None = None,
-        height_px: Pixels | None = None,
+        width_px: StudioPixels | None = None,
+        height_px: StudioPixels | None = None,
     ) -> RenderPreviewAck:
         """Push a live render progress update or preview image straight to the SketchUp MCP panel."""
         payload: dict[str, object] = {
@@ -759,15 +818,16 @@ def create_server(
     @server.tool(annotations=ADD)
     async def render_studio_cycles(
         model_id: ModelId,
-        width_px: Pixels = 1600,
-        height_px: Pixels = 900,
-        samples: StudioSamples = 64,
+        width_px: StudioPixels = 2560,
+        height_px: StudioPixels = 1440,
+        samples: StudioSamples = 128,
         angle: StudioAngle = "hero",
+        depth_of_field: Transparency = False,
         format: ExportFormat = "usdz",
         include_image: Transparency = True,
         live_panel_preview: Transparency = True,
     ) -> CallToolResult:
-        """Export the active SketchUp model, stream live draft preview to the SketchUp panel, and render Cycles GPU studio output."""
+        """Export the active SketchUp model, stream live draft preview to the SketchUp panel, and render sharp 2K/4K Cycles studio output."""
         exported = await invoke("export_model", ExportResult, model_id=model_id, format=format)
         renders_dir = (
             active_bridge.render_directory()
@@ -785,6 +845,7 @@ def create_server(
             height_px=height_px,
             samples=samples,
             angle=angle,
+            depth_of_field=bool(depth_of_field),
             draft_preview=bool(live_panel_preview),
             on_progress=on_progress,
             shot_label=ANGLE_LABELS.get(angle, angle),
@@ -814,13 +875,14 @@ def create_server(
             "detail_chair",
             "detail_desk",
         ],
-        width_px: Pixels = 1600,
-        height_px: Pixels = 900,
-        samples: StudioSamples = 64,
+        width_px: StudioPixels = 2560,
+        height_px: StudioPixels = 1440,
+        samples: StudioSamples = 128,
+        depth_of_field: Transparency = False,
         format: ExportFormat = "usdz",
         live_panel_preview: Transparency = True,
     ) -> StudioGalleryResult:
-        """Export the SketchUp model once and render multiple hero-focused studio angles in one Blender run with live SketchUp panel preview."""
+        """Export the SketchUp model once and render multiple sharp hero-focused studio angles in one Blender run with live panel preview."""
         exported = await invoke("export_model", ExportResult, model_id=model_id, format=format)
         renders_dir = (
             active_bridge.render_directory()
@@ -844,6 +906,7 @@ def create_server(
             width_px=width_px,
             height_px=height_px,
             samples=samples,
+            depth_of_field=bool(depth_of_field),
             draft_preview=bool(live_panel_preview),
             on_progress=on_progress,
         )
@@ -851,6 +914,277 @@ def create_server(
         return validate_model(
             StudioGalleryResult,
             {"export_path": exported.path, "shots": shots},
+        )
+
+    @server.tool(annotations=READ)
+    async def list_ecosystem_plugins(model_id: ModelId) -> EcosystemPluginList:
+        """List all plug-and-play SketchUp ecosystem plugins currently connected to the MCP Hub and their tools."""
+        return await invoke("list_ecosystem_plugins", EcosystemPluginList, model_id=model_id)
+
+    @server.tool(annotations=CHANGE)
+    async def reload_ecosystem_plugins(
+        model_id: ModelId,
+        plugin_ids: Annotated[list[PluginId], Field(min_length=1, max_length=20)] | None = None,
+    ) -> ReloadPluginsResult:
+        """Hot-reload Ruby files for connected SketchUp ecosystem plugins without restarting SketchUp Desktop."""
+        return await invoke(
+            "reload_ecosystem_plugins",
+            ReloadPluginsResult,
+            model_id=model_id,
+            plugin_ids=plugin_ids,
+        )
+
+    @server.tool(annotations=ADD)
+    async def open_plugin_panel(
+        model_id: ModelId, plugin_id: PluginId
+    ) -> OpenPluginPanelResult:
+        """Open an installed SketchUp ecosystem plugin's UI dialog inside SketchUp Desktop."""
+        return await invoke(
+            "open_plugin_panel",
+            OpenPluginPanelResult,
+            model_id=model_id,
+            plugin_id=plugin_id,
+        )
+
+    @server.tool(annotations=CHANGE)
+    async def call_plugin_tool(
+        model_id: ModelId,
+        plugin_id: PluginId,
+        tool_name: PluginToolName,
+        arguments: dict[str, object] | None = None,
+    ) -> PluginToolCallResult:
+        """Invoke any tool registered by an ecosystem SketchUp plugin (e.g. pulgin_namer) via the shared MCP Hub."""
+        return await invoke(
+            "call_plugin_tool",
+            PluginToolCallResult,
+            model_id=model_id,
+            plugin_id=plugin_id,
+            tool_name=tool_name,
+            arguments={} if arguments is None else arguments,
+        )
+
+    @server.tool(annotations=READ)
+    async def namer_inspect_object(
+        model_id: ModelId,
+        entity_path: EntityPath | None = None,
+        group_id: GroupId | None = None,
+    ) -> PluginToolCallResult:
+        """Inspect object dimensions, hierarchy path, material, visibility, and scale health via Sket Namer."""
+        tool_args: dict[str, object] = {}
+        if entity_path is not None:
+            tool_args["entity_path"] = entity_path
+        if group_id is not None:
+            tool_args["group_id"] = group_id
+        return await invoke(
+            "call_plugin_tool",
+            PluginToolCallResult,
+            model_id=model_id,
+            plugin_id="pulgin_namer",
+            tool_name="inspect_object",
+            arguments=tool_args,
+        )
+
+    @server.tool(annotations=CHANGE)
+    async def namer_rename(
+        model_id: ModelId,
+        entity_path: EntityPath | None = None,
+        group_id: GroupId | None = None,
+        name: Name | None = None,
+        prefix: SearchQuery | None = None,
+        index: SequenceIndex = 1,
+        digits: SequenceDigits = 2,
+        entity_paths: Annotated[list[EntityPath], Field(min_length=1, max_length=50)] | None = None,
+        group_ids: Annotated[list[GroupId], Field(min_length=1, max_length=50)] | None = None,
+        pattern: Name | None = None,
+        category: Name | None = None,
+    ) -> PluginToolCallResult:
+        """Rename a single object, run sequential naming, or batch-rename multiple objects with a pattern via Sket Namer."""
+        if entity_paths is not None or group_ids is not None or pattern is not None:
+            batch_args: dict[str, object] = {"start_index": index, "digits": digits}
+            if entity_paths is not None:
+                batch_args["entity_paths"] = entity_paths
+            elif entity_path is not None:
+                batch_args["entity_paths"] = [entity_path]
+            if group_ids is not None:
+                batch_args["group_ids"] = group_ids
+            elif group_id is not None:
+                batch_args["group_ids"] = [group_id]
+            if pattern is not None:
+                batch_args["pattern"] = pattern
+            if category is not None:
+                batch_args["category"] = category
+            return await invoke(
+                "call_plugin_tool",
+                PluginToolCallResult,
+                model_id=model_id,
+                plugin_id="pulgin_namer",
+                tool_name="batch_rename",
+                arguments=batch_args,
+            )
+
+        seq_args: dict[str, object] = {"index": index, "digits": digits}
+        if entity_path is not None:
+            seq_args["entity_path"] = entity_path
+        if group_id is not None:
+            seq_args["group_id"] = group_id
+        if name is not None:
+            seq_args["name"] = name
+        if prefix is not None:
+            seq_args["prefix"] = prefix
+        return await invoke(
+            "call_plugin_tool",
+            PluginToolCallResult,
+            model_id=model_id,
+            plugin_id="pulgin_namer",
+            tool_name="rename_sequence",
+            arguments=seq_args,
+        )
+
+    @server.tool(annotations=CHANGE)
+    async def namer_set_visibility(
+        model_id: ModelId,
+        entity_path: EntityPath | None = None,
+        group_id: GroupId | None = None,
+        state: VisibilityState | None = None,
+        unhide_all: Transparency = False,
+    ) -> PluginToolCallResult:
+        """Set object visibility to solid, ghost (non-destructive wireframe), or hidden, or unhide all nested objects."""
+        if unhide_all:
+            return await invoke(
+                "call_plugin_tool",
+                PluginToolCallResult,
+                model_id=model_id,
+                plugin_id="pulgin_namer",
+                tool_name="unhide_all_deep",
+                arguments={},
+            )
+
+        vis_args: dict[str, object] = {}
+        if entity_path is not None:
+            vis_args["entity_path"] = entity_path
+        if group_id is not None:
+            vis_args["group_id"] = group_id
+        if state is not None:
+            vis_args["state"] = state
+        return await invoke(
+            "call_plugin_tool",
+            PluginToolCallResult,
+            model_id=model_id,
+            plugin_id="pulgin_namer",
+            tool_name="set_visibility",
+            arguments=vis_args,
+        )
+
+    @server.tool(annotations=CAMERA)
+    async def namer_focus_object(
+        model_id: ModelId,
+        entity_path: EntityPath | None = None,
+        group_id: GroupId | None = None,
+        clear: Transparency = False,
+    ) -> PluginToolCallResult:
+        """Frame the camera on a specific nested or top-level object with a viewport callout, or clear focus."""
+        focus_args: dict[str, object] = {"clear": bool(clear)}
+        if entity_path is not None:
+            focus_args["entity_path"] = entity_path
+        if group_id is not None:
+            focus_args["group_id"] = group_id
+        return await invoke(
+            "call_plugin_tool",
+            PluginToolCallResult,
+            model_id=model_id,
+            plugin_id="pulgin_namer",
+            tool_name="focus_object",
+            arguments=focus_args,
+        )
+
+    @server.tool(annotations=READ)
+    async def namer_health_scan(model_id: ModelId) -> PluginToolCallResult:
+        """Scan the active SketchUp model for loose geometry, reversed faces, unnamed groups, outliers, and non-uniform scale."""
+        return await invoke(
+            "call_plugin_tool",
+            PluginToolCallResult,
+            model_id=model_id,
+            plugin_id="pulgin_namer",
+            tool_name="health_scan",
+            arguments={},
+        )
+
+    @server.tool(annotations=READ)
+    async def bom_scan(
+        model_id: ModelId,
+        scope: BomScope = "selection",
+        summary_only: Transparency = False,
+    ) -> PluginToolCallResult:
+        """Scan SketchUp selection or active model with BOM Workshop for cutlist, finishes, shopping, sheet efficiency, and HPP/quotation."""
+        return await invoke(
+            "call_plugin_tool",
+            PluginToolCallResult,
+            model_id=model_id,
+            plugin_id="bima_bom",
+            tool_name="scan_bom",
+            arguments={"scope": scope, "summary_only": bool(summary_only)},
+        )
+
+    @server.tool(annotations=CHANGE)
+    async def bom_update_settings(
+        model_id: ModelId,
+        sheet_width: BomSheetLength | None = None,
+        sheet_length: BomSheetLength | None = None,
+        kerf: BomKerf | None = None,
+        edge_waste: BomPercent | None = None,
+        glue_rate: BomGlueRate | None = None,
+        auto_hardware: Transparency | None = None,
+        margin_pct: BomMarginPercent | None = None,
+        extra_cost: BomMoney | None = None,
+        prices: dict[str, BomMoney | None] | None = None,
+        rates: dict[str, BomMoney | None] | None = None,
+        scope: BomScope | None = None,
+        save_to_model: Transparency = True,
+    ) -> PluginToolCallResult:
+        """Update BOM Workshop sheet dimensions, material prices, labor rates, margin, and extra cost on the active model."""
+        tool_args: dict[str, object] = {"save_to_model": bool(save_to_model)}
+        for key, value in (
+            ("sheet_width", sheet_width),
+            ("sheet_length", sheet_length),
+            ("kerf", kerf),
+            ("edge_waste", edge_waste),
+            ("glue_rate", glue_rate),
+            ("auto_hardware", auto_hardware),
+            ("margin_pct", margin_pct),
+            ("extra_cost", extra_cost),
+            ("prices", prices),
+            ("rates", rates),
+            ("scope", scope),
+        ):
+            if value is not None:
+                tool_args[key] = value
+        return await invoke(
+            "call_plugin_tool",
+            PluginToolCallResult,
+            model_id=model_id,
+            plugin_id="bima_bom",
+            tool_name="update_settings",
+            arguments=tool_args,
+        )
+
+    @server.tool(annotations=ADD)
+    async def bom_export_csv(
+        model_id: ModelId,
+        view: BomExportView = "cutlist",
+        scope: BomScope = "selection",
+        output_path: FilePath | None = None,
+    ) -> PluginToolCallResult:
+        """Export a BOM Workshop CSV report (cutlist, finishes, shopping, costs, or quotation) to disk."""
+        tool_args: dict[str, object] = {"view": view, "scope": scope}
+        if output_path is not None:
+            tool_args["output_path"] = output_path
+        return await invoke(
+            "call_plugin_tool",
+            PluginToolCallResult,
+            model_id=model_id,
+            plugin_id="bima_bom",
+            tool_name="export_csv",
+            arguments=tool_args,
         )
 
     return server

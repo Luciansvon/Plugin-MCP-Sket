@@ -1,0 +1,103 @@
+{
+  "status": "matched",
+  "scope": "Synthetic numeric points; Ruby measures loaded arrays; Rust includes process, request JSON parse and response file, not the SketchUp model or timer.",
+  "worker_sha256": "160b0cce4280b706b5f9f912a567e4495e2e5ba2f79387b7ce300ffeb122bbc2",
+  "rows": [
+    {
+      "points": 8,
+      "dataset_sha256": "f9a5be53ef0564a552ea25fbab3c835bcb1aca1b17b049987ac9cac7b0ce5039",
+      "bytes": 237,
+      "ruby_in_process_compute_ms": 0.003099999958067201,
+      "rust_worker_process_and_file_io_ms": 12.5372,
+      "ruby_samples_ms": [
+        0.0033000005714711733,
+        0.0032999996619764715,
+        0.002999999196617864,
+        0.003099999958067201,
+        0.0031999998100218363,
+        0.003099999958067201,
+        0.002999999196617864,
+        0.003000000106112566,
+        0.003000000106112566
+      ],
+      "rust_samples_ms": [
+        11.8701,
+        11.1888,
+        25.6152,
+        12.3966,
+        12.8831,
+        12.5372,
+        12.0832,
+        14.7357,
+        15.7356
+      ],
+      "ruby_version": "3.2.11",
+      "result": {
+        "min_mm": [
+          -100,
+          -400,
+          20
+        ],
+        "max_mm": [
+          -93,
+          -281,
+          237
+        ],
+        "size_mm": [
+          7,
+          119,
+          217
+        ],
+        "point_count": 8
+      }
+    },
+    {
+      "points": 100000,
+      "dataset_sha256": "e632bbecab7cda09ac83dd444b5da61889dca5c1f27f4820899b408207174bfb",
+      "bytes": 1585730,
+      "ruby_in_process_compute_ms": 26.38420000039332,
+      "rust_worker_process_and_file_io_ms": 46.3658,
+      "ruby_samples_ms": [
+        27.246399999967252,
+        28.706899999633606,
+        26.252899999235524,
+        25.727599999299855,
+        26.809099999809405,
+        25.877300000502146,
+        26.45219999976689,
+        26.38420000039332,
+        26.206900000033784
+      ],
+      "rust_samples_ms": [
+        68.0872,
+        46.3658,
+        54.0386,
+        46.6956,
+        53.0635,
+        42.6828,
+        42.1139,
+        43.3001,
+        41.2447
+      ],
+      "ruby_version": "3.2.11",
+      "result": {
+        "min_mm": [
+          -100,
+          -400,
+          20
+        ],
+        "max_mm": [
+          99899,
+          608,
+          398
+        ],
+        "size_mm": [
+          99999,
+          1008,
+          378
+        ],
+        "point_count": 100000
+      }
+    }
+  ]
+}

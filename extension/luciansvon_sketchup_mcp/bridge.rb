@@ -11,7 +11,7 @@ module Luciansvon
     class Bridge
       VERSION = 1
       HOST = '127.0.0.1'
-      FRAME_LIMIT = 65_536
+      FRAME_LIMIT = 1_048_576
       CHUNK_SIZE = 16_384
       CONNECTION_LIMIT = 8
       IO_TIMEOUT = 5.0
@@ -189,7 +189,7 @@ module Luciansvon
 
         client.request << chunk
         if client.request.bytesize > FRAME_LIMIT
-          client.response = error_frame(nil, 'frame_too_large', 'Request exceeds 65536 bytes.')
+          client.response = error_frame(nil, 'frame_too_large', 'Request exceeds 1048576 bytes.')
         elsif (newline = client.request.index("\n"))
           client.response = if newline == client.request.bytesize - 1
                               handle(client.request)
@@ -228,7 +228,7 @@ module Luciansvon
         response = JSON.generate(version: VERSION, id: id, result: result) << "\n"
         return response if response.bytesize <= FRAME_LIMIT
 
-        error_frame(id, 'result_too_large', 'Result exceeds 65536 bytes. Use a smaller group list limit.')
+        error_frame(id, 'result_too_large', 'Result exceeds 1048576 bytes. Use a smaller group list limit or summary mode.')
       rescue RequestError, CommandError => error
         error_frame(id, error.code, error.message)
       rescue JSON::ParserError, EncodingError

@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BOM Workshop report v1",
+  "type": "object",
+  "required": ["schema_version", "model", "scope", "parts", "finishes", "shopping", "layouts", "costs", "warnings"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "model": { "type": "string" },
+    "scope": { "enum": ["selection", "model"] },
+    "parts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["ids", "code", "name", "tag", "material", "x", "y", "thickness", "cut_x", "cut_y", "qty", "grain", "edges", "faces"],
+        "properties": {
+          "ids": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+          "qty": { "type": "integer", "minimum": 1 },
+          "grain": { "enum": ["x", "y", "none"] },
+          "edges": { "type": "array", "minItems": 4, "maxItems": 4, "items": { "type": "number", "minimum": 0 } },
+          "cut_x": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+          "cut_y": { "type": ["number", "null"], "exclusiveMinimum": 0 }
+        }
+      }
+    },
+    "finishes": { "type": "array" },
+    "joinery_parts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "net_shoulder_length_mm", "gross_length_mm", "joints_summary"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "net_shoulder_length_mm": { "type": "number", "exclusiveMinimum": 0 },
+          "gross_length_mm": { "type": "number", "exclusiveMinimum": 0 },
+          "joints_summary": { "type": "object", "additionalProperties": { "type": "string" } }
+        }
+      }
+    },
+    "shopping": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "need", "need_unit", "buy", "unit", "price", "subtotal"],
+        "properties": {
+          "id": { "type": "string" },
+          "buy": { "type": "integer", "minimum": 0 },
+          "unit": { "type": "string" },
+          "subtotal": { "type": ["number", "null"], "minimum": 0 }
+        }
+      }
+    },
+    "layouts": { "type": "array" },
+    "costs": {
+      "type": "object",
+      "required": ["materials", "labor", "hpp", "missing", "labor_lines"],
+      "properties": {
+        "hpp": { "type": ["number", "null"], "minimum": 0 },
+        "margin_pct": { "type": "number", "minimum": 0 },
+        "margin_amount": { "type": ["number", "null"], "minimum": 0 },
+        "extra_cost": { "type": "number", "minimum": 0 },
+        "selling_price": { "type": ["number", "null"], "minimum": 0 },
+        "missing": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "warnings": { "type": "array", "items": { "type": "string" } }
+  }
+}

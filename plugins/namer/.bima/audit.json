@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "required_files": [
+    "README.md",
+    "AGENTS.md",
+    "ARCHITECTURE.md",
+    "INCIDENTS.md",
+    ".gitattributes",
+    ".gitignore",
+    ".bima/audit.json"
+  ],
+  "max_file_bytes": 1048576
+}

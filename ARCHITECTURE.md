@@ -1,8 +1,10 @@
 # Arsitektur Plugin MCP SketchUp
 
-## Scope v0.5
+Source Hub berada di root dan pengaya berada di `plugins/`. [Struktur monorepo](docs/Project_Folders_Structure_Blueprint.md)
 
-Targetnya SketchUp Desktop 2023+ di Windows (dukungan penuh impor `.glb` bawaan dan material PBR Metallic-Roughness tersedia mulai SketchUp 2025/2027). Asisten dapat membaca model dan pilihan layar aktif, membuat bentuk dasar maupun bentuk poligon bebas, mengubah posisi/rotasi/skala/nama/salinan grup, menghapus grup, mengatur material warna maupun material tekstur PBR, mencari serta mengimpor aset 3D dan tekstur PBR otomatis dari **Poly Haven**, **ambientCG**, **Poly Pizza**, **Sketchfab** (OAuth 2.0 resmi), dan pustaka lokal (`.skp`/`.glb`/`.dae`/`.3ds`/`.stl`/`.usdz`), mengatur kamera, mengekspor pratinjau viewport maupun mengekspor scene untuk render fotorealistis otomatis **Blender Cycles GPU** (`AgX`, mikro-bevel, kaca arsitektural, Depth of Field optik, multi-sudut fokus produk utama) sambil mengirim pratinjau bertahap dan galeri sudut langsung ke Panel **Preview**, membatalkan langkah terakhir, serta menjalankan perintah paket dalam satu operasi Undo.
+## Scope v0.7.0
+
+Targetnya SketchUp Desktop 2023+ di Windows (dukungan penuh impor `.glb` bawaan dan material PBR Metallic-Roughness tersedia mulai SketchUp 2025/2027). Selain 32 tool inti sebelumnya (pemodelan, transformasi, material PBR, aset 3D, kamera, render Cycles GPU) dan **Hub Ekosistem Plug-and-Play** (`registry.rb`) beserta 7 tool ekosistem (`list_ecosystem_plugins`, `call_plugin_tool`, dan 5 jalan pintas `namer_*` untuk **Sket Namer**), v0.7.0 menaikkan kapasitas jalur bridge lokal menjadi **1 MB (1.048.576 byte)**, mendukung pembukaan panel pengaya ekosistem langsung dari tab **Model → Pengaya Ekosistem** (`open_panel`), menambahkan `reload_ecosystem_plugins` untuk memuat ulang pengaya Ruby tanpa restart SketchUp, serta 3 jalan pintas `bom_*` untuk **BOM Workshop** (total **43 tool**). Lihat [Kontrak Pengaya Ekosistem](docs/ECOSYSTEM-PLUGIN-CONTRACT.md).
 
 | Tool | Aksi |
 | --- | --- |
@@ -20,13 +22,16 @@ Targetnya SketchUp Desktop 2023+ di Windows (dukungan penuh impor `.glb` bawaan 
 | `set_camera`, `render_view`, `push_render_preview` | Atur kamera, ekspor pratinjau cepat PNG, atau kirim progres serta gambar pratinjau langsung ke tab **Preview** di panel SketchUp. |
 | `render_studio_cycles`, `render_studio_gallery` | Render foto fotorealistis fokus produk utama (1 sudut atau galeri multi-sudut: `hero`, `left`, `front`, `detail_chair`, `detail_desk`, `isometric`) memakai **Blender Cycles GPU (`AgX`)** sambil menayangkan progres dan pratinjau langsung di panel. |
 | `undo`, `run_batch` | Batalkan aksi terakhir atau jalankan 1–25 perintah dalam satu langkah Undo (mendukung rujukan `$step_N`). |
+| `list_ecosystem_plugins`, `call_plugin_tool`, `reload_ecosystem_plugins` | Daftarkan, panggil alat, dan muat ulang (*hot-reload*) pengaya SketchUp ekosistem yang terhubung melalui `Registry`. |
+| `namer_inspect_object`, `namer_rename`, `namer_set_visibility`, `namer_focus_object`, `namer_health_scan` | Jalan pintas bertipe kuat untuk menggerakkan fitur **Sket Namer** (inspeksi, penamaan, tampil/tembus/sembunyi, fokus kamera, dan pemindai kerapian). |
+| `bom_scan`, `bom_update_settings`, `bom_export_csv` | Jalan pintas bertipe kuat untuk membaca laporan daftar potong/HPP/RAB, memperbarui harga/tarif/margin, dan mengekspor CSV via **BOM Workshop**. |
 
 ## Struktur project
 
 ```text
 Plugin-MCP-Sket/
-├── extension/     Loader .rbz (v0.4.0), koneksi lokal, panel kaca cair biru, dan operasi SketchUp
-├── server/        Server MCP Python (v0.4.0), pengolah aset 3D/PBR, pengemas .glb, dan renderer Cycles Blender
+├── extension/     Loader .rbz (v0.7.0), koneksi lokal, registry ekosistem, panel kaca cair biru, dan operasi SketchUp
+├── server/        Server MCP Python (v0.7.0), pengolah aset 3D/PBR, pengemas .glb, dan renderer Cycles Blender
 ├── tests/         Uji Python MCP & aset, uji Ruby, integrasi bridge, dan smoke panel Chromium
 ├── scripts/       Pembuatan paket .rbz
 ├── docs/          Riset, review UI, dan bukti verifikasi
@@ -46,7 +51,7 @@ flowchart LR
 
 Ruby API mengubah model aktif dari dalam SketchUp pada main thread. Benchmark dan pengujian bridge dapat berjalan di luar SketchUp. Uji geometri, Undo, dan gambar asli perlu aplikasi SketchUp. [API Ruby resmi](https://ruby.sketchup.com/), [TestUp](https://github.com/SketchUp/testup-2).
 
-Server Python memakai SDK MCP resmi lewat stdio, sehingga host MCP menjalankan server sebagai proses lokal. Extension Ruby membuka bridge saat pengguna menekan **MCP nonaktif** di panel atau **Start Bridge** di menu, dan menutupnya lewat **MCP aktif** / **Stop Bridge**. [Spesifikasi transport MCP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports), [SDK MCP Python](https://github.com/modelcontextprotocol/python-sdk).
+Server Python memakai SDK MCP resmi lewat stdio, sehingga host MCP menjalankan server sebagai proses lokal. Extension Ruby menyalakan bridge secara otomatis sebagai bawaan saat SketchUp dibuka (selama opsi **Auto-Start Bridge** aktif), dan pengguna tetap dapat mematikannya atau menyalakannya lagi lewat **MCP aktif** / **MCP nonaktif** di panel maupun **Start Bridge** / **Stop Bridge** di menu. [Spesifikasi transport MCP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports), [SDK MCP Python](https://github.com/modelcontextprotocol/python-sdk).
 
 ## Kontrak tool
 
@@ -59,4 +64,4 @@ Server Python memakai SDK MCP resmi lewat stdio, sehingga host MCP menjalankan s
 
 State default ada di `%LOCALAPPDATA%\BimaSketchUpMCP`. `BIMA_SKETCHUP_MCP_DIR` bisa menunjuk folder absolut khusus untuk pengujian. `bridge.json` berisi `version`, `port`, dan `token` dan dipakai oleh klien lokal. Hanya satu bridge aktif per folder state. PNG disimpan ke subfolder `renders/`, unduhan aset & tekstur disimpan ke subfolder `assets/`, dan kredensial/konfigurasi provider disimpan di `credentials.json` (tidak pernah di dalam repo).
 
-TCP beralamat tetap `127.0.0.1` dengan port yang dipilih OS. Setiap koneksi menangani satu request dan satu response berupa JSON UTF-8 berakhiran newline, masing-masing maksimal 65.536 byte termasuk newline. Klien membatasi sambung awal maksimal 3 detik dan total batas waktu 30 detik. Bridge memberi toleransi selisih jam lokal 5 detik pada `expires_at_ms` dan menjaga deadline koneksi paralel yang sedang mengantre agar tidak putus saat perintah sebelumnya masih berjalan.
+TCP beralamat tetap `127.0.0.1` dengan port yang dipilih OS. Setiap koneksi menangani satu request dan satu response berupa JSON UTF-8 berakhiran newline, masing-masing maksimal 1.048.576 byte (1 MB) termasuk newline. Klien membatasi sambung awal maksimal 3 detik dan total batas waktu 30 detik. Bridge memberi toleransi selisih jam lokal 5 detik pada `expires_at_ms` dan menjaga deadline koneksi paralel yang sedang mengantre agar tidak putus saat perintah sebelumnya masih berjalan.

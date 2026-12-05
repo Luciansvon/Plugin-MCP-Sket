@@ -327,8 +327,20 @@ if chosen_backend == "CPU":
     scene.cycles.device = "CPU"
 
 scene.cycles.use_adaptive_sampling = True
-scene.cycles.adaptive_threshold = 0.025
+scene.cycles.adaptive_threshold = 0.01
+scene.cycles.adaptive_min_samples = 32
+scene.cycles.pixel_filter_type = "BLACKMAN_HARRIS"
+scene.cycles.filter_width = 1.05
 scene.cycles.use_denoising = True
+for attr, value in (
+    ("denoiser", "OPENIMAGEDENOISE"),
+    ("denoising_input_passes", "RGB_ALBEDO_NORMAL"),
+    ("denoising_prefilter", "ACCURATE"),
+):
+    try:
+        setattr(scene.cycles, attr, value)
+    except Exception:
+        pass
 scene.cycles.max_bounces = 6
 scene.cycles.diffuse_bounces = 3
 scene.cycles.glossy_bounces = 3
@@ -451,7 +463,7 @@ cam_data = bpy.data.cameras.new("StudioCamera")
 cam_data.sensor_width = 36.0
 cam_data.clip_start = 0.05
 cam_data.clip_end = max(rspan * 20.0, 200.0)
-cam_data.dof.use_dof = True
+cam_data.dof.use_dof = False
 cam_data.dof.aperture_blades = 7
 cam_obj = bpy.data.objects.new("StudioCamera", cam_data)
 bpy.context.collection.objects.link(cam_obj)
@@ -513,6 +525,7 @@ for idx, job in enumerate(jobs):
     angle_name = job["angle"]
     cam_pos, focus_pt, lens, fstop = camera_pose_for(angle_name)
     cam_data.lens = lens
+    cam_data.dof.use_dof = bool(job.get("depth_of_field", False))
     cam_data.dof.focus_distance = (focus_pt - cam_pos).length
     cam_data.dof.aperture_fstop = fstop
     cam_obj.location = cam_pos
@@ -630,9 +643,10 @@ def render_gallery_cycles(
     manager: AssetManager,
     angles: list[str],
     labels: list[str] | None = None,
-    width_px: int = 1600,
-    height_px: int = 900,
-    samples: int = 64,
+    width_px: int = 2560,
+    height_px: int = 1440,
+    samples: int = 128,
+    depth_of_field: bool = False,
     draft_preview: bool = True,
     on_progress: ProgressCallback | None = None,
     blender_path: Path | None = None,
@@ -669,6 +683,7 @@ def render_gallery_cycles(
                 "width_px": int(width_px),
                 "height_px": int(height_px),
                 "samples": int(samples),
+                "depth_of_field": bool(depth_of_field),
             }
         )
 
@@ -806,10 +821,11 @@ def render_scene_cycles(
     scene_path: Path,
     renders_dir: Path,
     manager: AssetManager,
-    width_px: int = 1600,
-    height_px: int = 900,
-    samples: int = 64,
+    width_px: int = 2560,
+    height_px: int = 1440,
+    samples: int = 128,
     angle: str = "hero",
+    depth_of_field: bool = False,
     draft_preview: bool = True,
     on_progress: ProgressCallback | None = None,
     shot_label: str | None = None,
@@ -825,6 +841,7 @@ def render_scene_cycles(
         width_px=width_px,
         height_px=height_px,
         samples=samples,
+        depth_of_field=depth_of_field,
         draft_preview=draft_preview,
         on_progress=on_progress,
         blender_path=blender_path,

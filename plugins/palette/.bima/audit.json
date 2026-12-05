@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "required_files": [
+    "README.md",
+    "AGENTS.md",
+    "ARCHITECTURE.md",
+    "docs/ROADMAP.md",
+    "docs/VERIFICATION.md",
+    "src/palette_craft_su.rb",
+    "src/palette_craft_su/main.rb",
+    "scripts/build_rbz.py",
+    "tests/foundation_test.rb"
+  ],
+  "max_file_bytes": 1048576
+}

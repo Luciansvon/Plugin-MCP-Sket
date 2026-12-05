@@ -1,0 +1,54 @@
+"""Build a verified RBZ for SketchUp Desktop Windows x64."""
+
+import argparse
+import hashlib
+import subprocess
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+
+from package_plugin import PLUGIN_ID, ROOT, payload
+
+
+def build(output: Path, members: dict[str, bytes]) -> str:
+    if output.suffix.lower() != ".rbz":
+        raise ValueError("Nama hasil build harus berakhiran .rbz.")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=output.parent, prefix=".pack-", delete=False) as handle:
+        staging = Path(handle.name)
+    try:
+        with ZipFile(staging, "w") as archive:
+            for name, data in members.items():
+                entry = ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+                entry.create_system = 3
+                entry.external_attr = 0o100644 << 16
+                archive.writestr(entry, data, compress_type=ZIP_DEFLATED, compresslevel=9)
+        with ZipFile(staging) as archive:
+            if archive.namelist() != list(members) or archive.testzip() is not None:
+                raise ValueError("Manifest atau CRC paket berbeda.")
+            for name, data in members.items():
+                if archive.read(name) != data:
+                    raise ValueError(f"Isi paket berbeda dari sumber: {name}")
+        digest = hashlib.sha256(staging.read_bytes()).hexdigest()
+        staging.replace(output)
+        return digest
+    finally:
+        staging.unlink(missing_ok=True)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    try:
+        version, members = payload()
+        output = args.output or ROOT / "dist" / f"{PLUGIN_ID}-{version}-windows-x64.rbz"
+        digest = build(output, members)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"{error}\n")
+    print(f"Verified {len(members)} RBZ members, CRC, and source bytes: {output.resolve()}")
+    print(f"SHA-256 {digest}")
+
+
+if __name__ == "__main__":
+    main()

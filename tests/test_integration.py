@@ -80,7 +80,7 @@ class IntegrationTests(IsolatedAsyncioTestCase):
             Client(server, mode="legacy") as client,
         ):
             listing = await client.list_tools()
-            self.assertEqual(len(listing.tools), 20)
+            self.assertGreaterEqual(len(listing.tools), 42)
             info = await client.call_tool("get_model_info", {})
             self.assertFalse(info.is_error, info.content)
             self.assertEqual(info.structured_content["title"], "Smoke desk")

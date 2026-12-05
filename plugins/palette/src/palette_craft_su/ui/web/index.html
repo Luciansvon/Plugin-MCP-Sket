@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'">
+  <title>plugin-palleteGen</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="color_science.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <main>
+    <header class="masthead">
+      <span class="brand-mark" aria-hidden="true"><img src="../icons/palette-24.png" alt="" width="24" height="24"></span>
+      <div class="masthead-title">
+        <h1>plugin-palleteGen</h1>
+        <span class="version-pill">v1.0.0</span>
+      </div>
+    </header>
+
+    <section class="selection" aria-label="Seleksi SketchUp" aria-live="polite">
+      <div class="selection-row">
+        <div class="selection-label"><span id="selection-dot" class="dot" aria-hidden="true"></span><span>Seleksi</span></div>
+        <div id="role-preview" class="role-preview" hidden></div>
+      </div>
+      <strong id="target-name" hidden></strong>
+      <p id="selection-message">Menghubungkan ke SketchUp…</p>
+    </section>
+
+    <section class="active-palette" aria-label="Palet aktif 4 slot">
+      <div class="active-palette-head">
+        <span>Palet Aktif</span>
+        <div class="active-palette-actions">
+          <button id="btn-rotate-slots" type="button" class="btn-link" title="Putar giliran warna 4 slot">↻ Putar</button>
+          <span id="active-slot-label" class="active-slot-label">60% Utama</span>
+        </div>
+      </div>
+      <div id="slot-strip" class="slot-strip"></div>
+    </section>
+
+    <form id="color-form">
+      <div class="mode-switch" role="tablist" aria-label="Tab fitur">
+        <button type="button" role="tab" data-view="catalog" aria-pressed="true" aria-selected="true" aria-controls="catalog-view">Katalog</button>
+        <button type="button" role="tab" data-view="generator" aria-pressed="false" aria-selected="false" aria-controls="generator-view">Generator</button>
+        <button type="button" role="tab" data-view="production" aria-pressed="false" aria-selected="false" aria-controls="production-view">Serat &amp; Produksi</button>
+        <button type="button" role="tab" data-view="preview" aria-pressed="false" aria-selected="false" aria-controls="preview-view">Pratinjau</button>
+      </div>
+
+      <div class="editor-scroll">
+        <details id="mapping-details" class="mapping-box" hidden>
+          <summary>Atur Pembagian Bagian (<span id="family-count">0</span> kelompok)</summary>
+          <div class="mapping-controls">
+            <select id="mapping-mode" aria-label="Mode pembagian peran">
+              <option value="smart">Otomatis (Nama + Luas Berimbang)</option>
+              <option value="area_only">Murni Luas Berimbang (60–30–10)</option>
+            </select>
+            <label class="toggle-inline"><input id="opt-detect-special" type="checkbox" checked> Pisahkan Backing &amp; Edging otomatis</label>
+          </div>
+          <div id="family-mapping-list" class="family-mapping-list"></div>
+        </details>
+
+        <section id="catalog-view" role="tabpanel" aria-label="Preset palet" aria-describedby="catalog-hint">
+          <div class="subcard save-custom-bar">
+            <label for="custom-preset-name" class="sr-only">Nama palet kustom</label>
+            <input id="custom-preset-name" type="text" placeholder="Nama palet baru…" maxlength="40">
+            <button id="save-custom-btn" type="button" class="btn-small">Simpan Palet</button>
+          </div>
+          <p id="catalog-hint" class="hint">Memuat preset…</p>
+          <div id="preset-grid" class="preset-grid"></div>
+        </section>
+
+        <section id="generator-view" role="tabpanel" aria-label="Generator warna dan snapshot" hidden>
+          <div class="material-card">
+            <label for="base-color">Warna dasar</label>
+            <div class="swatch">
+              <input id="base-color" type="color" value="#b67c51" aria-describedby="color-hint">
+              <output id="color-value" for="base-color">#B67C51</output>
+            </div>
+            <p class="hint" id="color-hint">Dipakai untuk membuat harmoni atau menerapkan 1 warna solid.</p>
+          </div>
+
+          <div class="subcard">
+            <h2 class="section-heading">Harmoni &amp; Acak Pintar</h2>
+            <div class="control-row">
+              <label for="harmony-scheme">Harmoni</label>
+              <select id="harmony-scheme">
+                <option value="monochrome">Monokrom</option>
+                <option value="analogous">Analog</option>
+                <option value="complementary">Komplementer</option>
+                <option value="triadic">Triadik</option>
+                <option value="split_complementary">Split Komplementer</option>
+              </select>
+              <button id="btn-harmony" type="button" class="btn-small">Buat</button>
+            </div>
+            <div class="control-row">
+              <label for="smart-style">Gaya</label>
+              <select id="smart-style">
+                <option value="japandi">Japandi</option>
+                <option value="minimalis_hangat">Minimalis Hangat</option>
+                <option value="modern_gelap">Modern Gelap</option>
+                <option value="skandinavia">Skandinavia</option>
+                <option value="tropis">Tropis</option>
+                <option value="industrial">Industrial</option>
+              </select>
+              <button id="btn-smart-random" type="button" class="btn-small">Acak Pintar</button>
+            </div>
+          </div>
+
+          <div class="subcard">
+            <div class="section-head-row">
+              <h2 class="section-heading">Nuansa Global</h2>
+              <button id="btn-reset-nuance" type="button" class="btn-link">Reset</button>
+            </div>
+            <label class="slider-label" for="warmth-slider">
+              <span>Warmth (Hangat / Sejuk)</span>
+              <output id="warmth-value" for="warmth-slider">0</output>
+            </label>
+            <input id="warmth-slider" type="range" min="-50" max="50" step="5" value="0">
+            <label class="slider-label" for="tone-slider">
+              <span>Tone (Terang / Gelap)</span>
+              <output id="tone-value" for="tone-slider">0</output>
+            </label>
+            <input id="tone-slider" type="range" min="-30" max="30" step="3" value="0">
+          </div>
+
+          <div class="subcard">
+            <h2 class="section-heading">Ekstrak Moodboard &amp; Referensi</h2>
+            <p class="hint compact-hint">Unggah poster palet atau foto referensi. Klik titik / tarik kotak di foto untuk ambil warna area.</p>
+            <div class="mb-upload-row">
+              <label class="file-btn" for="moodboard-input">Pilih Foto Palet / Referensi…</label>
+              <button id="mb-rescan" type="button" class="btn-small" hidden>Pindai Ulang</button>
+            </div>
+            <input id="moodboard-input" type="file" accept="image/*" class="sr-only">
+            <div class="mb-controls">
+              <label class="toggle-inline"><input id="mb-ignore-pale" type="checkbox" checked> Abaikan latar putih/pucat</label>
+              <select id="mb-mode" aria-label="Mode pembacaan foto">
+                <option value="vibrant">Warna Hidup / Poster</option>
+                <option value="dominant">Dominan Ruangan</option>
+              </select>
+            </div>
+            <div id="moodboard-stage" class="moodboard-stage" hidden>
+              <canvas id="moodboard-canvas" width="300" height="170"></canvas>
+              <p id="mb-roi-status" class="hint compact-hint">Klik titik atau tarik kotak area di foto untuk mengisi slot aktif.</p>
+            </div>
+            <div id="moodboard-candidates" class="moodboard-candidates" hidden></div>
+            <div id="moodboard-matches" class="moodboard-matches" hidden></div>
+          </div>
+
+          <div class="subcard">
+            <h2 class="section-heading">Snapshot Model (1–5)</h2>
+            <div id="snapshot-list" class="snapshot-list"></div>
+          </div>
+        </section>
+
+        <section id="production-view" role="tabpanel" aria-label="Serat UV, katalog produksi, dan ekspor" hidden>
+          <div class="subcard">
+            <h2 class="section-heading">Buat Tekstur Otomatis</h2>
+            <p class="hint compact-hint">Buat motif langsung dari warna slot aktif tanpa mencari file gambar dari luar.</p>
+            <div class="control-row">
+              <label for="gen-tex-pattern">Motif</label>
+              <select id="gen-tex-pattern">
+                <option value="wood_grain">Serat Kayu Alami</option>
+                <option value="hpl_fine">HPL Serat Halus</option>
+                <option value="fabric_linen">Tenun Kain / Linen</option>
+                <option value="terrazzo">Batu / Terrazzo</option>
+                <option value="duco_satin">Duco Halus</option>
+              </select>
+              <button id="btn-gen-texture" type="button" class="btn-small">Buat ke Slot Aktif</button>
+            </div>
+          </div>
+
+          <div class="subcard">
+            <h2 class="section-heading">Mesin Serat &amp; UV</h2>
+            <div class="btn-grid-2">
+              <button type="button" class="btn-small" data-grain="auto_grain">Auto-Grain</button>
+              <button type="button" class="btn-small" data-grain="flip_grain_90">Putar Serat 90°</button>
+              <button type="button" class="btn-small" data-grain="uv_jitter">UV Jitter</button>
+              <button type="button" class="btn-small" data-grain="continuous_grain">Continuous Grain</button>
+            </div>
+            <div class="check-row">
+              <label><input id="opt-auto-grain" type="checkbox" checked> Auto-Grain saat terapkan palet</label>
+              <label><input id="opt-uv-jitter" type="checkbox"> UV Jitter otomatis</label>
+              <label><input id="opt-continuous-grain" type="checkbox"> Continuous Grain</label>
+            </div>
+          </div>
+
+          <div class="subcard">
+            <h2 class="section-heading">Katalog Produksi Workshop</h2>
+            <div id="prod-filter-bar" class="chip-bar" role="group" aria-label="Filter kategori material"></div>
+            <div id="production-list" class="production-list"></div>
+          </div>
+
+          <div class="subcard">
+            <h2 class="section-heading">Interior/Backing, Edging &amp; Render</h2>
+            <div class="paired-inputs">
+              <label>
+                <span>Interior/Backing</span>
+                <input id="interior-hex" type="color" value="#f3efe8">
+              </label>
+              <label>
+                <span>Edging</span>
+                <input id="edging-hex" type="color" value="#caa882">
+              </label>
+              <label class="finish-label">
+                <span>Render Finish</span>
+                <select id="render-finish">
+                  <option value="Matte">Matte</option>
+                  <option value="Satin">Satin</option>
+                  <option value="Gloss">Gloss</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
+          <div class="subcard">
+            <h2 class="section-heading">Perawatan &amp; Kartu Spesifikasi</h2>
+            <div class="btn-grid-2">
+              <button id="btn-export-png" type="button" class="btn-small">Ekspor PNG</button>
+              <button id="btn-export-html" type="button" class="btn-small">Ekspor HTML</button>
+            </div>
+            <button id="btn-purge-unused" type="button" class="btn-danger-outline">Bersihkan Material Tak Terpakai</button>
+          </div>
+        </section>
+
+        <section id="preview-view" role="tabpanel" aria-label="Pratinjau furnitur dan pencahayaan" hidden>
+          <div class="subcard preview-controls">
+            <div class="control-row">
+              <label for="kelvin-select">Suhu Cahaya</label>
+              <select id="kelvin-select">
+                <option value="3000">3000K (Hangat)</option>
+                <option value="4000" selected>4000K (Netral)</option>
+                <option value="6500">6500K (Daylight)</option>
+              </select>
+              <label class="toggle-inline"><input id="grayscale-toggle" type="checkbox"> Skala Abu-abu</label>
+            </div>
+            <div class="paired-inputs">
+              <label>
+                <span>Dinding</span>
+                <input id="wall-color" type="color" value="#e9e4dc">
+              </label>
+              <label>
+                <span>Lantai</span>
+                <input id="floor-color" type="color" value="#c8b39a">
+              </label>
+            </div>
+          </div>
+
+          <div id="preview-stage" class="preview-stage" data-kelvin="4000">
+            <svg id="cabinet-svg" viewBox="0 0 320 210" width="100%" height="210" role="img" aria-label="Pratinjau kabinet 60 30 10">
+              <rect id="pv-wall" x="0" y="0" width="320" height="156" fill="#E9E4DC"/>
+              <rect id="pv-floor" x="0" y="156" width="320" height="54" fill="#C8B39A"/>
+              <line x1="0" y1="156" x2="320" y2="156" stroke="rgba(0,0,0,0.16)" stroke-width="1"/>
+              <!-- Shadow -->
+              <ellipse cx="160" cy="176" rx="112" ry="8" fill="rgba(0,0,0,0.16)"/>
+              <!-- Legs / Accent -->
+              <rect id="pv-leg-l" x="64" y="160" width="8" height="16" rx="2" fill="#709078"/>
+              <rect id="pv-leg-r" x="248" y="160" width="8" height="16" rx="2" fill="#709078"/>
+              <!-- Carcass / Primary 60% -->
+              <rect id="pv-primary" x="56" y="34" width="208" height="126" rx="4" fill="#F8CFAF" stroke="rgba(0,0,0,0.22)" stroke-width="1.5"/>
+              <!-- Open Shelf / Backing & Detail -->
+              <rect id="pv-backing" x="172" y="44" width="82" height="106" fill="#EFECE6" stroke="rgba(0,0,0,0.14)" stroke-width="1"/>
+              <rect id="pv-detail-shelf" x="172" y="94" width="82" height="8" fill="#58784F"/>
+              <!-- Doors / Secondary 30% + Edging -->
+              <rect id="pv-edging-l" x="63" y="42" width="52" height="110" rx="2" fill="#CAA882"/>
+              <rect id="pv-secondary-l" x="65" y="44" width="48" height="106" rx="1" fill="#77B09F"/>
+              <rect id="pv-edging-r" x="118" y="42" width="50" height="110" rx="2" fill="#CAA882"/>
+              <rect id="pv-secondary-r" x="120" y="44" width="46" height="106" rx="1" fill="#77B09F"/>
+              <!-- Handles / Accent 10% -->
+              <rect id="pv-accent-l" x="105" y="84" width="4" height="26" rx="2" fill="#709078"/>
+              <rect id="pv-accent-r" x="124" y="84" width="4" height="26" rx="2" fill="#709078"/>
+            </svg>
+            <div id="kelvin-tint" class="kelvin-tint" aria-hidden="true"></div>
+          </div>
+          <p class="hint">Pratinjau menampilkan perbandingan 60% Utama (korpus), 30% Sekunder (pintu), 10% Aksen (handle &amp; kaki), 4/Detail (ambalan), serta Backing &amp; Edging.</p>
+        </section>
+      </div>
+
+      <div class="action-dock">
+        <div class="dock-buttons">
+          <button id="apply-palette" type="submit" disabled>Terapkan 1 Palet</button>
+          <button id="apply-color" type="button" class="btn-secondary" disabled>Terapkan 1 Warna</button>
+        </div>
+        <p id="result" class="result" role="status" hidden></p>
+      </div>
+    </form>
+  </main>
+</body>
+</html>

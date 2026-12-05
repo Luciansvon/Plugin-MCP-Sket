@@ -4,3 +4,5 @@
 *.yml text eol=lf
 *.json text eol=lf
 *.rbz binary
+*.skp binary
+*.md whitespace=-blank-at-eol

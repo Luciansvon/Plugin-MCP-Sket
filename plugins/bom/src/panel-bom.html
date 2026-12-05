@@ -1,0 +1,825 @@
+<!-- Apple-inspired workshop preview. Energy 1, rhythm 2, motion 2.
+     The lens on navigation shows selection. Matte tables carry production data.
+     Dimension lines and the visible veneer are generated from the selected part. -->
+<div id="bima-bom-preview" lang="id">
+  <article class="bom-window" aria-label="Prototipe BOM Workshop">
+    <header class="bom-chrome">
+      <div class="bom-title">
+        <h1>BOM Workshop</h1>
+        <p>Kabinet bawah <span aria-hidden="true">·</span> Model contoh</p>
+      </div>
+      <nav class="bom-segments" aria-label="Tampilan BOM">
+        <button type="button" data-view="cutlist" aria-pressed="true" aria-controls="bom-cutlist">Potong</button>
+        <button type="button" data-view="shopping" aria-pressed="false" aria-controls="bom-shopping">Belanja</button>
+        <button type="button" data-view="costing" aria-pressed="false" aria-controls="bom-costing">Biaya &amp; upah</button>
+        <button type="button" data-view="scope" aria-pressed="false" aria-controls="bom-scope">Fase 1</button>
+      </nav>
+    </header>
+
+    <section id="bom-cutlist" class="bom-split" aria-label="Daftar potong">
+      <div class="bom-main">
+        <div class="bom-section-head">
+          <div>
+            <h2>Daftar potong</h2>
+            <p>Multipleks 18 mm</p>
+          </div>
+          <button type="button" id="bom-open-csv" class="bom-action">Lihat CSV</button>
+        </div>
+        <table class="bom-table bom-cut-table" aria-label="Ukuran potong per komponen">
+          <colgroup><col><col class="bom-cut-size"><col class="bom-cut-qty"></colgroup>
+          <thead><tr><th scope="col">Komponen</th><th scope="col" class="bom-num">Potong (mm)</th><th scope="col" class="bom-num">Qty</th></tr></thead>
+          <tbody id="bom-parts"></tbody>
+        </table>
+        <div class="bom-total-line">
+          <span id="bom-panel-count"></span>
+          <span id="bom-panel-area" class="bom-num"></span>
+        </div>
+      </div>
+
+      <aside class="bom-inspector" aria-labelledby="bom-part-name">
+        <div class="bom-section-head bom-part-head">
+          <div>
+            <h2 id="bom-part-name">Panel samping</h2>
+            <p id="bom-part-context"></p>
+          </div>
+          <span id="bom-part-qty" class="bom-part-qty"></span>
+        </div>
+        <figure class="bom-drawing">
+          <canvas id="bom-panel-drawing" width="420" height="206" role="img" aria-label="Dimensi dan sisi edging panel terpilih"></canvas>
+          <figcaption><span class="bom-edge-mark" aria-hidden="true"></span><span>Edging</span><span id="bom-grain" class="bom-grain"></span></figcaption>
+        </figure>
+        <dl class="bom-dimensions">
+          <div><dt>Ukuran jadi</dt><dd id="bom-finished"></dd></div>
+          <div><dt>Ukuran potong</dt><dd id="bom-cut" aria-live="polite"></dd></div>
+        </dl>
+        <fieldset class="bom-edges">
+          <legend>Ketebalan edging</legend>
+          <label for="bom-edge-left">Kiri<select id="bom-edge-left" data-edge="0"></select></label>
+          <label for="bom-edge-right">Kanan<select id="bom-edge-right" data-edge="1"></select></label>
+          <label for="bom-edge-top">Atas<select id="bom-edge-top" data-edge="2"></select></label>
+          <label for="bom-edge-bottom">Bawah<select id="bom-edge-bottom" data-edge="3"></select></label>
+        </fieldset>
+      </aside>
+    </section>
+
+    <section id="bom-shopping" class="bom-split" aria-label="Daftar belanja" hidden>
+      <div class="bom-main">
+        <div class="bom-section-head">
+          <div><h2>Daftar belanja</h2><p>Dibulatkan ke satuan beli</p></div>
+        </div>
+        <table class="bom-table bom-shop-table" aria-label="Material dan hardware">
+          <thead><tr><th scope="col">Bahan</th><th scope="col" class="bom-num">Butuh</th><th scope="col" class="bom-num">Beli</th></tr></thead>
+          <tbody id="bom-shopping-rows"></tbody>
+        </table>
+      </div>
+      <aside class="bom-inspector bom-sheet-inspector" aria-labelledby="bom-sheet-title">
+        <div class="bom-section-head">
+          <div><h2 id="bom-sheet-title">Pola potong</h2><p>1.220 × 2.440 mm · Kerf 4 mm</p></div>
+        </div>
+        <label for="bom-sheet-option" class="bom-sheet-select">Lembar multipleks<select id="bom-sheet-option"></select></label>
+        <div class="bom-sheet-stage"><div class="bom-sheet" id="bom-sheet" role="img"></div></div>
+        <p id="bom-sheet-summary" class="bom-muted bom-sheet-summary"></p>
+      </aside>
+    </section>
+
+    <section id="bom-costing" class="bom-split" aria-label="Biaya dan upah" hidden>
+      <div class="bom-main">
+        <div class="bom-section-head"><div><h2>Estimasi HPP</h2><p>Satuan beli dan tarif contoh</p></div></div>
+        <output id="bom-hpp" class="bom-cost-total" aria-live="polite"></output>
+        <dl class="bom-cost-lines">
+          <div><dt>Total belanja</dt><dd id="bom-purchase-cost"></dd></div>
+          <div><dt>Total upah</dt><dd id="bom-labor-cost"></dd></div>
+        </dl>
+      </div>
+      <aside class="bom-inspector" aria-labelledby="bom-labor-title">
+        <div class="bom-section-head"><div><h2 id="bom-labor-title">Tarif upah contoh</h2><p>Borongan per satuan</p></div></div>
+        <div class="bom-rate-list">
+          <label for="bom-rate-cut"><span>Potong panel <small>Rp/part</small></span><input id="bom-rate-cut" data-rate="cut" type="number" inputmode="numeric" min="0" max="10000000" step="1"></label>
+          <label for="bom-rate-finish"><span>Tempel HPL <small>Rp/m²</small></span><input id="bom-rate-finish" data-rate="finish" type="number" inputmode="numeric" min="0" max="10000000" step="1"></label>
+          <label for="bom-rate-install"><span>Pasang hardware <small>Rp/pintu</small></span><input id="bom-rate-install" data-rate="install" type="number" inputmode="numeric" min="0" max="10000000" step="1"></label>
+        </div>
+        <p id="bom-rate-error" class="bom-rate-error" role="alert" hidden>Masukkan tarif bulat dari Rp0 sampai Rp10.000.000. HPP memakai tarif valid terakhir.</p>
+      </aside>
+    </section>
+
+    <section id="bom-scope" class="bom-split bom-scope" aria-label="Cakupan dan skill Fase 1" hidden>
+      <div class="bom-main">
+        <div class="bom-section-head">
+          <div><h2>Scope Fase 1</h2><p>Target produksi kabinet panel</p></div>
+        </div>
+        <dl class="bom-scope-list">
+          <div><dt>Panel</dt><dd>Ukuran jadi dan potong, edging 4 sisi, serat terkunci, pola lembar.</dd></div>
+          <div><dt>Finishing</dt><dd>HPL depan dan belakang per part, dibulatkan per lembar.</dd></div>
+          <div><dt>Hardware</dt><dd>Engsel dan handle per pintu, dengan aturan yang bisa dikoreksi.</dd></div>
+          <div><dt>Bahan pembantu</dt><dd>Lem dari luas HPL. Edging memakai cadangan 10% di contoh.</dd></div>
+          <div><dt>Tenaga kerja</dt><dd>Upah per part, m² dan pintu. HPP dari belanja dan upah.</dd></div>
+        </dl>
+      </div>
+      <aside class="bom-inspector" aria-labelledby="bom-workflow-title">
+        <div class="bom-section-head">
+          <div><h2 id="bom-workflow-title">Skill &amp; bukti</h2><p>Superpowers + ECC</p></div>
+        </div>
+        <ol class="bom-workflow">
+          <li><strong>Kunci scope</strong><code>brainstorming</code> <code>ecc:product-capability</code></li>
+          <li><strong>Samakan data SketchUp dan Namer</strong><code>writing-plans</code> <code>ecc:contract-first</code></li>
+          <li><strong>Uji ukuran, serat, dan HPP</strong><code>test-driven-development</code> <code>systematic-debugging</code></li>
+          <li><strong>Review dan periksa output aktual</strong><code>requesting-code-review</code> <code>verification-before-completion</code> <code>ecc:verification-loop</code></li>
+        </ol>
+        <p class="bom-infra-note">Saat implementasi, pakai gate B.I.M.A-DEV-INFRA yang tersedia dengan model uji dan konfigurasi proyek.</p>
+      </aside>
+    </section>
+
+    <dialog id="bom-csv" class="bom-dialog" aria-labelledby="bom-csv-title">
+      <div class="bom-section-head">
+        <h2 id="bom-csv-title">CSV daftar potong</h2>
+        <button id="bom-close-csv" type="button" class="bom-action">Tutup</button>
+      </div>
+      <label for="bom-csv-text">Isi CSV</label>
+      <textarea id="bom-csv-text" readonly rows="8" spellcheck="false"></textarea>
+      <button id="bom-select-csv" type="button" class="bom-action">Pilih semua</button>
+    </dialog>
+  </article>
+</div>
+
+<style>
+  #bima-bom-preview {
+    --bom-paper: light-dark(#ffffff, #202125);
+    --bom-panel: light-dark(#f5f5f7, #292a2f);
+    --bom-lift: light-dark(#fbfbfc, #303137);
+    --bom-ink: light-dark(#202125, #f5f5f7);
+    --bom-muted: light-dark(#5f626b, #b8b9c2);
+    --bom-line: light-dark(#dfe0e7, #42444c);
+    --bom-border: light-dark(#cbd0dc, #555864);
+    --bom-accent: light-dark(#164eae, #92b8ff);
+    --bom-active: light-dark(#eaf1ff, #263e66);
+    --bom-lens: light-dark(#ffffff, #3e4656);
+    --bom-warm: light-dark(#f2eae0, #343036);
+    --bom-scene: light-dark(#f2eee8, #313038);
+    --bom-shadow: light-dark(#25365315, #00000035);
+    --bom-alert: light-dark(#9d2625, #ffaca8);
+    color: var(--bom-ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", sans-serif;
+    font-size: 14px;
+    line-height: 1.4;
+  }
+  #bima-bom-preview *, #bima-bom-preview *::before, #bima-bom-preview *::after { box-sizing: border-box; }
+  #bima-bom-preview [hidden] { display: none !important; }
+  #bima-bom-preview h1, #bima-bom-preview h2, #bima-bom-preview p,
+  #bima-bom-preview figure, #bima-bom-preview dl, #bima-bom-preview dd { margin: 0; }
+  #bima-bom-preview h1 { font-size: 29px; font-weight: 650; line-height: 1.12; letter-spacing: -.045em; }
+  #bima-bom-preview h2 { font-size: 18px; font-weight: 650; line-height: 1.25; letter-spacing: -.018em; }
+  #bima-bom-preview .bom-window {
+    overflow: hidden;
+    border: 1px solid var(--bom-line);
+    border-radius: 24px;
+    background: var(--bom-paper);
+    box-shadow: 0 4px 18px var(--bom-shadow);
+  }
+  #bima-bom-preview .bom-chrome {
+    display: flex;
+    align-items: end;
+    justify-content: space-between;
+    gap: 18px;
+    padding: 24px 24px 19px;
+    border-bottom: 1px solid var(--bom-line);
+    background: linear-gradient(114deg, var(--bom-paper) 12%, var(--bom-panel) 67%, var(--bom-warm));
+  }
+  #bima-bom-preview .bom-title p,
+  #bima-bom-preview .bom-section-head p { color: var(--bom-muted); margin-top: 5px; font-size: 13px; }
+  #bima-bom-preview .bom-segments {
+    position: relative;
+    isolation: isolate;
+    display: flex;
+    width: fit-content;
+    max-width: 100%;
+    gap: 2px;
+    padding: 4px;
+    border: 1px solid color-mix(in srgb, var(--bom-border) 67%, transparent);
+    border-radius: 999px;
+    background: linear-gradient(172deg, color-mix(in srgb, var(--bom-paper) 77%, transparent),
+      color-mix(in srgb, var(--bom-warm) 43%, transparent));
+    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--bom-lens) 85%, transparent);
+    backdrop-filter: blur(16px) saturate(1.2);
+  }
+  #bima-bom-preview .bom-segments[data-lens]::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    top: var(--bom-lens-top);
+    left: var(--bom-lens-left);
+    width: var(--bom-lens-width);
+    height: var(--bom-lens-height);
+    border: 1px solid color-mix(in srgb, var(--bom-border) 78%, var(--bom-lens));
+    border-radius: 999px;
+    background: linear-gradient(155deg, var(--bom-lens), color-mix(in srgb, var(--bom-lens) 65%, transparent));
+    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--bom-lens) 80%, transparent),
+      0 2px 5px var(--bom-shadow);
+    pointer-events: none;
+    transition: left 230ms cubic-bezier(.22, .8, .32, 1.06), top 230ms cubic-bezier(.22, .8, .32, 1.06),
+      width 230ms cubic-bezier(.22, .8, .32, 1.06);
+  }
+  #bima-bom-preview button,
+  #bima-bom-preview select,
+  #bima-bom-preview input,
+  #bima-bom-preview textarea { font: inherit; color: inherit; }
+  #bima-bom-preview button, #bima-bom-preview select { cursor: pointer; }
+  #bima-bom-preview :is(button, input, select, textarea):focus-visible {
+    outline: 2px solid var(--bom-accent);
+    outline-offset: 2px;
+  }
+  #bima-bom-preview .bom-segments button {
+    min-height: 34px;
+    padding: 3px 12px;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    color: var(--bom-muted);
+    background: transparent;
+    font-size: 13px;
+    white-space: nowrap;
+    transition: background-color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
+  }
+  #bima-bom-preview .bom-segments button:hover { background: var(--bom-paper); color: var(--bom-ink); }
+  #bima-bom-preview .bom-segments button[aria-pressed="true"] {
+    background: var(--bom-lens);
+    border-color: var(--bom-border);
+    color: var(--bom-ink);
+    box-shadow: 0 1px 4px var(--bom-shadow);
+    font-weight: 650;
+  }
+  #bima-bom-preview .bom-segments[data-lens] button[aria-pressed="true"] {
+    border-color: transparent;
+    background: transparent;
+    box-shadow: none;
+  }
+  #bima-bom-preview .bom-segments button:active, #bima-bom-preview .bom-action:active { transform: scale(.97); }
+  #bima-bom-preview .bom-split { display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr); }
+  #bima-bom-preview .bom-main, #bima-bom-preview .bom-inspector { min-width: 0; padding: 22px 24px 24px; }
+  #bima-bom-preview .bom-inspector { background: var(--bom-lift); border-left: 1px solid var(--bom-line); }
+  #bima-bom-preview .bom-section-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 17px; }
+  #bima-bom-preview .bom-action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 7px 12px;
+    min-height: 34px;
+    border: 1px solid var(--bom-border);
+    border-radius: 9px;
+    background: var(--bom-paper);
+    color: var(--bom-ink);
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+    transition: background-color 140ms ease, transform 140ms ease;
+  }
+  #bima-bom-preview .bom-action:hover { background: var(--bom-panel); }
+  #bima-bom-preview .bom-table { border-collapse: separate; border-spacing: 0 3px; width: 100%; table-layout: fixed; }
+  #bima-bom-preview .bom-table th { font-size: 12px; font-weight: 600; color: var(--bom-muted); text-align: left; }
+  #bima-bom-preview .bom-table th, #bima-bom-preview .bom-table td { padding: 8px 9px; vertical-align: middle; }
+  #bima-bom-preview .bom-table .bom-num, #bima-bom-preview .bom-num { text-align: right; font-variant-numeric: tabular-nums; }
+  #bima-bom-preview .bom-table .bom-num { white-space: nowrap; }
+  #bima-bom-preview .bom-cut-size { width: 105px; }
+  #bima-bom-preview .bom-cut-qty { width: 43px; }
+  #bima-bom-preview .bom-cut-table td { height: 57px; border-bottom: 1px solid var(--bom-line); }
+  #bima-bom-preview .bom-cut-table td:first-child { padding: 0; }
+  #bima-bom-preview .bom-cut-table tr[data-current="true"] td { background: var(--bom-active); border-bottom-color: transparent; }
+  #bima-bom-preview .bom-cut-table tr[data-current="true"] td:first-child { border-radius: 9px 0 0 9px; }
+  #bima-bom-preview .bom-cut-table tr[data-current="true"] td:last-child { border-radius: 0 9px 9px 0; }
+  #bima-bom-preview .bom-cut-table tr[data-current="true"] .bom-row-button { font-weight: 650; }
+  #bima-bom-preview .bom-row-button {
+    display: grid;
+    width: 100%;
+    min-height: 52px;
+    text-align: left;
+    gap: 1px;
+    align-content: center;
+    padding: 6px 9px;
+    background: transparent;
+    border: 0;
+    border-radius: 8px;
+    overflow-wrap: anywhere;
+  }
+  #bima-bom-preview .bom-row-button:hover { background: var(--bom-panel); }
+  #bima-bom-preview .bom-row-button[aria-pressed="true"]:hover { background: color-mix(in srgb, var(--bom-active) 85%, var(--bom-accent)); }
+  #bima-bom-preview .bom-row-button:active { box-shadow: inset 0 0 0 1px var(--bom-border); }
+  #bima-bom-preview .bom-code { font-size: 11px; font-weight: 500; color: var(--bom-muted); font-variant-numeric: tabular-nums; }
+  #bima-bom-preview .bom-total-line {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 12px;
+    padding: 0 9px;
+    color: var(--bom-muted);
+    font-size: 12px;
+  }
+  #bima-bom-preview .bom-part-head { margin-bottom: 13px; }
+  #bima-bom-preview .bom-part-qty { color: var(--bom-muted); font-size: 12px; flex-shrink: 0; }
+  #bima-bom-preview .bom-drawing { overflow: hidden; border-radius: 14px; background: var(--bom-scene); }
+  #bima-bom-preview canvas { display: block; width: 100%; height: 206px; color: var(--bom-ink); }
+  #bima-bom-preview .bom-drawing figcaption {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 11px 9px;
+    color: var(--bom-muted);
+    font-size: 12px;
+  }
+  #bima-bom-preview .bom-edge-mark { width: 13px; height: 2px; background: var(--bom-accent); border-radius: 1px; }
+  #bima-bom-preview .bom-grain { margin-inline-start: auto; }
+  #bima-bom-preview .bom-dimensions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 15px 0 12px; border-bottom: 1px solid var(--bom-line); }
+  #bima-bom-preview .bom-dimensions dt, #bima-bom-preview .bom-edges label { color: var(--bom-muted); font-size: 12px; }
+  #bima-bom-preview .bom-dimensions dd { color: var(--bom-ink); font-size: 16px; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #bima-bom-preview #bom-cut { color: var(--bom-accent); }
+  #bima-bom-preview .bom-edges { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin: 12px 0 0; padding: 0; border: 0; min-width: 0; }
+  #bima-bom-preview .bom-edges legend { font-weight: 650; font-size: 13px; padding: 0; margin-bottom: 6px; }
+  #bima-bom-preview .bom-edges label { display: grid; gap: 4px; min-width: 0; }
+  #bima-bom-preview select, #bima-bom-preview input, #bima-bom-preview textarea {
+    background: var(--bom-paper);
+    border: 1px solid var(--bom-border);
+    border-radius: 8px;
+    padding: 6px;
+    min-width: 0;
+  }
+  #bima-bom-preview select { width: 100%; min-height: 32px; font-size: 13px; }
+  #bima-bom-preview select:hover, #bima-bom-preview input:hover { border-color: var(--bom-muted); }
+  #bima-bom-preview select:active, #bima-bom-preview input:active { background: var(--bom-active); }
+  #bima-bom-preview .bom-shop-table th:first-child { width: 46%; }
+  #bima-bom-preview .bom-shop-table td { border-bottom: 1px solid var(--bom-line); }
+  #bima-bom-preview .bom-shop-table td:last-child { font-weight: 600; }
+  #bima-bom-preview .bom-shop-table .bom-num { white-space: normal; }
+  #bima-bom-preview .bom-sheet-select { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; color: var(--bom-muted); }
+  #bima-bom-preview .bom-sheet-select select { max-width: 125px; }
+  #bima-bom-preview .bom-sheet-stage { display: flex; justify-content: center; padding: 14px; margin-top: 13px; border-radius: 14px; background: var(--bom-scene); }
+  #bima-bom-preview .bom-sheet {
+    width: min(44%, 142px);
+    aspect-ratio: 1 / 2;
+    position: relative;
+    background: var(--bom-paper);
+    outline: 1px solid var(--bom-border);
+  }
+  #bima-bom-preview .bom-sheet-piece {
+    position: absolute;
+    display: grid;
+    place-items: center;
+    background: var(--bom-active);
+    box-shadow: inset 0 0 0 1px var(--bom-accent);
+    color: var(--bom-accent);
+    align-content: center;
+    font-size: 11px;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  #bima-bom-preview .bom-muted { color: var(--bom-muted); font-size: 13px; }
+  #bima-bom-preview .bom-sheet-summary { padding-top: 10px; }
+  #bima-bom-preview .bom-cost-total { display: block; color: var(--bom-ink); font-size: clamp(30px, 5vw, 47px); letter-spacing: -.045em; font-weight: 670; font-variant-numeric: tabular-nums; margin: 20px 0 21px; }
+  #bima-bom-preview .bom-cost-lines div { display: flex; justify-content: space-between; gap: 10px; padding: 12px 0; border-top: 1px solid var(--bom-line); }
+  #bima-bom-preview .bom-cost-lines dd { font-variant-numeric: tabular-nums; font-weight: 600; }
+  #bima-bom-preview .bom-rate-list { display: grid; gap: 11px; }
+  #bima-bom-preview .bom-rate-list label { display: grid; grid-template-columns: minmax(0, 1fr) minmax(88px, .6fr); align-items: center; gap: 10px; }
+  #bima-bom-preview .bom-rate-list small { display: block; color: var(--bom-muted); font-size: 12px; }
+  #bima-bom-preview .bom-rate-list input { width: 100%; text-align: right; font-variant-numeric: tabular-nums; }
+  #bima-bom-preview .bom-rate-error { padding-top: 12px; color: var(--bom-alert); font-size: 13px; }
+  #bima-bom-preview .bom-scope-list { display: grid; gap: 10px; }
+  #bima-bom-preview .bom-scope-list div { padding: 0 0 10px; border-bottom: 1px solid var(--bom-line); }
+  #bima-bom-preview .bom-scope-list dt, #bima-bom-preview .bom-workflow strong { font-weight: 650; }
+  #bima-bom-preview .bom-scope-list dd { margin-top: 3px; color: var(--bom-muted); font-size: 13px; }
+  #bima-bom-preview .bom-workflow { margin: 0; padding-left: 20px; }
+  #bima-bom-preview .bom-workflow li { padding-left: 4px; margin-bottom: 11px; }
+  #bima-bom-preview .bom-workflow strong { display: block; }
+  #bima-bom-preview .bom-workflow code { font-size: 11px; overflow-wrap: anywhere; color: var(--bom-muted); }
+  #bima-bom-preview .bom-infra-note { padding-top: 10px; border-top: 1px solid var(--bom-line); color: var(--bom-muted); font-size: 12px; }
+  #bima-bom-preview .bom-dialog {
+    width: min(92%, 530px);
+    padding: 19px;
+    border: 1px solid var(--bom-border);
+    border-radius: 17px;
+    background: var(--bom-paper);
+    color: var(--bom-ink);
+    box-shadow: 0 9px 35px var(--bom-shadow);
+  }
+  #bima-bom-preview .bom-dialog::backdrop { background: #15172268; }
+  #bima-bom-preview .bom-dialog label { display: block; margin-bottom: 5px; }
+  #bima-bom-preview .bom-dialog textarea { display: block; font-family: ui-monospace, Consolas, monospace; width: 100%; resize: vertical; font-size: 12px; margin-bottom: 13px; }
+  @media (max-width: 780px) {
+    #bima-bom-preview .bom-chrome { flex-wrap: wrap; align-items: start; gap: 12px; }
+    #bima-bom-preview .bom-main, #bima-bom-preview .bom-inspector { padding-inline: 17px; }
+  }
+  @media (max-width: 640px) {
+    #bima-bom-preview .bom-split { grid-template-columns: minmax(0, 1fr); }
+    #bima-bom-preview .bom-inspector { border-left: 0; border-top: 1px solid var(--bom-line); }
+    #bima-bom-preview .bom-chrome { padding: 16px 13px; }
+    #bima-bom-preview .bom-window { border-radius: 16px; }
+    #bima-bom-preview h1 { font-size: 25px; }
+    #bima-bom-preview .bom-segments { width: 100%; }
+    #bima-bom-preview .bom-segments button { flex: 1 1 auto; padding-inline: 6px; }
+    #bima-bom-preview .bom-main, #bima-bom-preview .bom-inspector { padding-block: 16px; }
+  }
+  @media (max-width: 335px) {
+    #bima-bom-preview .bom-segments { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-radius: 14px; }
+    #bima-bom-preview .bom-segments button, #bima-bom-preview .bom-segments[data-lens]::before { border-radius: 10px; }
+  }
+  @media (pointer: coarse) {
+    #bima-bom-preview .bom-segments button, #bima-bom-preview .bom-action,
+    #bima-bom-preview select, #bima-bom-preview input { min-height: 44px; }
+    #bima-bom-preview :is(select, input, textarea) { font-size: 16px; }
+    #bima-bom-preview .bom-edges { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #bima-bom-preview *, #bima-bom-preview *::before, #bima-bom-preview *::after { transition: none !important; }
+  }
+</style>
+
+<script>
+(() => {
+  "use strict";
+  const root = document.getElementById("bima-bom-preview");
+  const byId = (name) => root.querySelector("#bom-" + name);
+  const dimensions = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 1 });
+  const decimal = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 2 });
+  const currency = new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 });
+  const parts = [
+    { code: "P-01", name: "Panel samping", x: 600, y: 720, qty: 2, grain: "y", edges: [1, 1, 0, 0], finishes: [] },
+    { code: "P-02", name: "Panel alas", x: 764, y: 582, qty: 1, grain: "x", edges: [0, 0, 1, 0], finishes: [] },
+    { code: "P-03", name: "Tutup atas", x: 800, y: 600, qty: 1, grain: "x", edges: [1, 1, 1, 1], finishes: ["HPL oak"] },
+    { code: "P-04", name: "Ambalan", x: 764, y: 560, qty: 1, grain: "x", edges: [0, 0, 1, 0], finishes: [] },
+    { code: "P-05", name: "Pintu", x: 396, y: 716, qty: 2, grain: "y", edges: [1, 1, 1, 1], finishes: ["HPL oak", "HPL putih"] }
+  ];
+  const rates = { cut: 6500, finish: 32000, install: 14500 };
+  const stock = { width: 1220, length: 2440, kerf: 4 };
+  const thicknesses = [0, 0.4, 1, 2];
+  const samplePrices = { plywood: 285000, oak: 168000, white: 112000, edge: 3500, glue: 59000, hinge: 12500, handle: 17000 };
+  const quantities = parts.reduce((sum, part) => sum + part.qty, 0);
+  const doorCount = parts.find((part) => part.code === "P-05").qty;
+  const edgeFields = Array.from(root.querySelectorAll("[data-edge]"));
+  const rateFields = Array.from(root.querySelectorAll("[data-rate]"));
+  const viewButtons = Array.from(root.querySelectorAll("[data-view]"));
+  const segments = root.querySelector(".bom-segments");
+  const drawing = byId("panel-drawing");
+  const ctx = drawing.getContext("2d");
+  let selectedIndex = 0;
+  let selectedView = "cutlist";
+  let selectedSheet = 0;
+  let model;
+
+  function cutSize(part) {
+    const [left, right, top, bottom] = part.edges;
+    return { x: part.x - left - right, y: part.y - top - bottom };
+  }
+
+  function labelSize(size) {
+    return dimensions.format(size.x) + " × " + dimensions.format(size.y);
+  }
+
+  function sheetsFor(items) {
+    const pieces = items.flatMap(({ part, size }) => {
+      const width = part.grain === "x" ? size.y : size.x;
+      const length = part.grain === "x" ? size.x : size.y;
+      return Array.from({ length: part.qty }, () => ({ code: part.code, width, length }));
+    });
+    pieces.sort((a, b) => b.length - a.length || b.width - a.width);
+    const sheets = [];
+    for (const piece of pieces) {
+      const fits = (shelf) => shelf.used + piece.width <= stock.width && piece.length <= shelf.length;
+      let sheet = sheets.find((candidate) => candidate.shelves.some(fits)
+        || candidate.used + piece.length <= stock.length);
+      if (!sheet) {
+        sheet = { used: 0, shelves: [], pieces: [] };
+        sheets.push(sheet);
+      }
+      let shelf = sheet.shelves.find(fits);
+      if (!shelf) {
+        shelf = { y: sheet.used, length: piece.length, used: 0 };
+        sheet.shelves.push(shelf);
+        sheet.used += piece.length + stock.kerf;
+      }
+      sheet.pieces.push({ ...piece, x: shelf.used, y: shelf.y });
+      shelf.used += piece.width + stock.kerf;
+    }
+    return sheets;
+  }
+
+  function calculate() {
+    const items = parts.map((part) => ({ part, size: cutSize(part) }));
+    const plywood = sheetsFor(items);
+    const areaOf = ({ part, size }) => (part.qty * size.x * size.y) / 1e6;
+    const panelArea = items.reduce((sum, item) => sum + areaOf(item), 0);
+    const lines = [{ name: "Multipleks 18 mm", need: decimal.format(panelArea) + " m²", amount: plywood.length, unit: "lembar", price: samplePrices.plywood }];
+    let finishArea = 0;
+    for (const [finish, price] of [["HPL oak", samplePrices.oak], ["HPL putih", samplePrices.white]]) {
+      const finished = items.filter(({ part }) => part.finishes.includes(finish));
+      const finishSize = finished.reduce((sum, item) => sum + areaOf(item), 0);
+      finishArea += finishSize;
+      lines.push({ name: finish, need: decimal.format(finishSize) + " m²", amount: sheetsFor(finished).length, unit: "lembar", price });
+    }
+
+    const edging = new Map();
+    for (const { part, size } of items) {
+      for (const [side, thickness] of part.edges.entries()) {
+        if (thickness === 0) continue;
+        const meters = ((side < 2 ? size.y : size.x) * part.qty) / 1000;
+        edging.set(thickness, (edging.get(thickness) || 0) + meters);
+      }
+    }
+    for (const [thickness, meters] of [...edging].sort(([a], [b]) => a - b)) {
+      const withWaste = meters * 1.1;
+      lines.push({ name: "Edging " + dimensions.format(thickness) + " mm", need: decimal.format(withWaste) + " m", amount: Math.ceil(withWaste), unit: "m", price: samplePrices.edge });
+    }
+    const glue = finishArea * 0.3;
+    lines.push(
+      { name: "Lem HPL", need: decimal.format(glue) + " L", amount: Math.ceil(glue), unit: "kaleng 1 L", price: samplePrices.glue },
+      { name: "Engsel sendok", need: doorCount * 2 + " pcs", amount: doorCount * 2, unit: "pcs", price: samplePrices.hinge },
+      { name: "Handle", need: doorCount + " pcs", amount: doorCount, unit: "pcs", price: samplePrices.handle }
+    );
+    const purchase = lines.reduce((sum, line) => sum + line.amount * line.price, 0);
+    const labor = Math.round(quantities * rates.cut + finishArea * rates.finish + doorCount * rates.install);
+    return { items, plywood, panelArea, lines, purchase, labor };
+  }
+
+  const partRows = parts.map((part, index) => {
+    const row = document.createElement("tr");
+    const selection = row.insertCell();
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "bom-row-button";
+    button.setAttribute("aria-controls", "bom-part-name");
+    const name = document.createElement("span");
+    name.textContent = part.name;
+    const code = document.createElement("span");
+    code.className = "bom-code";
+    code.textContent = part.code;
+    button.append(name, code);
+    button.addEventListener("click", () => {
+      selectedIndex = index;
+      renderPart();
+    });
+    selection.append(button);
+    const size = row.insertCell();
+    const qty = row.insertCell();
+    size.className = qty.className = "bom-num";
+    qty.textContent = part.qty;
+    byId("parts").append(row);
+    return { row, button, size };
+  });
+
+  function renderPart() {
+    const { part, size } = model.items[selectedIndex];
+    partRows.forEach(({ row, button, size: cell }, index) => {
+      const active = index === selectedIndex;
+      row.dataset.current = String(active);
+      button.setAttribute("aria-pressed", String(active));
+      cell.textContent = labelSize(model.items[index].size);
+    });
+    byId("part-name").textContent = part.name;
+    byId("part-context").textContent = part.code + " · Multipleks 18 mm";
+    byId("part-qty").textContent = part.qty + " pcs";
+    byId("grain").textContent = "Serat ∥ " + dimensions.format(size[part.grain]) + " mm";
+    byId("finished").textContent = labelSize(part) + " mm";
+    byId("cut").textContent = labelSize(size) + " mm";
+    byId("panel-count").textContent = quantities + " panel";
+    byId("panel-area").textContent = decimal.format(model.panelArea) + " m² potong";
+    edgeFields.forEach((field, index) => { field.value = String(part.edges[index]); });
+    drawing.setAttribute("aria-label", part.name + ", ukuran potong " + labelSize(size) + " mm. Edging " + part.edges.map((edge, index) => edge ? ["kiri", "kanan", "atas", "bawah"][index] : "").filter(Boolean).join(", "));
+    drawPanel(part, size);
+  }
+
+  function drawPanel(part, size) {
+    const width = drawing.clientWidth;
+    const height = drawing.clientHeight;
+    if (width === 0 || height === 0) return;
+    const ratio = window.devicePixelRatio || 1;
+    drawing.width = Math.round(width * ratio);
+    drawing.height = Math.round(height * ratio);
+    ctx.scale(ratio, ratio);
+    const drawingColor = getComputedStyle(drawing).color;
+    const isDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+    const scale = Math.min((width - 83) / (size.x + size.y * .49), (height - 60) / (size.x * .15 + size.y * .53));
+    const slant = size.y * .49 * scale;
+    const panelWidth = size.x * scale;
+    const rise = size.x * .15 * scale;
+    const panelHeight = size.y * .53 * scale;
+    const x = (width - panelWidth - slant) / 2 + 7;
+    const y = (height - panelHeight - rise) / 2 - 6;
+    const points = [[x + slant, y], [x + slant + panelWidth, y + rise], [x + panelWidth, y + rise + panelHeight], [x, y + panelHeight]];
+    const [a, b, c, d] = points;
+    const depth = 12;
+    const lower = ([px, py], offset = depth) => [px, py + offset];
+    function path(vertices) {
+      ctx.beginPath();
+      ctx.moveTo(...vertices[0]);
+      for (const vertex of vertices.slice(1)) ctx.lineTo(...vertex);
+      ctx.closePath();
+    }
+    function line(start, end) {
+      ctx.beginPath();
+      ctx.moveTo(...start);
+      ctx.lineTo(...end);
+      ctx.stroke();
+    }
+
+    ctx.save();
+    ctx.shadowColor = isDark ? "#0000009e" : "#71543152";
+    ctx.shadowBlur = 15;
+    ctx.shadowOffsetY = 6;
+    ctx.fillStyle = isDark ? "#221c1a" : "#b19576";
+    path([lower(a), lower(b), lower(c), lower(d)]);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.fillStyle = "#9a704a";
+    path([b, c, lower(c), lower(b)]);
+    ctx.fill();
+    ctx.fillStyle = "#b28860";
+    path([d, c, lower(c), lower(d)]);
+    ctx.fill();
+    ctx.lineWidth = 1;
+    for (let layer = 2; layer < depth; layer += 2) {
+      ctx.strokeStyle = layer % 4 === 0 ? "#6c4e38a0" : "#f6d6aa98";
+      line(lower(d, layer), lower(c, layer));
+      line(lower(b, layer), lower(c, layer));
+    }
+
+    const veneer = ctx.createLinearGradient(...a, ...c);
+    veneer.addColorStop(0, "#f0d4af");
+    veneer.addColorStop(0.51, "#dfb88e");
+    veneer.addColorStop(1, "#cfa379");
+    ctx.fillStyle = veneer;
+    path(points);
+    ctx.fill();
+    ctx.save();
+    ctx.clip();
+    ctx.transform(b[0] - a[0], b[1] - a[1], d[0] - a[0], d[1] - a[1], ...a);
+    if (part.grain === "x") ctx.transform(0, 1, 1, 0, 0, 0);
+    for (let stripe = -1; stripe < 78; stripe++) {
+      const base = stripe / 76;
+      const wave = Math.sin(stripe * 2.31) * .012;
+      ctx.beginPath();
+      ctx.moveTo(base + wave, -.08);
+      ctx.bezierCurveTo(base - wave * .8, .31, base + wave * 1.7, .68, base - wave, 1.08);
+      ctx.lineWidth = stripe % 8 === 0 ? .0035 : .0014;
+      ctx.strokeStyle = stripe % 3 === 0 ? "#ffe7cb83" : "#865b372e";
+      ctx.stroke();
+    }
+    ctx.restore();
+    ctx.strokeStyle = "#77563570";
+    ctx.lineWidth = 1;
+    path(points);
+    ctx.stroke();
+
+    const sides = [[a, d], [b, c], [a, b], [d, c]];
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    for (const [index, edge] of part.edges.entries()) {
+      if (edge === 0) continue;
+      ctx.strokeStyle = "#eff5ffb0";
+      ctx.lineWidth = 3.4 + edge;
+      line(...sides[index]);
+      ctx.strokeStyle = "#2862b3";
+      ctx.lineWidth = 1.5 + edge / 2;
+      line(...sides[index]);
+    }
+
+    function dimension(start, end, ox, oy, text, textOffsetX, textOffsetY) {
+      const p = [start[0] + ox, start[1] + oy];
+      const q = [end[0] + ox, end[1] + oy];
+      ctx.strokeStyle = isDark ? "#c3beca" : "#79717a";
+      ctx.lineWidth = 1;
+      line(start, p);
+      line(end, q);
+      line(p, q);
+      ctx.font = "600 11px Segoe UI, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      const cx = (p[0] + q[0]) / 2 + textOffsetX;
+      const cy = (p[1] + q[1]) / 2 + textOffsetY;
+      ctx.fillStyle = drawingColor;
+      ctx.fillText(text, cx, cy);
+    }
+    dimension(a, b, 0, -15, dimensions.format(size.x), 0, -9);
+    dimension(a, d, -15, -7, dimensions.format(size.y), -13, 0);
+  }
+
+  function renderPurchase() {
+    const rows = model.lines.map((line) => {
+      const row = document.createElement("tr");
+      const name = document.createElement("td");
+      name.textContent = line.name;
+      const need = document.createElement("td");
+      need.className = "bom-num";
+      need.textContent = line.need;
+      const buy = document.createElement("td");
+      buy.className = "bom-num";
+      buy.textContent = line.amount + " " + line.unit;
+      row.append(name, need, buy);
+      return row;
+    });
+    byId("shopping-rows").replaceChildren(...rows);
+    const picker = byId("sheet-option");
+    picker.replaceChildren(...model.plywood.map((_, index) => new Option("Lembar " + (index + 1), String(index))));
+    selectedSheet = Math.min(selectedSheet, model.plywood.length - 1);
+    picker.value = String(selectedSheet);
+    renderSheet();
+  }
+
+  function renderSheet() {
+    const sheet = model.plywood[selectedSheet];
+    const container = byId("sheet");
+    container.replaceChildren();
+    for (const piece of sheet.pieces) {
+      const el = document.createElement("span");
+      el.className = "bom-sheet-piece";
+      el.style.left = (piece.x / stock.width * 100) + "%";
+      el.style.top = (piece.y / stock.length * 100) + "%";
+      el.style.width = (piece.width / stock.width * 100) + "%";
+      el.style.height = (piece.length / stock.length * 100) + "%";
+      el.textContent = piece.code;
+      container.append(el);
+    }
+    const pieceSummary = sheet.pieces.map((piece) => piece.code).join(", ");
+    container.setAttribute("aria-label", "Lembar " + (selectedSheet + 1) + ": " + pieceSummary);
+    byId("sheet-summary").textContent = sheet.pieces.length + " part di lembar " + (selectedSheet + 1) + " dari " + model.plywood.length + " · serat sejajar panjang lembar";
+  }
+
+  function renderCosts() {
+    byId("purchase-cost").textContent = currency.format(model.purchase);
+    byId("labor-cost").textContent = currency.format(model.labor);
+    byId("hpp").textContent = currency.format(model.purchase + model.labor);
+  }
+
+  function update() {
+    model = calculate();
+    renderPart();
+    renderPurchase();
+    renderCosts();
+  }
+
+  function switchView(view) {
+    selectedView = view;
+    for (const button of viewButtons) {
+      const active = button.dataset.view === selectedView;
+      button.setAttribute("aria-pressed", String(active));
+      byId(button.dataset.view).hidden = !active;
+    }
+    positionLens();
+    if (view === "cutlist") renderPart();
+  }
+
+  function positionLens() {
+    const button = viewButtons.find((item) => item.dataset.view === selectedView);
+    segments.style.setProperty("--bom-lens-top", button.offsetTop + "px");
+    segments.style.setProperty("--bom-lens-left", button.offsetLeft + "px");
+    segments.style.setProperty("--bom-lens-width", button.offsetWidth + "px");
+    segments.style.setProperty("--bom-lens-height", button.offsetHeight + "px");
+    segments.dataset.lens = "";
+  }
+
+  for (const field of edgeFields) {
+    field.replaceChildren(...thicknesses.map((mm) => new Option(mm ? dimensions.format(mm) + " mm" : "Tanpa", String(mm))));
+    field.addEventListener("change", () => {
+      parts[selectedIndex].edges[Number(field.dataset.edge)] = Number(field.value);
+      update();
+    });
+  }
+  for (const field of rateFields) {
+    field.value = rates[field.dataset.rate];
+    field.addEventListener("input", () => {
+      const rate = field.valueAsNumber;
+      const valid = Number.isInteger(rate) && rate >= 0 && rate <= 10000000;
+      field.setAttribute("aria-invalid", String(!valid));
+      byId("rate-error").hidden = !rateFields.some((input) => input.getAttribute("aria-invalid") === "true");
+      if (valid) {
+        rates[field.dataset.rate] = rate;
+        model = calculate();
+        renderCosts();
+      }
+    });
+  }
+  for (const button of viewButtons) button.addEventListener("click", () => switchView(button.dataset.view));
+  byId("sheet-option").addEventListener("change", (event) => {
+    selectedSheet = Number(event.target.value);
+    renderSheet();
+  });
+
+  const csvDialog = byId("csv");
+  const csvText = byId("csv-text");
+  byId("open-csv").addEventListener("click", () => {
+    const header = "Kode,Nama,Qty,Jadi_X_mm,Jadi_Y_mm,Potong_X_mm,Potong_Y_mm,Serat,Kiri_mm,Kanan_mm,Atas_mm,Bawah_mm";
+    const lines = model.items.map(({ part, size }) => [part.code, part.name, part.qty, part.x, part.y, size.x, size.y, part.grain.toUpperCase(), ...part.edges].join(","));
+    csvText.value = [header, ...lines].join("\n");
+    csvDialog.showModal();
+  });
+  byId("select-csv").addEventListener("click", () => {
+    csvText.focus();
+    csvText.select();
+  });
+  byId("close-csv").addEventListener("click", () => csvDialog.close());
+
+  update();
+  positionLens();
+  new ResizeObserver(positionLens).observe(segments);
+  new ResizeObserver(() => {
+    if (selectedView === "cutlist") renderPart();
+  }).observe(drawing);
+  window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+    if (selectedView === "cutlist") renderPart();
+  });
+})();
+</script>

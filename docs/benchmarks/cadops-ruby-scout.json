@@ -1,0 +1,289 @@
+{
+  "ruby": "ruby 3.4.9 (2026-03-11 revision 76cca827ab) +PRISM [x64-mingw-ucrt]",
+  "timestamp_utc": "2026-12-05T13:00:59Z",
+  "source_sha256": {
+    "cadops": "9b8fd629bf52e5229da5a18a740c591246556545962675fc37ef37b3b6bce2a5",
+    "joinery": "5d05fb9396aa6f717187f54fcf03ca400c9448e7d625b385eff1bb44ddc46e90",
+    "bom": "62789e760cb5cecf0c302641d1f5d9df508e65d6c197e8446f211ebb73b667ea",
+    "palette": "503b418b92e8bac4269ba4c9cc695ddca606267869ec2022f364f2c4fd1a1120"
+  },
+  "cadops": [
+    {
+      "median_ms": 5.859,
+      "samples_ms": [
+        7.345,
+        6.816,
+        6.271,
+        5.774,
+        5.466,
+        5.859,
+        5.647
+      ],
+      "warmup_ms": 5.728,
+      "validated_output": {
+        "inside": 16,
+        "outside": 16
+      },
+      "triangles": 100,
+      "queries": 32,
+      "ray_tri_tests": 9600
+    },
+    {
+      "median_ms": 54.035,
+      "samples_ms": [
+        53.168,
+        54.035,
+        56.262,
+        52.97,
+        55.947,
+        54.138,
+        52.776
+      ],
+      "warmup_ms": 54.809,
+      "validated_output": {
+        "inside": 16,
+        "outside": 16
+      },
+      "triangles": 1000,
+      "queries": 32,
+      "ray_tri_tests": 96000
+    },
+    {
+      "median_ms": 828.399,
+      "samples_ms": [
+        630.865,
+        828.399,
+        891.374,
+        813.786,
+        940.538,
+        953.662,
+        787.4
+      ],
+      "warmup_ms": 564.038,
+      "validated_output": {
+        "inside": 16,
+        "outside": 16
+      },
+      "triangles": 10000,
+      "queries": 32,
+      "ray_tri_tests": 960000
+    },
+    {
+      "median_ms": 2893.816,
+      "samples_ms": [
+        2439.856,
+        3459.002,
+        2930.202,
+        2555.159,
+        2893.816,
+        3846.53,
+        2633.357
+      ],
+      "warmup_ms": 2663.051,
+      "validated_output": {
+        "inside": 16,
+        "outside": 16
+      },
+      "triangles": 40000,
+      "queries": 32,
+      "ray_tri_tests": 3840000
+    }
+  ],
+  "joinery": [
+    {
+      "median_ms": 2.688,
+      "samples_ms": [
+        2.088,
+        2.072,
+        2.505,
+        2.688,
+        3.19,
+        3.836,
+        3.718
+      ],
+      "warmup_ms": 2.187,
+      "validated_output": {
+        "loops": 1,
+        "extent_mm": [
+          73.0,
+          5.0
+        ]
+      },
+      "rectangles": 8
+    },
+    {
+      "median_ms": 31.013,
+      "samples_ms": [
+        40.543,
+        37.775,
+        35.32,
+        30.917,
+        30.755,
+        30.664,
+        31.013
+      ],
+      "warmup_ms": 45.758,
+      "validated_output": {
+        "loops": 1,
+        "extent_mm": [
+          289.0,
+          5.0
+        ]
+      },
+      "rectangles": 32
+    },
+    {
+      "median_ms": 556.775,
+      "samples_ms": [
+        535.818,
+        464.332,
+        521.764,
+        556.775,
+        673.204,
+        823.709,
+        879.352
+      ],
+      "warmup_ms": 478.174,
+      "validated_output": {
+        "loops": 1,
+        "extent_mm": [
+          1153.0,
+          5.0
+        ]
+      },
+      "rectangles": 128
+    }
+  ],
+  "bom": [
+    {
+      "median_ms": 1.321,
+      "samples_ms": [
+        1.299,
+        1.361,
+        1.446,
+        1.496,
+        1.321,
+        1.141,
+        1.134
+      ],
+      "warmup_ms": 1.345,
+      "validated_output": {
+        "sheets": 3,
+        "placed": 100,
+        "unplaced": 0
+      },
+      "pieces": 100
+    },
+    {
+      "median_ms": 116.499,
+      "samples_ms": [
+        84.424,
+        116.977,
+        123.592,
+        116.499,
+        126.464,
+        101.021,
+        108.557
+      ],
+      "warmup_ms": 83.949,
+      "validated_output": {
+        "sheets": 44,
+        "placed": 1000,
+        "unplaced": 0
+      },
+      "pieces": 1000
+    }
+  ],
+  "palette": [
+    {
+      "median_ms": 37.482,
+      "samples_ms": [
+        38.565,
+        34.785,
+        34.956,
+        37.482,
+        38.392,
+        37.014,
+        43.826
+      ],
+      "warmup_ms": 64.78,
+      "validated_output": {
+        "png_bytes": 11101
+      },
+      "pattern": "wood_grain",
+      "size_px": 128
+    },
+    {
+      "median_ms": 32.982,
+      "samples_ms": [
+        30.318,
+        32.982,
+        41.732,
+        36.413,
+        40.524,
+        31.74,
+        27.743
+      ],
+      "warmup_ms": 38.356,
+      "validated_output": {
+        "png_bytes": 4970
+      },
+      "pattern": "hpl_fine",
+      "size_px": 128
+    },
+    {
+      "median_ms": 21.754,
+      "samples_ms": [
+        20.931,
+        14.253,
+        21.754,
+        24.776,
+        24.921,
+        15.438,
+        22.029
+      ],
+      "warmup_ms": 24.134,
+      "validated_output": {
+        "png_bytes": 395
+      },
+      "pattern": "fabric_linen",
+      "size_px": 96
+    },
+    {
+      "median_ms": 141.341,
+      "samples_ms": [
+        188.194,
+        258.171,
+        173.391,
+        127.171,
+        135.779,
+        121.067,
+        141.341
+      ],
+      "warmup_ms": 266.467,
+      "validated_output": {
+        "png_bytes": 1860
+      },
+      "pattern": "terrazzo",
+      "size_px": 128
+    },
+    {
+      "median_ms": 10.38,
+      "samples_ms": [
+        13.918,
+        11.602,
+        11.795,
+        10.38,
+        9.135,
+        8.615,
+        8.959
+      ],
+      "warmup_ms": 11.958,
+      "validated_output": {
+        "png_bytes": 685
+      },
+      "pattern": "duco_satin",
+      "size_px": 96
+    }
+  ]
+}

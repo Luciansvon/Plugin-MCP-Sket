@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'">
+  <title>Joinery Studio</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="joint-guide.js" defer></script>
+  <script src="joint-diagram.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div class="panel">
+    <header class="toolbar-ledge">
+      <div class="toolbar">
+        <div class="app-mark" aria-hidden="true"><i></i><i></i></div>
+        <div class="app-title">
+          <h1>Joinery Studio</h1>
+          <p id="app-mode">Pilih tipe sambungan</p>
+        </div>
+        <div class="toolbar-actions">
+          <button id="swap-roles" type="button" class="icon-button" title="Tukar peran" aria-label="Tukar peran" disabled>
+            <span class="swap-icon" aria-hidden="true"><i></i><i></i></span>
+          </button>
+          <button id="reset-pick" type="button" class="icon-button" title="Hapus pilihan" aria-label="Hapus pilihan" disabled>
+            <span class="reset-icon" aria-hidden="true"></span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <section class="joint-catalog" id="joint-catalog" aria-labelledby="family-heading" hidden>
+        <div class="family-strip" id="joint-kind" role="toolbar" aria-label="Jenis sambungan"></div>
+        <div class="family-selection">
+          <h2 id="family-heading">Sambungan</h2>
+          <select id="joint-variant" aria-label="Varian sambungan"></select>
+        </div>
+      </section>
+
+      <section aria-labelledby="parts-heading">
+        <div class="section-title">
+          <h2 id="parts-heading">Part terpilih</h2>
+          <p id="pick-count">0 dari 2</p>
+        </div>
+        <dl class="parts">
+          <div class="part" id="host-row">
+            <dt><span class="part-key host-key" aria-hidden="true"></span>Penerima</dt>
+            <dd id="host-name">Belum dipilih</dd>
+          </div>
+          <div class="part" id="guest-row">
+            <dt><span class="part-key guest-key" aria-hidden="true"></span>Pasangan</dt>
+            <dd id="guest-name">Belum dipilih</dd>
+          </div>
+        </dl>
+      </section>
+
+      <section class="inspection" id="inspection" data-status="idle" aria-labelledby="result-heading">
+        <div class="schematic" id="joint-schematic" hidden>
+          <div class="schematic-header">
+            <span class="schematic-label" id="diagram-label"></span>
+            <div class="preview-actions" id="preview-actions" hidden>
+              <button id="toggle-xray" class="toggle-button" type="button" aria-pressed="false" title="X-Ray (X)">X-Ray</button>
+              <button id="toggle-exploded" class="toggle-button" type="button" aria-pressed="false" title="Tampilan terurai (E)">Terurai</button>
+            </div>
+          </div>
+          <canvas id="contact-diagram" aria-hidden="true"></canvas>
+          <div class="schematic-key" id="diagram-key">
+            <span data-operation="cut"><i></i>Potong</span>
+            <span data-operation="add"><i></i>Tambah</span>
+          </div>
+        </div>
+        <div class="result" role="status" aria-live="polite" aria-atomic="true">
+          <div class="result-heading">
+            <span class="result-dot" aria-hidden="true"></span>
+            <h2 id="result-heading">Belum diperiksa</h2>
+            <p id="gap-reading" class="gap-reading" hidden></p>
+          </div>
+          <p id="result-detail">Pilih dua grup atau komponen di model SketchUp.</p>
+        </div>
+      </section>
+
+      <details class="disclosure" id="joint-guide" hidden>
+        <summary>Cara pilih part</summary>
+        <div class="disclosure-content guide-content">
+          <ol>
+            <li><strong>Penerima</strong><span id="guide-host"></span></li>
+            <li><strong>Pasangan</strong><span id="guide-guest"></span></li>
+          </ol>
+          <p id="guide-placement"></p>
+          <p id="guide-note"></p>
+        </div>
+      </details>
+
+      <section class="editor" id="joint-editor" aria-labelledby="joint-heading" hidden>
+        <div class="section-title">
+          <h2 id="joint-heading">Ukuran &amp; validasi</h2>
+          <p id="instancing-count" hidden></p>
+        </div>
+        <div class="editor-surface">
+          <div class="field-grid three-fields">
+            <label class="field" data-field="width_mm">Lebar
+              <span class="measure"><input type="text" inputmode="decimal" data-number="width_mm" autocomplete="off"><span class="unit">mm</span></span>
+            </label>
+            <label class="field" data-field="height_mm">Tinggi
+              <span class="measure"><input type="text" inputmode="decimal" data-number="height_mm" autocomplete="off"><span class="unit">mm</span></span>
+            </label>
+            <label class="field" data-field="depth_mm">Kedalaman
+              <span class="measure"><input type="text" inputmode="decimal" data-number="depth_mm" autocomplete="off"><span class="unit">mm</span></span>
+            </label>
+          </div>
+          <div class="validation" id="joint-validation" aria-live="polite" aria-atomic="true">
+            <p id="joint-status" class="validation-status"></p>
+            <ul id="joint-warnings" class="issue-list" hidden></ul>
+            <div class="inline-actions correction-actions" id="joint-suggestions" role="group" aria-label="Koreksi tabrakan" hidden></div>
+          </div>
+          <div class="scale-notice" id="joint-scale" hidden>
+            <p>Skala part dikompensasi otomatis</p>
+            <button class="secondary-button" id="normalize-part-scale" type="button" hidden>Normalkan skala</button>
+          </div>
+          <label class="field" id="instancing-choice" hidden>Definisi komponen bersama
+            <select id="instancing">
+              <option value="reject">Pilih cara untuk melanjutkan</option>
+              <option value="make_unique">Jadikan bagian unik</option>
+              <option value="symmetric">Terapkan ke instans simetris</option>
+            </select>
+          </label>
+          <details class="editor-settings">
+            <summary>Posisi, toleransi, dan CNC</summary>
+            <div class="field-grid two-fields">
+              <label class="field" data-field="alignment">Posisi
+                <select data-option="alignment">
+                  <option value="centered">Di tengah</option>
+                  <option value="flush_front">Rata depan</option>
+                  <option value="flush_back">Rata belakang</option>
+                  <option value="custom">Offset manual</option>
+                </select>
+              </label>
+              <label class="field" data-field="offset_mm">Offset
+                <span class="measure"><input type="text" inputmode="decimal" data-number="offset_mm" autocomplete="off"><span class="unit">mm</span></span>
+              </label>
+              <label class="field" data-field="cheek_clearance_mm">Celah pipi
+                <span class="measure"><input type="text" inputmode="decimal" data-number="cheek_clearance_mm" autocomplete="off"><span class="unit">mm</span></span>
+              </label>
+              <label class="field" data-field="edge_clearance_mm">Celah tepi
+                <span class="measure"><input type="text" inputmode="decimal" data-number="edge_clearance_mm" autocomplete="off"><span class="unit">mm</span></span>
+              </label>
+              <label class="field" data-field="end_clearance_mm">Kantong lem
+                <span class="measure"><input type="text" inputmode="decimal" data-number="end_clearance_mm" autocomplete="off"><span class="unit">mm</span></span>
+              </label>
+              <label class="field" data-field="chamfer_mm">Chamfer
+                <span class="measure"><input type="text" inputmode="decimal" data-number="chamfer_mm" autocomplete="off"><span class="unit">mm</span></span>
+              </label>
+              <label class="field" data-field="corner_profile">Profil sudut
+                <select data-option="corner_profile">
+                  <option value="square">Persegi</option>
+                  <option value="dogbone">Dogbone</option>
+                  <option value="t_bone">T-Bone</option>
+                  <option value="rounded_tenon">Rounded Tenon</option>
+                </select>
+              </label>
+              <label class="field" data-field="tool_diameter_mm">Diameter mata bor
+                <span class="measure"><input type="text" inputmode="decimal" data-number="tool_diameter_mm" autocomplete="off"><span class="unit">mm</span></span>
+              </label>
+              <label class="field" data-field="count">Jumlah
+                <input type="text" inputmode="numeric" data-number="count" autocomplete="off">
+              </label>
+              <label class="field" data-field="spacing_mm">Jarak antar pusat
+                <span class="measure"><input type="text" inputmode="decimal" data-number="spacing_mm" autocomplete="off"><span class="unit">mm</span></span>
+              </label>
+            </div>
+            <div class="field-grid two-fields" id="variant-fields" hidden></div>
+          </details>
+        </div>
+      </section>
+
+      <details class="disclosure" id="joint-records" hidden>
+        <summary>Sambungan tersimpan <span class="disclosure-count" id="record-count"></span></summary>
+        <div class="disclosure-content">
+          <label class="field">Sambungan<select id="record-select"></select></label>
+          <p id="record-status" aria-live="polite"></p>
+          <div class="inline-actions">
+            <button class="secondary-button" id="edit-joint" type="button">Edit</button>
+            <button class="secondary-button" id="sync-joint" type="button">Sinkronkan</button>
+            <button class="secondary-button" id="sync-all-joints" type="button">Sinkronkan semua</button>
+            <button class="secondary-button" id="export-dxf" type="button" hidden>Ekspor DXF</button>
+          </div>
+        </div>
+      </details>
+
+      <details class="disclosure" id="joint-presets" hidden>
+        <summary>Preset bengkel</summary>
+        <div class="disclosure-content">
+          <div class="input-action" id="load-preset-row" hidden>
+            <label class="field">Preset<select id="preset-select"></select></label>
+            <button class="secondary-button" id="load-preset" type="button">Muat</button>
+          </div>
+          <form class="input-action" id="save-preset-form" hidden>
+            <label class="field">Nama preset<input id="preset-name" type="text" required maxlength="80" autocomplete="off"></label>
+            <button class="secondary-button" type="submit">Simpan</button>
+          </form>
+          <div class="inline-actions" id="preset-file-actions">
+            <button class="secondary-button" id="import-presets" type="button" hidden>Impor JSON</button>
+            <button class="secondary-button" id="export-presets" type="button" hidden>Ekspor JSON</button>
+          </div>
+        </div>
+      </details>
+
+      <details class="disclosure contact-options" id="contact-options">
+        <summary><span>Toleransi celah</span><output id="tolerance-value" for="gap-tolerance" aria-hidden="true">1,00 mm</output></summary>
+        <div class="disclosure-content">
+          <div class="range-control" id="range-control">
+            <input id="gap-tolerance" aria-label="Toleransi celah" type="range" min="0" max="1" step="0.05" value="1" aria-valuetext="1,00 mm" disabled>
+          </div>
+          <div class="range-ends" aria-hidden="true"><span>0 mm</span><span>1 mm</span></div>
+        </div>
+      </details>
+    </main>
+
+    <footer class="actions">
+      <p id="action-message" role="status" aria-live="polite" hidden></p>
+      <div class="action-buttons" id="action-buttons">
+        <button id="start-pick" type="button" class="primary-button" aria-disabled="true">
+          <span class="pick-icon" aria-hidden="true"></span>
+          <span id="pick-label">Pilih di model</span>
+        </button>
+        <button id="apply-joint" type="button" class="primary-button" aria-disabled="true" hidden>Terapkan</button>
+      </div>
+    </footer>
+  </div>
+</body>
+</html>

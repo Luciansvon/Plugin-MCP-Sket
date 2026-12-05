@@ -1,0 +1,62 @@
+[
+  {
+    "name": "Sage Oak",
+    "colors": ["#F8CFAF", "#77B09F", "#709078", "#58784F"],
+    "style": "skandinavia"
+  },
+  {
+    "name": "Biru Kabut",
+    "colors": ["#446592", "#4A89AC", "#ACE5F6", "#E3FCF9"],
+    "style": "skandinavia"
+  },
+  {
+    "name": "Laguna",
+    "colors": ["#1E6261", "#2D767F", "#B4F2F1", "#ECFFFB"],
+    "style": "tropis"
+  },
+  {
+    "name": "Retro Tropis",
+    "colors": ["#FF5959", "#FAD05A", "#49BEB6", "#075F63"],
+    "style": "tropis"
+  },
+  {
+    "name": "Lavender",
+    "colors": ["#A66CC1", "#A7ACEC", "#ACE7EF", "#CEFFF0"],
+    "style": "skandinavia"
+  },
+  {
+    "name": "Rosé Senja",
+    "colors": ["#61305D", "#B45C6C", "#E67C7C", "#F6B679"],
+    "style": "minimalis_hangat"
+  },
+  {
+    "name": "Japandi Tenang",
+    "colors": ["#E6DCCA", "#B99A7B", "#6B705C", "#3D3A35"],
+    "style": "japandi"
+  },
+  {
+    "name": "Minimalis Hangat",
+    "colors": ["#EFE9E1", "#CBBBA7", "#9C7A5B", "#4A4139"],
+    "style": "minimalis_hangat"
+  },
+  {
+    "name": "Modern Gelap",
+    "colors": ["#2A2F36", "#5E483A", "#C48F56", "#D9D6D0"],
+    "style": "modern_gelap"
+  },
+  {
+    "name": "Skandinavia Pagi",
+    "colors": ["#F3F1EC", "#D5C3AA", "#6D8A96", "#3E515B"],
+    "style": "skandinavia"
+  },
+  {
+    "name": "Tropis Jati",
+    "colors": ["#9F6D48", "#E3D6C3", "#2E5E4E", "#C97B49"],
+    "style": "tropis"
+  },
+  {
+    "name": "Industrial Besi",
+    "colors": ["#3A3E44", "#7C563C", "#B6613E", "#C9C6BF"],
+    "style": "industrial"
+  }
+]

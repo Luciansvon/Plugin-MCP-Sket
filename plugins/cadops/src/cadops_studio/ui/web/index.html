@@ -1,0 +1,481 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-layout="panel">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'">
+  <title>CadOps Studio</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <!-- HORIZONTAL TOP RIBBON BAR (Opsi C) -->
+  <div id="ribbonBar" class="ribbon-bar" aria-label="CadOps Studio Ribbon">
+    <div class="ribbon-brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M5 8.5 12 4.5 19 8.5v7L12 19.5 5 15.5z"></path>
+          <path d="M5 8.5 12 12.5 19 8.5"></path>
+          <path d="M12 12.5v7"></path>
+        </svg>
+      </span>
+      <span class="version-pill" id="ribbonVersionPill">0.3</span>
+    </div>
+
+    <nav class="ribbon-tabs" role="tablist" aria-label="Ribbon Modules">
+      <button type="button" class="rtab-btn active" data-tab="bevel">Bevel</button>
+      <button type="button" class="rtab-btn" data-tab="create">Create</button>
+      <button type="button" class="rtab-btn" data-tab="deform">Deform</button>
+      <button type="button" class="rtab-btn" data-tab="boolean">Boolean</button>
+      <button type="button" class="rtab-btn" data-tab="tools">Tools</button>
+    </nav>
+
+    <div class="ribbon-divider"></div>
+
+    <div id="ribbonQuickGroup" class="ribbon-quick-cards"></div>
+
+    <div id="ribbonParamsGroup" class="ribbon-params"></div>
+
+    <div class="ribbon-actions">
+      <span id="ribbonStatusDot" class="status-dot empty" title="Selection status"></span>
+      <button id="ribbonPickBtn" class="mini-btn" type="button" title="Pick in Viewport">Pick</button>
+      <button id="ribbonApplyBtn" class="apply-mini-btn" type="button">Apply</button>
+    </div>
+
+    <div class="ribbon-window-btns">
+      <button id="ribbonToPanelBtn" class="icon-btn" type="button" title="Switch to Side Panel" aria-label="Switch to Panel">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+          <rect x="3" y="3" width="14" height="14" rx="2.5"></rect>
+          <line x1="11.5" y1="3" x2="11.5" y2="17"></line>
+        </svg>
+      </button>
+      <button id="ribbonThemeBtn" class="icon-btn" type="button" title="Toggle Dark / Light" aria-label="Toggle Theme">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+          <path d="M10 3V4.5M10 15.5V17M3 10H4.5M15.5 10H17M5.05 5.05L6.1 6.1M13.9 13.9L14.95 14.95M14.95 5.05L13.9 6.1M6.1 13.9L5.05 14.95"></path>
+          <circle cx="10" cy="10" r="3.2"></circle>
+        </svg>
+      </button>
+    </div>
+  </div>
+
+  <!-- SIDE PANEL SHELL -->
+  <div id="panelShell" class="app-shell">
+    <header class="header">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5 8.5 12 4.5 19 8.5v7L12 19.5 5 15.5z"></path>
+            <path d="M5 8.5 12 12.5 19 8.5"></path>
+            <path d="M12 12.5v7"></path>
+          </svg>
+        </span>
+        <span class="brand-name">CadOps Studio</span>
+        <span class="version-pill" id="versionPill">0.3</span>
+      </div>
+      <div class="header-actions">
+        <button id="layoutToggle" class="icon-btn" type="button" title="Switch to Top Ribbon" aria-label="Switch to Ribbon">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+            <rect x="2.5" y="4" width="15" height="12" rx="2.5"></rect>
+            <line x1="2.5" y1="8.5" x2="17.5" y2="8.5"></line>
+          </svg>
+        </button>
+        <button id="themeToggle" class="icon-btn" type="button" title="Toggle Dark / Light" aria-label="Toggle Theme">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+            <path d="M10 3V4.5M10 15.5V17M3 10H4.5M15.5 10H17M5.05 5.05L6.1 6.1M13.9 13.9L14.95 14.95M14.95 5.05L13.9 6.1M6.1 13.9L5.05 14.95"></path>
+            <circle cx="10" cy="10" r="3.2"></circle>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <nav class="main-tabs" role="tablist" aria-label="CadOps Modules">
+      <button type="button" role="tab" class="tab-btn active" data-tab="bevel" aria-selected="true">Bevel</button>
+      <button type="button" role="tab" class="tab-btn" data-tab="create" aria-selected="false">Create</button>
+      <button type="button" role="tab" class="tab-btn" data-tab="deform" aria-selected="false">Deform</button>
+      <button type="button" role="tab" class="tab-btn" data-tab="boolean" aria-selected="false">Boolean</button>
+      <button type="button" role="tab" class="tab-btn" data-tab="tools" aria-selected="false">Tools</button>
+    </nav>
+
+    <main class="studio-body">
+      <section class="status-strip">
+        <div class="status-pill">
+          <span id="selectionDot" class="status-dot empty"></span>
+          <span id="selectionText">Select object or edges</span>
+        </div>
+        <div class="status-right">
+          <button id="pickViewportBtn" class="mini-btn" type="button" title="Pick directly in Viewport">Pick</button>
+          <button id="clearSelectionBtn" class="text-btn" type="button" disabled>Clear</button>
+        </div>
+      </section>
+
+      <div id="sharedGuard" class="shared-guard hidden">
+        <span class="guard-label" id="sharedLabel">Shared (2x)</span>
+        <div class="segmented mini-seg" id="componentModeGroup">
+          <button type="button" class="seg-btn" data-cmode="unique">Unique</button>
+          <button type="button" class="seg-btn" data-cmode="shared">Shared</button>
+        </div>
+      </div>
+
+      <div id="warningBanner" class="warning-banner hidden" role="status">
+        <span id="warningText"></span>
+        <button id="fitSafeBtn" class="fit-btn hidden" type="button">Fit Safe</button>
+      </div>
+
+      <!-- TAB 1: BEVEL -->
+      <section class="tab-panel" data-panel="bevel">
+        <div class="segmented" id="selectionModeGroup" role="group" aria-label="Selection Mode">
+          <button type="button" class="seg-btn active" data-mode="edge">Edge</button>
+          <button type="button" class="seg-btn" data-mode="loop">Loop</button>
+          <button type="button" class="seg-btn" data-mode="face">Face</button>
+          <button type="button" class="seg-btn" data-mode="object">Object</button>
+        </div>
+
+        <div class="preview-card">
+          <div class="preview-head">
+            <span class="section-label">Profile Preview</span>
+            <span id="activeProfileBadge" class="badge">Fillet</span>
+          </div>
+          <div class="svg-stage">
+            <svg id="bevelPreviewSvg" viewBox="0 0 220 124" width="100%" height="124">
+              <defs>
+                <linearGradient id="cutFill" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stop-color="#00e0ff" stop-opacity="0.32" />
+                  <stop offset="100%" stop-color="#0a84ff" stop-opacity="0.06" />
+                </linearGradient>
+              </defs>
+              <g id="bevelGrid" class="svg-grid"></g>
+              <path d="M 48 104 L 48 24 L 148 24" class="ghost-corner" />
+              <polygon id="svgCutPolygon" points="" fill="url(#cutFill)" />
+              <polyline id="svgProfileLine" points="" class="profile-stroke" />
+              <g id="svgProfileDots"></g>
+              <line id="dimWLine" x1="48" y1="15" x2="128" y2="15" class="dim-line" />
+              <text id="dimWLabel" x="88" y="11" class="dim-text" text-anchor="middle">W: 3mm</text>
+              <line id="dimHLine" x1="36" y1="24" x2="36" y2="104" class="dim-line" />
+              <text id="dimHLabel" x="30" y="64" class="dim-text" text-anchor="end">H: 3mm</text>
+            </svg>
+          </div>
+        </div>
+
+        <div id="profileGrid" class="visual-grid four-col"></div>
+
+        <div class="controls-card">
+          <div class="dim-inputs-row">
+            <div class="field-box">
+              <label for="bevelWInput">Width (W)</label>
+              <input id="bevelWInput" type="number" min="0.1" step="0.5" value="3.0" />
+            </div>
+            <button id="linkOffsetsBtn" class="link-btn active" type="button" title="Lock W = H">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+                <path d="M8.2 11.8L11.8 8.2M6.5 9.5L5.2 10.8a3 3 0 0 0 4.2 4.2l1.3-1.3M13.5 10.5l1.3-1.3a3 3 0 0 0-4.2-4.2L9.3 6.3"></path>
+              </svg>
+            </button>
+            <div class="field-box">
+              <label for="bevelHInput">Height (H)</label>
+              <input id="bevelHInput" type="number" min="0.1" step="0.5" value="3.0" />
+            </div>
+          </div>
+
+          <div class="slider-row">
+            <span class="slider-tag">W</span>
+            <input id="bevelWSlider" type="range" min="0.5" max="30" step="0.5" value="3.0" />
+          </div>
+          <div class="slider-row hidden" id="bevelHSliderRow">
+            <span class="slider-tag">H</span>
+            <input id="bevelHSlider" type="range" min="0.5" max="30" step="0.5" value="3.0" />
+          </div>
+
+          <div class="segments-row" id="bevelSegmentsRow">
+            <span class="section-label">Segments</span>
+            <div class="segments-widgets">
+              <button id="segMinusBtn" class="step-btn" type="button">-</button>
+              <input id="bevelSegmentsSlider" type="range" min="1" max="24" step="1" value="6" />
+              <button id="segPlusBtn" class="step-btn" type="button">+</button>
+              <span id="bevelSegmentsVal" class="seg-value">6</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="options-row">
+          <div class="toggle-group">
+            <button id="flipToggle" class="pill-toggle" type="button">Flip</button>
+            <button id="invertToggle" class="pill-toggle" type="button">Invert</button>
+            <button id="softenToggle" class="pill-toggle active" type="button">Soften</button>
+          </div>
+          <div class="segmented mini-seg" id="cornerModeGroup">
+            <button type="button" class="seg-btn active" data-corner="round">Round</button>
+            <button type="button" class="seg-btn" data-corner="sharp">Sharp</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: CREATE (SHELL, THICKEN, LOFT) -->
+      <section class="tab-panel hidden" data-panel="create">
+        <div class="preview-card">
+          <div class="preview-head">
+            <span class="section-label">Surface &amp; Volume Preview</span>
+            <span id="activeCreateBadge" class="badge">Shell</span>
+          </div>
+          <div class="svg-stage">
+            <svg id="createPreviewSvg" viewBox="0 0 220 124" width="100%" height="124">
+              <g id="createGrid" class="svg-grid"></g>
+              <g id="createPreviewArt"></g>
+              <text id="createReadout" x="110" y="116" class="dim-text" text-anchor="middle">5 mm · Top Open</text>
+            </svg>
+          </div>
+        </div>
+
+        <div id="createGridCards" class="visual-grid three-col"></div>
+
+        <!-- SHELL CONTROLS -->
+        <div class="controls-card" id="shellControls">
+          <div class="dim-single-row">
+            <span class="section-label">Wall Thickness (mm)</span>
+            <input id="shellThickInput" class="num-pill" type="number" min="0.5" max="200" step="0.5" value="5" />
+          </div>
+          <div class="slider-row">
+            <input id="shellThickSlider" type="range" min="1" max="50" step="0.5" value="5" />
+          </div>
+          <div class="axis-row">
+            <span class="section-label">Open Face</span>
+            <div class="segmented mini-seg wrap-seg" id="shellOpenFaceGroup">
+              <button type="button" class="seg-btn active" data-openface="top">Top</button>
+              <button type="button" class="seg-btn" data-openface="front">Front</button>
+              <button type="button" class="seg-btn" data-openface="bottom">Bot</button>
+              <button type="button" class="seg-btn" data-openface="none">Closed</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- THICKEN CONTROLS -->
+        <div class="controls-card hidden" id="thickenControls">
+          <div class="dim-single-row">
+            <span class="section-label">Thickness (mm)</span>
+            <input id="thickenValInput" class="num-pill" type="number" min="0.5" max="200" step="0.5" value="18" />
+          </div>
+          <div class="slider-row">
+            <input id="thickenValSlider" type="range" min="1" max="60" step="0.5" value="18" />
+          </div>
+          <div class="axis-row">
+            <span class="section-label">Direction</span>
+            <div class="segmented mini-seg" id="thickenDirGroup">
+              <button type="button" class="seg-btn active" data-tdir="out">Out</button>
+              <button type="button" class="seg-btn" data-tdir="center">Center</button>
+              <button type="button" class="seg-btn" data-tdir="in">In</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- LOFT CONTROLS -->
+        <div class="controls-card hidden" id="loftControls">
+          <div class="segments-row">
+            <span class="section-label">Loft Segments</span>
+            <div class="segments-widgets">
+              <input id="loftSegSlider" type="range" min="1" max="24" step="1" value="6" />
+              <span id="loftSegVal" class="seg-value">6</span>
+            </div>
+          </div>
+          <div class="options-row">
+            <span class="section-label">Select 2+ faces or objects</span>
+            <div class="toggle-group">
+              <button id="loftCapsToggle" class="pill-toggle active" type="button">Cap Ends</button>
+              <button id="loftSoftenToggle" class="pill-toggle active" type="button">Soften</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: DEFORM -->
+      <section class="tab-panel hidden" data-panel="deform">
+        <div class="preview-card">
+          <div class="preview-head">
+            <span class="section-label">Deform Preview</span>
+            <span id="activeDeformBadge" class="badge">Taper</span>
+          </div>
+          <div class="svg-stage">
+            <svg id="deformPreviewSvg" viewBox="0 0 220 124" width="100%" height="124">
+              <g id="deformGrid" class="svg-grid"></g>
+              <rect x="76" y="18" width="68" height="88" class="ghost-box" />
+              <polygon id="deformShapePoly" points="" fill="url(#cutFill)" class="profile-stroke" />
+              <g id="deformMeshLines" class="mesh-guide"></g>
+              <text id="deformReadout" x="110" y="118" class="dim-text" text-anchor="middle">Z · 8°</text>
+            </svg>
+          </div>
+        </div>
+
+        <div id="deformGridCards" class="visual-grid five-col"></div>
+
+        <div class="controls-card">
+          <div class="axis-row">
+            <span class="section-label">Axis</span>
+            <div class="segmented mini-seg" id="deformAxisGroup">
+              <button type="button" class="seg-btn" data-axis="X">X</button>
+              <button type="button" class="seg-btn" data-axis="Y">Y</button>
+              <button type="button" class="seg-btn active" data-axis="Z">Z</button>
+            </div>
+          </div>
+
+          <div id="deformAngleBlock">
+            <div class="dim-single-row">
+              <span class="section-label" id="deformAmountLabel">Angle</span>
+              <input id="deformAmountInput" class="num-pill" type="number" min="-180" max="180" step="1" value="8" />
+            </div>
+            <div class="slider-row">
+              <input id="deformAmountSlider" type="range" min="-45" max="45" step="1" value="8" />
+            </div>
+          </div>
+
+          <div id="deformStretchBlock" class="hidden">
+            <div class="dim-single-row">
+              <span class="section-label">Delta (mm)</span>
+              <input id="deformStretchInput" class="num-pill" type="number" min="-500" max="500" step="5" value="20" />
+            </div>
+            <div class="slider-row">
+              <input id="deformStretchSlider" type="range" min="-200" max="200" step="5" value="20" />
+            </div>
+          </div>
+
+          <div class="segments-row" id="deformSegmentsRow">
+            <span class="section-label">Slices</span>
+            <div class="segments-widgets">
+              <input id="deformSegmentsSlider" type="range" min="4" max="32" step="2" value="12" />
+              <span id="deformSegmentsVal" class="seg-value">12</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: BOOLEAN & SLICE -->
+      <section class="tab-panel hidden" data-panel="boolean">
+        <div class="preview-card">
+          <div class="preview-head">
+            <span class="section-label">Boolean &amp; Slice Preview</span>
+            <span id="activeBooleanBadge" class="badge">Subtract</span>
+          </div>
+          <div class="svg-stage">
+            <svg id="booleanPreviewSvg" viewBox="0 0 220 124" width="100%" height="124">
+              <g id="booleanGrid" class="svg-grid"></g>
+              <path id="boolResultPath" d="" fill="url(#cutFill)" class="profile-stroke" />
+              <circle id="boolCutterGhost" cx="132" cy="62" r="32" class="cutter-ghost" />
+              <line id="sliceGuideLine" x1="110" y1="20" x2="110" y2="104" class="cutter-ghost hidden" />
+              <text id="boolLabelA" x="82" y="66" class="dim-text" text-anchor="middle">A</text>
+              <text id="boolLabelB" x="138" y="66" class="dim-text" text-anchor="middle">B</text>
+            </svg>
+          </div>
+        </div>
+
+        <div id="booleanGridCards" class="visual-grid five-col"></div>
+
+        <div class="controls-card" id="boolPairControls">
+          <div class="bool-pair-row">
+            <div class="bool-chip target" id="boolTargetChip">
+              <span class="chip-tag">A</span>
+              <span class="chip-name" id="boolTargetName">Pick Target</span>
+            </div>
+            <button id="swapBooleanBtn" class="swap-btn" type="button" title="Swap Target A &amp; Cutter B">&#8644;</button>
+            <div class="bool-chip cutter" id="boolCutterChip">
+              <span class="chip-tag">B</span>
+              <span class="chip-name" id="boolCutterName">Pick Cutter</span>
+            </div>
+          </div>
+          <div class="options-row">
+            <span class="section-label">Click Target (A) then Cutter (B)</span>
+            <button id="keepCutterToggle" class="pill-toggle" type="button">Keep Cutter</button>
+          </div>
+        </div>
+
+        <div class="controls-card hidden" id="sliceControls">
+          <div class="axis-row">
+            <span class="section-label">Cut Plane</span>
+            <div class="segmented mini-seg" id="sliceAxisGroup">
+              <button type="button" class="seg-btn active" data-saxis="X">X</button>
+              <button type="button" class="seg-btn" data-saxis="Y">Y</button>
+              <button type="button" class="seg-btn" data-saxis="Z">Z</button>
+            </div>
+          </div>
+          <div class="segments-row">
+            <span class="section-label">Position</span>
+            <div class="segments-widgets">
+              <input id="slicePosSlider" type="range" min="5" max="95" step="5" value="50" />
+              <span id="slicePosVal" class="seg-value">50%</span>
+            </div>
+          </div>
+          <div class="axis-row">
+            <span class="section-label">Keep Half</span>
+            <div class="segmented mini-seg" id="sliceKeepGroup">
+              <button type="button" class="seg-btn active" data-skeep="both">Both</button>
+              <button type="button" class="seg-btn" data-skeep="negative">- Side</button>
+              <button type="button" class="seg-btn" data-skeep="positive">+ Side</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: TOOLS -->
+      <section class="tab-panel hidden" data-panel="tools">
+        <div class="preview-card">
+          <div class="preview-head">
+            <span class="section-label">Object Health</span>
+            <span id="healthBadge" class="badge">Ready</span>
+          </div>
+          <div class="health-grid">
+            <div class="health-cell"><span>Stray</span><strong id="tStray">0</strong></div>
+            <div class="health-cell"><span>Open</span><strong id="tOpen">0</strong></div>
+            <div class="health-cell"><span>BOM</span><strong id="tBom">Unlocked</strong></div>
+          </div>
+        </div>
+
+        <div class="visual-grid four-col">
+          <button type="button" class="visual-card active" data-tool="close_hole">
+            <svg viewBox="0 0 36 28" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+              <polygon points="8,10 18,5 28,10 28,20 18,25 8,20"></polygon>
+              <polygon points="13,13 18,10.5 23,13 18,15.5" fill="currentColor" fill-opacity="0.28"></polygon>
+            </svg>
+            <span>Close Hole</span>
+          </button>
+          <button type="button" class="visual-card" data-tool="clean">
+            <svg viewBox="0 0 36 28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+              <path d="M6 20L16 8l10 12z"></path>
+              <path d="M22 8l6-2M24 13l6 1"></path>
+            </svg>
+            <span>Clean</span>
+          </button>
+          <button type="button" class="visual-card" data-tool="mirror">
+            <svg viewBox="0 0 36 28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+              <line x1="18" y1="4" x2="18" y2="24" stroke-dasharray="2.5 2.5"></line>
+              <polygon points="7,8 14,14 7,20"></polygon>
+              <polygon points="29,8 22,14 29,20"></polygon>
+            </svg>
+            <span>Mirror</span>
+          </button>
+          <button type="button" class="visual-card" data-tool="lock_bom">
+            <svg viewBox="0 0 36 28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+              <rect x="9" y="12" width="18" height="11" rx="2"></rect>
+              <path d="M13 12V9a5 5 0 0 1 10 0v3"></path>
+            </svg>
+            <span>Lock BOM</span>
+          </button>
+        </div>
+
+        <div class="controls-card" id="mirrorControls">
+          <div class="axis-row">
+            <span class="section-label">Mirror Axis</span>
+            <div class="segmented mini-seg" id="mirrorAxisGroup">
+              <button type="button" class="seg-btn active" data-maxis="X">X</button>
+              <button type="button" class="seg-btn" data-maxis="Y">Y</button>
+              <button type="button" class="seg-btn" data-maxis="Z">Z</button>
+            </div>
+            <button id="mirrorCopyToggle" class="pill-toggle active" type="button">Copy</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <button id="applyBtn" class="apply-btn" type="button">Apply</button>
+    </footer>
+  </div>
+
+  <div id="toastBanner" class="toast hidden" role="status"></div>
+</body>
+</html>

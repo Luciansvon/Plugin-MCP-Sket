@@ -9,7 +9,7 @@ from pathlib import Path
 from uuid import uuid4
 
 VERSION = 1
-FRAME_LIMIT = 65_536
+FRAME_LIMIT = 1_048_576
 SESSION_LIMIT = 4096
 CONNECT_TIMEOUT = 3.0
 HOST = "127.0.0.1"
