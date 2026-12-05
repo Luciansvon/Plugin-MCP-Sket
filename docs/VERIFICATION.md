@@ -25,3 +25,14 @@ Tanggal pengujian: 4 Desember 2026, WIB. Seluruh rangkaian otomasi lintas 4 repo
    uv run --project .\server python scripts/live_audit.py --sandbox-tab
    ```
 4. Lihat kontrak teknis lengkap di [Kontrak Pengaya Ekosistem](ECOSYSTEM-PLUGIN-CONTRACT.md).
+
+## Verifikasi Konsolidasi Monorepo (5 Desember 2026 — Uji Luar Aplikasi)
+
+Tanggal pengujian: 5 Desember 2026, WIB. Pengujian dijalankan dari dalam `Plugin-MCP-Sket` setelah 5 direktori pengaya dan template lama dipindahkan ke arsip cadangan (sementara `plugin-JoinCreate` dan `StressTest-Plugin` masih di tempat semula karena terkunci proses lain), tanpa menyentuh pemasangan SketchUp Desktop 2027 yang sedang aktif.
+
+| Pemeriksaan | Hasil dan bukti aktual |
+| --- | --- |
+| Inventarisasi Komponen (`python scripts/install_ecosystem.py --list`) | **LULUS**: Mendeteksi tepat 7 komponen (`hub`, `bom`, `cadops`, `joinery`, `namer`, `palette`, `stress-test`) di dalam `Plugin-MCP-Sket`. |
+| Pipeline Offline Terpadu (`python scripts/dev_check.py --offline`) | **LULUS (`DEV_CHECK_PIPELINE_OK`, `ECOSYSTEM_INSTALL_VERIFIED_OK`)**: `pytest` (`17 passed, 132 subtests passed`), `Ruby` 17 berkas uji (`0 failures, 0 errors, 0 skips`), `Python unittest` pengaya (`bom` 1, `cadops` 2, `joinery` 1, `palette` 2), `Rust cargo test --locked` untuk `stress-test` (`3 passed, 0 failed`), `verify_scaffold.ps1` (`AUDIT_AND_LF_VERIFIED_OK`), `node --check` seluruh berkas JS, `Panel Smoke` Chromium `158.0.4370.45` (`hub`, `cadops`, `namer`, `palette`), pembuatan 7 paket `.rbz`, serta verifikasi pasang ke folder sementara. Catatan: `Joinery Browser Smoke` dilewati karena Node Playwright belum tersedia di host. |
+| Audit Repositori Standar DEV-INFRA (`repository_audit.py` terhadap `.bima/audit.json`) | **LULUS**: `status: pass`, `355` berkas diperiksa, `119` tautan lokal diperiksa, `0` temuan. |
+| Audit Langsung SketchUp Desktop | **TIDAK DIJALANKAN ULANG**: Sengaja dilewati agar profil SketchUp 2027 yang sedang aktif tidak disentuh selama konsolidasi. |
