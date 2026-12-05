@@ -41,3 +41,17 @@ Seluruh operasi CAD nyata diuji langsung di **SketchUp Desktop `27.0.277`** mela
 | **Gelombang 1 — `Thicken` (`+6mm`)** | **PASS** — tebal bertambah presisi menjadi `92.0 x 72.0 x 24.0 mm` (`manifold: true`). |
 | **Gelombang 1 — `Loft` (3 penampang Kotak→Bulat→Kotak)** | **PASS** — `profiles_used: 3`, `face_count: 386`, tertutup rapat **`manifold: true`**. |
 | **Panel Visual & Cleanup** | `open_plugin_panel('cadops_studio')` -> `opened: true`; pembersihan `CLEANUP_DONE (deleted=35, extra_cleaned=0)`. |
+
+## 3. Akselerasi Kernel Rust Boolean (5 Desember 2026 — Uji Luar Aplikasi)
+
+Pengujian dijalankan di luar SketchUp Desktop setelah menghubungkan mesin pekerja Rust (`native/cadops_kernel`, `cadops_kernel.exe` Windows x64) ke jalur cadangan Mesh CSG `BooleanEngine` (`src/cadops_studio/core/boolean_kernel.rb`):
+
+| Pemeriksaan | Perintah | Hasil Aktual |
+| --- | --- | --- |
+| **Uji Unit Rust** | `cargo test --locked --manifest-path native/cadops_kernel/Cargo.toml` | **PASS** (3 passed, 0 failed, 0 ignored — kesetaraan BVH vs brute-force, uji kubus 4 label, dan penolakan input tidak valid). |
+| **Uji Kesetaraan Ruby vs Rust** | `ruby tests/test_boolean_kernel.rb` | **PASS** (3 runs, 16 assertions, 0 failures, 0 errors — hasil sama persis pada kubus & silinder 1.000 segitiga, serta uji mundur otomatis ke Ruby saat biner rusak). |
+| **Uji Kemasan & Installer** | `python -m unittest discover -s tests -v` | **PASS** (3 tests OK — verifikasi 44 berkas `.rbz` termasuk `cadops_studio-backend.exe` + `manifest.json`, rollback atomik, dan `BooleanKernel.available? == true` di folder pasang uji). |
+| **Tolok Ukur 1.008 Segitiga/Objek** | `ruby tests/benchmark_boolean_kernel.rb` | Ruby `86,82 ms` vs Rust total `64,71 ms` (inti Rust `0,40 ms`) — **1,34x lebih cepat**, hasil klasifikasi 100% identik. |
+| **Tolok Ukur 10.008 Segitiga/Objek** | `ruby tests/benchmark_boolean_kernel.rb` | Ruby `1.149,00 ms` vs Rust total `291,52 ms` (inti Rust `5,23 ms`) — **3,94x lebih cepat**, hasil klasifikasi 100% identik. |
+| **Tolok Ukur 39.996 Segitiga/Objek** | `ruby tests/benchmark_boolean_kernel.rb` | Ruby `3.829,56 ms` vs Rust total `850,83 ms` (inti Rust `24,40 ms`) — **4,50x lebih cepat**, hasil klasifikasi 100% identik. |
+| **Uji Langsung SketchUp Desktop** | — | **TIDAK DIJALANKAN ULANG**: Sengaja dilewati agar pemasangan SketchUp 2027 yang sedang aktif tidak disentuh. |

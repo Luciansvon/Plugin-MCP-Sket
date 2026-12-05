@@ -8,6 +8,7 @@ require_relative 'core/geometry_writer'
 require_relative 'core/semantic_selector'
 require_relative 'core/preflight_validator'
 require_relative 'core/mesh_sanitizer'
+require_relative 'core/boolean_kernel'
 require_relative 'engines/bevel_profiles'
 require_relative 'engines/bevel_engine'
 require_relative 'engines/deform_engine'
@@ -24,7 +25,10 @@ module Bima
       module_function
 
       def capabilities
-        CadOps.capabilities.merge('ok' => true)
+        CadOps.capabilities.merge(
+          'ok' => true,
+          'rust_kernel' => Core::BooleanKernel.capabilities
+        )
       end
 
       def inspect_target(model, target_path: nil, target_name: nil)

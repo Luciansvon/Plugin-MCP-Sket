@@ -2,8 +2,10 @@
 
 import argparse
 from hashlib import sha256
+import json
 from pathlib import Path
 import re
+import subprocess
 from tempfile import NamedTemporaryFile
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
@@ -12,7 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
 EXTENSION = "cadops_studio"
 LOADER = f"{EXTENSION}.rb"
-MEMBERS = (LOADER,) + tuple(
+TARGET = "x86_64-pc-windows-msvc"
+BINARY_LIMIT = 16 * 1024 * 1024
+SOURCE_MEMBERS = (LOADER,) + tuple(
     f"{EXTENSION}/{path}"
     for path in (
         "api.rb",
@@ -30,6 +34,7 @@ MEMBERS = (LOADER,) + tuple(
         "assets/tool-slice.svg",
         "assets/tool-thicken.svg",
         "config/constants.rb",
+        "core/boolean_kernel.rb",
         "core/geometry_writer.rb",
         "core/instance_resolver.rb",
         "core/mesh_sanitizer.rb",
@@ -57,12 +62,40 @@ MEMBERS = (LOADER,) + tuple(
         "ui/web/style.css",
     )
 )
+WORKER_BIN_MEMBER = f"{EXTENSION}/bin/{TARGET}/{EXTENSION}-backend.exe"
+WORKER_MANIFEST_MEMBER = f"{EXTENSION}/bin/{TARGET}/manifest.json"
+MEMBERS = SOURCE_MEMBERS + (WORKER_BIN_MEMBER, WORKER_MANIFEST_MEMBER)
 
 
-def read_sources() -> dict[str, bytes]:
+def build_worker() -> bytes:
+    crate = ROOT / "native" / "cadops_kernel"
+    target_dir = crate / "target"
+    subprocess.run(
+        [
+            "cargo",
+            "build",
+            "--locked",
+            "--release",
+            "--manifest-path",
+            str(crate / "Cargo.toml"),
+            "--target-dir",
+            str(target_dir),
+            "--target",
+            TARGET,
+        ],
+        check=True,
+    )
+    binary = target_dir / TARGET / "release" / "cadops_kernel.exe"
+    image = binary.read_bytes()
+    if not image.startswith(b"MZ") or len(image) > BINARY_LIMIT:
+        raise ValueError(f"Invalid Windows x64 worker binary: {binary}")
+    return image
+
+
+def read_sources(include_worker: bool = True) -> dict[str, bytes]:
     root = SRC.resolve(strict=True)
     result = {}
-    for member in MEMBERS:
+    for member in SOURCE_MEMBERS:
         path = root / member
         if path.resolve(strict=True) != path or not path.is_file():
             raise ValueError(f"Invalid source file: {member}")
@@ -76,11 +109,22 @@ def read_sources() -> dict[str, bytes]:
             if not text.strip() or text.startswith("\ufeff"):
                 raise ValueError(f"Expected UTF-8 source: {member}")
         result[member] = data
+
+    if include_worker:
+        image = build_worker()
+        manifest = {
+            "schema_version": 1,
+            "target": TARGET,
+            "sha256": sha256(image).hexdigest(),
+        }
+        result[WORKER_BIN_MEMBER] = image
+        result[WORKER_MANIFEST_MEMBER] = (json.dumps(manifest, sort_keys=True) + "\n").encode("utf-8")
     return result
 
 
 def build(output: Path, contents: dict[str, bytes]) -> str:
     output.parent.mkdir(parents=True, exist_ok=True)
+    expected_members = list(contents.keys())
     with NamedTemporaryFile(dir=output.parent, prefix=".cadops-", delete=False) as handle:
         pending = Path(handle.name)
     try:
@@ -91,7 +135,7 @@ def build(output: Path, contents: dict[str, bytes]) -> str:
                 info.external_attr = 0o100644 << 16
                 archive.writestr(info, data, compress_type=ZIP_DEFLATED, compresslevel=9)
         with ZipFile(pending) as archive:
-            if archive.namelist() != list(MEMBERS) or archive.testzip() is not None:
+            if archive.namelist() != expected_members or archive.testzip() is not None:
                 raise ValueError("RBZ verification failed: manifest or CRC mismatch")
             for member, data in contents.items():
                 if archive.read(member) != data:
@@ -106,17 +150,19 @@ def build(output: Path, contents: dict[str, bytes]) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--ruby-only", action="store_true", help="Package Ruby/UI files without compiling the Rust worker")
     args = parser.parse_args()
     try:
-        contents = read_sources()
+        contents = read_sources(include_worker=not args.ruby_only)
         version = re.search(rb"VERSION\s*=\s*'(\d+\.\d+\.\d+)'", contents[LOADER])
         if not version:
             raise ValueError("Missing extension version")
-        output = args.output or ROOT / "dist" / f"CadOps-Studio-{version[1].decode()}.rbz"
+        suffix = "" if args.ruby_only else "-windows-x64"
+        output = args.output or ROOT / "dist" / f"CadOps-Studio-{version[1].decode()}{suffix}.rbz"
         if output.suffix.lower() != ".rbz":
             raise ValueError("Output must have an .rbz extension")
         digest = build(output, contents)
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"{error}\n")
     print(f"Verified {len(contents)} RBZ members, CRC and source bytes: {output.resolve()}")
     print(f"SHA-256 {digest}")

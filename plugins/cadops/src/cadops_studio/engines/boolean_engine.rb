@@ -4,6 +4,7 @@ require_relative '../config/constants'
 require_relative '../core/metadata_manager'
 require_relative '../core/transaction_guard'
 require_relative '../core/geometry_writer'
+require_relative '../core/boolean_kernel'
 
 module Bima
   module CadOps
@@ -37,6 +38,7 @@ module Bima
           made_unique = false
           auto_healed = false
           method_used = 'solid_tools_sandbox'
+          @last_classifier_backend = nil
           created_ids = []
           created_names = []
 
@@ -132,6 +134,7 @@ module Bima
             'ok' => true,
             'operation' => op,
             'method' => method_used,
+            'classifier_backend' => (method_used == 'mesh_csg_fallback' ? (@last_classifier_backend || 'ruby') : 'sketchup_solid_tools'),
             'target_name' => target_ctx.name,
             'cutter_name' => cutter_ctx.name,
             'made_unique' => made_unique,
@@ -495,8 +498,16 @@ module Bima
           a_bb = a_grp.definition.bounds
           b_bb = b_grp.definition.bounds
 
-          sub_specs = select_csg_face_specs('subtract', a_cut, b_tris, b_bb, b_cut, a_tris, a_bb)
-          int_specs = select_csg_face_specs('intersect', a_cut, b_tris, b_bb, b_cut, a_tris, a_bb)
+          a_faces, a_queries = build_face_queries(a_cut)
+          b_faces, b_queries = build_face_queries(b_cut, id_offset: a_faces.length)
+          a_classes, b_classes, engine_used = classify_pair(
+            a_queries, b_tris, b_bb,
+            b_queries, a_tris, a_bb
+          )
+          @last_classifier_backend = engine_used
+
+          sub_specs = build_csg_face_specs('subtract', a_faces, a_classes, b_faces, b_classes)
+          int_specs = build_csg_face_specs('intersect', a_faces, a_classes, b_faces, b_classes)
 
           pieces = []
           [sub_specs, int_specs].each do |specs|
@@ -565,11 +576,77 @@ module Bima
           end
         end
 
-        def select_csg_face_specs(op, a_cut, b_tris, b_bb, b_cut, a_tris, a_bb)
+        def select_csg_face_specs(op, a_cut, b_tris, b_bb, b_cut, a_tris, a_bb, backend: :auto, worker_path: nil)
+          a_faces, a_queries = build_face_queries(a_cut)
+          b_faces, b_queries = build_face_queries(b_cut, id_offset: a_faces.length)
+          a_classes, b_classes, engine_used = classify_pair(
+            a_queries, b_tris, b_bb,
+            b_queries, a_tris, a_bb,
+            backend: backend,
+            worker_path: worker_path
+          )
+          @last_classifier_backend = engine_used
+          build_csg_face_specs(op, a_faces, a_classes, b_faces, b_classes)
+        end
+
+        def build_face_queries(cut_grp, id_offset: 0)
+          faces = cut_grp.definition.entities.grep(Sketchup::Face).select(&:valid?)
+          queries = faces.each_with_index.map do |face, idx|
+            {
+              face_id: id_offset + idx,
+              point: face_interior_point(face),
+              normal: face.normal.normalize
+            }
+          end
+          [faces, queries]
+        end
+
+        def classify_pair(a_queries, b_tris, b_bb, b_queries, a_tris, a_bb, backend: :auto, worker_path: nil)
+          mode = backend.to_sym
+          work_units = (a_queries.length * b_tris.length) + (b_queries.length * a_tris.length)
+          use_rust = case mode
+                     when :rust then true
+                     when :ruby then false
+                     else
+                       work_units >= Core::BooleanKernel::RUST_WORK_THRESHOLD &&
+                         Core::BooleanKernel.available?(worker_path: worker_path)
+                     end
+
+          if use_rust
+            begin
+              res = Core::BooleanKernel.classify_boolean(
+                a_tris: a_tris,
+                a_bounds: a_bb,
+                b_tris: b_tris,
+                b_bounds: b_bb,
+                a_queries: a_queries,
+                b_queries: b_queries,
+                worker_path: worker_path
+              )
+              return [res['a_classes'], res['b_classes'], 'rust_kernel']
+            rescue Core::BooleanKernel::Error
+              raise if mode == :rust
+            end
+          end
+
+          a_classes = {}
+          a_queries.each do |q|
+            a_classes[q[:face_id]] = classify_point_normal_ruby(q[:point], q[:normal], b_tris, b_bb)
+          end
+
+          b_classes = {}
+          b_queries.each do |q|
+            b_classes[q[:face_id]] = classify_point_normal_ruby(q[:point], q[:normal], a_tris, a_bb)
+          end
+
+          [a_classes, b_classes, 'ruby']
+        end
+
+        def build_csg_face_specs(op, a_faces, a_classes, b_faces, b_classes)
           specs = []
 
-          a_cut.definition.entities.grep(Sketchup::Face).select(&:valid?).each do |face|
-            cls = classify_face_against_mesh(face, b_tris, b_bb)
+          a_faces.each_with_index do |face, idx|
+            cls = a_classes.fetch(idx)
             keep = case op
                    when 'subtract' then cls == :outside || cls == :coplanar_opp
                    when 'union' then cls == :outside || cls == :coplanar_same
@@ -579,8 +656,9 @@ module Bima
             specs << face_to_spec(face) if keep
           end
 
-          b_cut.definition.entities.grep(Sketchup::Face).select(&:valid?).each do |face|
-            cls = classify_face_against_mesh(face, a_tris, a_bb)
+          offset = a_faces.length
+          b_faces.each_with_index do |face, idx|
+            cls = b_classes.fetch(offset + idx)
             keep, flip = case op
                          when 'subtract' then [cls == :inside, true]
                          when 'union' then [cls == :outside, false]
@@ -596,7 +674,10 @@ module Bima
         def classify_face_against_mesh(face, other_tris, other_bb)
           pt = face_interior_point(face)
           fn = face.normal.normalize
+          classify_point_normal_ruby(pt, fn, other_tris, other_bb)
+        end
 
+        def classify_point_normal_ruby(pt, fn, other_tris, other_bb)
           other_tris.each do |tri|
             tn = tri[3]
             dot = fn.dot(tn)

@@ -106,6 +106,8 @@ module Bima
       overlay = defined?(Sketchup::Overlay) ? true : false
       procedure = defined?(Sketchup::Procedure) ? true : false
 
+      kernel_ready = defined?(Bima::CadOps::Core::BooleanKernel) && Core::BooleanKernel.available?
+
       {
         'plugin_version' => VERSION,
         'ruby_version' => RUBY_VERSION,
@@ -114,7 +116,7 @@ module Bima
         'overlay' => overlay,
         'procedure' => procedure,
         'auto_scale_factor' => AUTO_SCALE_FACTOR,
-        'tier2_native_status' => 'planned_phase_2'
+        'tier2_native_status' => kernel_ready ? 'rust_boolean_ready' : 'planned_phase_2'
       }
     end
   end

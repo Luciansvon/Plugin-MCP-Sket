@@ -11,7 +11,8 @@ MCP Hub (cadops_studio, 10 tools) ───────────────�
 ## Modul Inti & Mesin CAD (`src/cadops_studio/`)
 
 - `config/constants.rb`: konstanta satuan (`25.4 mm/inci`), faktor skala sandbox (`100x`), nama kamus metadata (`EcoCAD_Meta`, `bima_bom`, `JoineryStudio_Meta`), dan deteksi kemampuan versi SketchUp.
-- `core/`: `instance_resolver.rb`, `metadata_manager.rb`, `transaction_guard.rb`, `geometry_writer.rb`, `semantic_selector.rb`, `preflight_validator.rb`, `mesh_sanitizer.rb`.
+- `core/`: `instance_resolver.rb`, `metadata_manager.rb`, `transaction_guard.rb`, `geometry_writer.rb`, `semantic_selector.rb`, `preflight_validator.rb`, `mesh_sanitizer.rb`, dan `boolean_kernel.rb` (jembatan ke kernel Rust opsional).
+- `native/cadops_kernel/`: mesin pekerja Rust (`cadops_kernel.exe` Windows x64) dengan akselerasi BVH untuk klasifikasi Mesh CSG `BooleanEngine` berkapasitas besar.
 - `engines/`:
   - `bevel_profiles.rb` & `bevel_engine.rb`: 7 profil bevel parametrik, solver sudut 1/2/3+ rusuk (`round` & `sharp`), auto-scale mikro `100x`, dan pengaman komponen kembar.
   - `deform_engine.rb`: `Taper`, `Bend`, `Twist`, `Shear`, `Stretch` + auto-subdivide `Bend`/`Twist` + `transform_by_vectors`.

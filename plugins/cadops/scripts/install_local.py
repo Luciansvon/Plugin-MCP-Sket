@@ -4,6 +4,7 @@ import argparse
 import os
 from pathlib import Path
 from shutil import rmtree
+import subprocess
 
 from build_rbz import EXTENSION, LOADER, read_sources
 
@@ -84,11 +85,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", type=Path)
     parser.add_argument("--version", type=int)
+    parser.add_argument("--ruby-only", action="store_true", help="Install Ruby/UI files without building the Rust worker")
     args = parser.parse_args()
     try:
-        contents = read_sources()
+        contents = read_sources(include_worker=not args.ruby_only)
         root = install(args.target or find_target(args.version), contents)
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"{error}\n")
     print(f"Installed and verified {len(contents)} source files into {root}")
 
