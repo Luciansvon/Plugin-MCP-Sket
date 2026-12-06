@@ -1,4 +1,4 @@
-﻿# Kunci Jawaban Pembanding Autodesk Inventor (`KASUS-01-PAPAN-KANTILEVER`)
+# Kunci Jawaban Pembanding Autodesk Inventor (`KASUS-01-PAPAN-KANTILEVER`)
 
 > **Isu GitHub:** `#15` (REA Tahap 4) · **Cabang:** `rea/inventor-pembanding-papan`  
 > **Status:** Terverifikasi di **Autodesk Inventor Professional 2025** (`2025.5`, Build `498` / `29.50.49800.0000`) pada **2 tingkat kerapatan jaring** (`0.100` dan `0.040`).  

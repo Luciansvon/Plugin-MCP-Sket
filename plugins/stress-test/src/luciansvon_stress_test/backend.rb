@@ -9,9 +9,9 @@ require 'tmpdir'
 module Luciansvon::StressTest
   module Backend
     SCHEMA_VERSION = 1 unless const_defined?(:SCHEMA_VERSION, false)
-    MESSAGE_LIMIT = 8 * 1024 * 1024 unless const_defined?(:MESSAGE_LIMIT, false)
+    MESSAGE_LIMIT = 32 * 1024 * 1024 unless const_defined?(:MESSAGE_LIMIT, false)
     BINARY_LIMIT = 16 * 1024 * 1024 unless const_defined?(:BINARY_LIMIT, false)
-    TIMEOUT_SECONDS = 15.0 unless const_defined?(:TIMEOUT_SECONDS, false)
+    TIMEOUT_SECONDS = 120.0 unless const_defined?(:TIMEOUT_SECONDS, false)
     TARGET = 'x86_64-pc-windows-msvc' unless const_defined?(:TARGET, false)
     JOB_FILES = %w[worker.exe request.json response.json].freeze unless const_defined?(:JOB_FILES, false)
 
@@ -38,27 +38,28 @@ module Luciansvon::StressTest
       { 'available' => false, 'schema_version' => SCHEMA_VERSION, 'reason' => error.code }
     end
 
-    def start(owner, command)
+    def start(owner, command = nil, timeout_s: TIMEOUT_SECONDS, **extra_command)
       tick
       raise Error.new('backend_busy', 'Tunggu penghitungan yang sedang berjalan.') if @job&.pid
 
+      payload = command.is_a?(Hash) ? command : extra_command
       image = worker_image!
       job_id = SecureRandom.hex(16)
-      request = JSON.generate('schema_version' => SCHEMA_VERSION, 'job_id' => job_id, 'command' => command)
+      request = JSON.generate('schema_version' => SCHEMA_VERSION, 'job_id' => job_id, 'command' => payload)
       if request.bytesize > MESSAGE_LIMIT
         raise Error.new('request_too_large', 'Data penghitungan melebihi batas backend.')
       end
 
+      timeout = [[timeout_s.to_f, 1.0].max, 600.0].min
       directory = Dir.mktmpdir("#{File.basename(__dir__)}-")
-      program = File.join(directory, 'worker.exe')
+      program = ensure_cached_executable!(image)
       input = File.join(directory, 'request.json')
       output = File.join(directory, 'response.json')
-      File.binwrite(program, image)
       File.binwrite(input, request)
       pid = Process.spawn([program, program], input, output, chdir: directory,
                           in: File::NULL, out: File::NULL, err: File::NULL, close_others: true)
       @job = Job.new(id: job_id, owner: owner, directory: directory, pid: pid,
-                     deadline: now + TIMEOUT_SECONDS, state: 'running')
+                     deadline: now + timeout, state: 'running')
       ensure_timer
       status_of(@job)
     rescue JSON::GeneratorError
@@ -86,6 +87,53 @@ module Luciansvon::StressTest
       request_stop('cancelled') if @job&.pid
     end
 
+    def run_sync(command, timeout_s: 5.0)
+      image = worker_image!
+      job_id = SecureRandom.hex(16)
+      request = JSON.generate('schema_version' => SCHEMA_VERSION, 'job_id' => job_id, 'command' => command)
+      if request.bytesize > MESSAGE_LIMIT
+        raise Error.new('request_too_large', 'Data penghitungan melebihi batas backend.')
+      end
+
+      directory = Dir.mktmpdir("#{File.basename(__dir__)}-sync-")
+      program = ensure_cached_executable!(image)
+      input = File.join(directory, 'request.json')
+      output = File.join(directory, 'response.json')
+      File.binwrite(input, request)
+      pid = Process.spawn([program, program], input, output, chdir: directory,
+                          in: File::NULL, out: File::NULL, err: File::NULL, close_others: true)
+      deadline = now + [[timeout_s.to_f, 0.5].max, 60.0].min
+      loop do
+        done = Process.waitpid2(pid, Process::WNOHANG)
+        break if done
+        if now >= deadline
+          begin
+            Process.kill('KILL', pid)
+          rescue StandardError
+            nil
+          end
+          raise Error.new('timed_out', 'Perhitungan cepat backend kehabisan waktu.')
+        end
+        sleep 0.01
+      end
+
+      raw = File.binread(output, MESSAGE_LIMIT + 1)
+      response = JSON.parse(raw) if raw && raw.bytesize <= MESSAGE_LIMIT
+      if response.is_a?(Hash) && response['schema_version'] == SCHEMA_VERSION && response['job_id'] == job_id
+        return response['result'] if response['state'] == 'succeeded' && response['result'].is_a?(Hash)
+
+        err = response['error']
+        if response['state'] == 'failed' && err.is_a?(Hash)
+          raise Error.new(err['code'].to_s, err['message'].to_s)
+        end
+      end
+      raise Error.new('invalid_response', 'Respons sinkron backend tidak valid.')
+    rescue JSON::ParserError, SystemCallError, IOError, TypeError => e
+      raise Error.new('backend_launch_failed', "Gagal menjalankan perhitungan cepat backend: #{e.message}")
+    ensure
+      cleanup(directory) if directory
+    end
+
     def tick
       return unless @job&.pid
 
@@ -106,6 +154,15 @@ module Luciansvon::StressTest
         raise Error.new('unsupported_platform', 'Backend paket ini memerlukan Windows x64.')
       end
 
+      override = ENV['BIMA_STRESSTEST_BACKEND_BIN'].to_s.strip
+      if !override.empty? && File.file?(override)
+        image = File.binread(override, BINARY_LIMIT + 1)
+        unless image.is_a?(String) && image.start_with?('MZ') && image.bytesize <= BINARY_LIMIT
+          raise Error.new('backend_manifest_invalid', 'Binary override BIMA_STRESSTEST_BACKEND_BIN tidak valid.')
+        end
+        return image
+      end
+
       folder = File.join(__dir__, 'bin', TARGET)
       manifest = JSON.parse(File.binread(File.join(folder, 'manifest.json'), 4096))
       unless manifest.is_a?(Hash) && manifest['target'] == TARGET && manifest['schema_version'] == SCHEMA_VERSION
@@ -122,6 +179,17 @@ module Luciansvon::StressTest
       raise Error.new('backend_missing', 'Executable Rust belum tersedia dalam paket plugin.')
     rescue JSON::ParserError, SystemCallError, IOError, TypeError
       raise Error.new('backend_manifest_invalid', 'Manifest atau executable backend gagal dibaca.')
+    end
+
+    def ensure_cached_executable!(image)
+      sha = Digest::SHA256.hexdigest(image)
+      cached_path = File.join(Dir.tmpdir, "#{File.basename(__dir__)}-worker-#{sha[0, 12]}.exe")
+      if File.file?(cached_path) && File.size(cached_path) == image.bytesize
+        existing_sha = Digest::SHA256.file(cached_path).hexdigest
+        return cached_path if existing_sha == sha
+      end
+      File.binwrite(cached_path, image)
+      cached_path
     end
 
     def find_job(owner, id)

@@ -1,8 +1,10 @@
 /dist/
 /artifacts/
+/.artifacts/
 *.rbz
 *.skb
 *.skp~
 /native/backend/target/
+/src/luciansvon_stress_test/bin/
 __pycache__/
 *.pyc

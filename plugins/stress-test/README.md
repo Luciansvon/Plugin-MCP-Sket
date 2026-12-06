@@ -2,7 +2,7 @@
 
 StressTest Plugin adalah proyek ekstensi SketchUp Desktop untuk melihat bagaimana komponen merespons beban. Tujuannya membantu perancang mengetahui bagian mana yang menerima tegangan tinggi, seberapa jauh benda melendut, dan bagaimana retak berkembang sampai komponen patah.
 
-**Status proyek.** Fondasi repositori sudah tersedia. Tahap berikutnya menetapkan versi SketchUp Desktop, material, dan satu kasus uji acuan. [Roadmap pengembangan](docs/ROADMAP.md)
+**Status proyek (`v0.4.0`).** Fondasi repositori, target versi SketchUp Desktop (`2025` sebagai versi minimum, `2027` untuk uji awal), jendela **StressTest Studio 3D (`WebGL2`)** bergaya EcoDraft, impor langsung dari SketchUp maupun berkas **`.stl`**, pemilihan bidang tumpuan dan sisi beban langsung di layar Studio, penamaan grup otomatis, mesin hitung **Gmsh + CalculiX** portabel, pemutaran deformasi `60 FPS` pada kartu grafis, serta **Ekspor Video Simulasi (`.mp4` / `.webm`)** sudah aktif dan terverifikasi. [Roadmap pengembangan](docs/ROADMAP.md) · [Keputusan Mesin Hitung](docs/keputusan-mesin-hitung.md)
 
 ## Contoh penggunaan
 
@@ -23,7 +23,7 @@ Tumpuan jepit
 
 ## Cara memeriksa hasil
 
-Pada uji balok pertama, bandingkan lendutan ujung dengan nilai acuan dari rumus balok. Catat material, satuan, dan toleransi sebelum uji, lalu simpan angka hasilnya. Untuk tahap retak, bandingkan beban saat retak mulai dan jalur rambatnya dengan data uji. Retak yang digambar untuk prototipe diberi label **Ilustrasi retak**. [Panduan pengujian](tests/README.md)
+Pada uji papan acuan pertama (`1381 × 994 × 20 mm`), bandingkan lendutan dan tegangan dari pengaya SketchUp terhadap nilai acuan rumus tangan serta hasil uji pembanding di Autodesk Inventor. Catat material, satuan, dan toleransi sebelum uji, lalu simpan angka hasilnya. Untuk tahap retak, bandingkan beban saat retak mulai dan jalur rambatnya dengan data uji. Retak yang digambar untuk prototipe diberi label **Ilustrasi retak**. [Panduan pengujian](tests/README.md) · [Nilai Acuan](tests/balok-acuan/nilai-acuan.md)
 
 ## Mulai berkontribusi
 
@@ -34,13 +34,15 @@ cd Plugin-MCP-Sket/plugins/stress-test
 
 | Folder | Isi |
 | --- | --- |
-| [`src/`](src/) | Tempat kode ekstensi dan aset yang dimuat di SketchUp. |
-| [`docs/`](docs/) | Roadmap, keputusan proyek, dan [blueprint struktur](docs/Project_Folders_Structure_Blueprint.md). |
-| [`tests/`](tests/) | Tempat model uji, data masukan, nilai pembanding, dan panduan bukti. |
+| [`src/`](src/) | Tempat kode ekstensi, UI panel, overlay 3D, dan aset yang dimuat di SketchUp. |
+| [`native/`](native/) | Worker Rust lokal untuk validasi geometri, orkestrasi mesher/solver, dan pasca-proses hasil. |
+| [`scripts/`](scripts/) | Skrip build worker Rust, pengemasan `.rbz`, dan pemasangan lokal. |
+| [`docs/`](docs/) | Roadmap, [keputusan mesin hitung](docs/keputusan-mesin-hitung.md), [panduan alur kerja tim](docs/alur-kerja-tim.md), [indeks REA Inventor](docs/rea-inventor/README.md), dan [blueprint struktur](docs/Project_Folders_Structure_Blueprint.md). |
+| [`tests/`](tests/) | Tempat model uji `.skp`, data masukan, nilai pembanding Inventor, serta uji otomatis Ruby/Python. |
 
-Untuk kerja berdua, satu kontributor bisa menyiapkan model, skenario beban, dan alur di SketchUp. Rekannya bisa mengerjakan ekstensi dan perhitungan. Gunakan pull request untuk meninjau perubahan dan bukti hasil bersama.
+Untuk kerja berdua, satu kontributor (`@Luciansvon`) mengerjakan ekstensi, worker, dan tampilan panel/overlay di SketchUp (`src/` & `native/`), sementara rekannya (`@akmalyaafi2006-web`) mengerjakan REA fitur analisis tegangan Autodesk Inventor (`docs/rea-inventor/`), riset keputusan mesin hitung, serta uji kompatibilitas SketchUp 2025. Gunakan pull request kecil untuk meninjau perubahan dan bukti hasil bersama sesuai [panduan alur kerja tim](docs/alur-kerja-tim.md).
 
-Audit repositori dan format bukti mengacu pada infrastruktur bersama B.I.M.A-DEV-INFRA. Konfigurasi, kasus uji, dan acuan analisis ada di repo plugin. [B.I.M.A-DEV-INFRA](https://github.com/Luciansvon/B.I.M.A-DEV-INFRA)
+Audit repositori dan format bukti mengacu pada infrastruktur bersama B.I.M.A-DEV-INFRA. Konfigurasi, kasus uji, dan acuan analisis ada di repo ini. [B.I.M.A-DEV-INFRA](https://github.com/Luciansvon/B.I.M.A-DEV-INFRA)
 
 ## Integrasi SketchUp MCP
 

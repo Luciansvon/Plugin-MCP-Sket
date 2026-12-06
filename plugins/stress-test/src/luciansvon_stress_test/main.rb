@@ -2,6 +2,9 @@
 
 require 'sketchup.rb'
 require_relative 'board_dimensions'
+require_relative 'solid_exporter'
+require_relative 'solver_installer'
+require_relative 'stress_overlay'
 require_relative 'panel_dialog'
 require_relative 'ecosystem_bridge'
 
@@ -18,10 +21,10 @@ module Luciansvon
     end
 
     def self.build_command
-      cmd = UI::Command.new('Cek Dimensi') { check_selected_board_dimensions }
-      cmd.tooltip = 'Cek Dimensi'
-      cmd.status_bar_text = 'Buka panel StressTest untuk melihat panjang, lebar, dan tebal papan terpilih dalam milimeter.'
-      cmd.menu_text = 'Cek Dimensi'
+      cmd = UI::Command.new('Buka Studio') { check_selected_board_dimensions }
+      cmd.tooltip = 'Buka StressTest Studio'
+      cmd.status_bar_text = 'Periksa ukuran dan jalankan simulasi beban.'
+      cmd.menu_text = 'Buka Studio'
 
       icons_dir = File.join(__dir__, 'icons')
       if Sketchup.platform == :platform_win

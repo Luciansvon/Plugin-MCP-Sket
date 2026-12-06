@@ -125,15 +125,26 @@ module Luciansvon
         points = extract_world_points(leaf, transform)
         entity_type = leaf.is_a?(Sketchup::Face) ? 'Face' : 'Edge'
         label = format_pick_label(leaf, transform, points)
+        world_points_mm = points.map { |pt| [pt[0].to_f * 25.4, pt[1].to_f * 25.4, pt[2].to_f * 25.4] }
 
-        {
+        data = {
           mode: @mode,
           owner_pid: @target_entity.persistent_id,
           entity_type: entity_type,
           entity_pid: leaf.persistent_id,
           world_points: points,
+          world_points_mm: world_points_mm,
           label: label
         }
+
+        if defined?(SolidExporter)
+          region = SolidExporter.extract_region_from_leaf(leaf, transform, label: label, mode: @mode)
+          data[:holes_mm] = region[:holes_mm] if region[:holes_mm]
+          data[:plane_normal] = region[:plane_normal] if region[:plane_normal]
+          data[:segment_mm] = region[:segment_mm] if region[:segment_mm]
+        end
+
+        data
       end
 
       def format_pick_label(leaf, transform, points)

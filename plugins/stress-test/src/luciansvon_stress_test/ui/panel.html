@@ -3,1693 +3,826 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>StressTest</title>
-  <style>
-    :root {
-      --bg-gradient: linear-gradient(180deg, #f3f5f8 0%, #e9edf3 100%);
-      --surface: #ffffff;
-      --surface-muted: #f7f9fc;
-      --surface-pill: #e2e7ef;
-      --surface-pill-neutral: #eef2f6;
-      --border: rgba(15, 23, 42, 0.08);
-      --border-strong: rgba(15, 23, 42, 0.14);
-      --text-primary: #0f172a;
-      --text-secondary: #475569;
-      --text-muted: #64748b;
-      --accent: #1d5fd6;
-      --accent-gradient: linear-gradient(180deg, #276ee6 0%, #1753be 100%);
-      --accent-hover: linear-gradient(180deg, #2f77f0 0%, #1b5cd0 100%);
-      --switch-track: #d4dbe5;
-      --switch-thumb: #ffffff;
-      --card-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 4px 12px rgba(15, 23, 42, 0.03);
-      --notice-bg: #eef4ff;
-      --notice-border: rgba(29, 95, 214, 0.22);
-      --notice-text: #1e429f;
-      --ok-bg: #ecfdf5;
-      --ok-border: rgba(16, 185, 129, 0.30);
-      --ok-text: #065f46;
-      --warn-bg: #fff7ed;
-      --warn-border: rgba(249, 115, 22, 0.30);
-      --warn-text: #9a3412;
-      --slider-track: #d8e0eb;
-      --slider-fill: #9db7e6;
-    }
-
-    :root[data-theme="dark"] {
-      --bg-gradient: linear-gradient(180deg, #171c26 0%, #12161f 100%);
-      --surface: #1e2431;
-      --surface-muted: #242b3a;
-      --surface-pill: #2a3345;
-      --surface-pill-neutral: #262f40;
-      --border: rgba(255, 255, 255, 0.08);
-      --border-strong: rgba(255, 255, 255, 0.16);
-      --text-primary: #f1f5f9;
-      --text-secondary: #cbd5e1;
-      --text-muted: #94a3b8;
-      --accent: #3b82f6;
-      --accent-gradient: linear-gradient(180deg, #3b82f6 0%, #2563eb 100%);
-      --accent-hover: linear-gradient(180deg, #4b8ef8 0%, #2d6cf0 100%);
-      --switch-track: #2b6be6;
-      --switch-thumb: #ffffff;
-      --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.28), 0 6px 16px rgba(0, 0, 0, 0.22);
-      --notice-bg: rgba(37, 99, 235, 0.16);
-      --notice-border: rgba(96, 165, 250, 0.28);
-      --notice-text: #bfdbfe;
-      --ok-bg: rgba(16, 185, 129, 0.15);
-      --ok-border: rgba(52, 211, 153, 0.30);
-      --ok-text: #a7f3d0;
-      --warn-bg: rgba(249, 115, 22, 0.15);
-      --warn-border: rgba(251, 146, 60, 0.30);
-      --warn-text: #fed7aa;
-      --slider-track: #2b3446;
-      --slider-fill: #3b5998;
-    }
-
-    * {
-      box-sizing: border-box;
-    }
-
-    html, body {
-      margin: 0;
-      padding: 0;
-      min-height: 100%;
-      background: var(--bg-gradient);
-      color: var(--text-primary);
-      font-family: "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
-      font-size: 13px;
-      line-height: 1.4;
-      -webkit-font-smoothing: antialiased;
-      user-select: none;
-    }
-
-    .panel {
-      width: 100%;
-      min-height: 100vh;
-      padding: 16px 16px 18px;
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
-    }
-
-    .header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding-bottom: 12px;
-      border-bottom: 1px solid var(--border);
-    }
-
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 9px;
-    }
-
-    .brand-icon {
-      width: 24px;
-      height: 24px;
-      color: var(--text-secondary);
-      flex-shrink: 0;
-    }
-
-    .brand-title {
-      margin: 0;
-      font-size: 19px;
-      font-weight: 700;
-      letter-spacing: -0.02em;
-      color: var(--text-primary);
-    }
-
-    .theme-switch {
-      position: relative;
-      width: 44px;
-      height: 24px;
-      border: 1px solid var(--border);
-      border-radius: 999px;
-      background: var(--switch-track);
-      padding: 0;
-      cursor: pointer;
-      transition: background 0.18s ease, border-color 0.18s ease;
-      flex-shrink: 0;
-    }
-
-    .theme-switch:focus-visible,
-    .icon-btn:focus-visible,
-    .link-btn:focus-visible,
-    .pick-btn:focus-visible,
-    .save-btn:focus-visible,
-    .scope-btn:focus-visible,
-    .mini-link-btn:focus-visible,
-    .action-chip-btn:focus-visible,
-    .part-row-btn:focus-visible,
-    .part-check:focus-visible,
-    .primary-btn:focus-visible,
-    .select-input:focus-visible,
-    .text-input:focus-visible,
-    .number-input:focus-visible {
-      outline: 2px solid var(--accent);
-      outline-offset: 2px;
-    }
-
-    .theme-thumb {
-      position: absolute;
-      top: 2px;
-      left: 2px;
-      width: 18px;
-      height: 18px;
-      border-radius: 50%;
-      background: var(--switch-thumb);
-      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.25);
-      transition: transform 0.18s ease;
-    }
-
-    :root[data-theme="dark"] .theme-thumb {
-      transform: translateX(20px);
-    }
-
-    .section {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-
-    .section-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-    }
-
-    .section-title {
-      margin: 0;
-      font-size: 13px;
-      font-weight: 600;
-      color: var(--text-primary);
-    }
-
-    .stage-tag {
-      font-size: 10.5px;
-      font-weight: 600;
-      color: var(--text-muted);
-      background: var(--surface-pill-neutral);
-      border: 1px solid var(--border);
-      border-radius: 999px;
-      padding: 2px 8px;
-    }
-
-    .icon-btn {
-      width: 26px;
-      height: 26px;
-      border: 1px solid transparent;
-      border-radius: 7px;
-      background: transparent;
-      color: var(--text-muted);
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      cursor: pointer;
-      transition: background 0.15s ease, color 0.15s ease;
-    }
-
-    .icon-btn:hover {
-      background: var(--surface-pill);
-      color: var(--text-primary);
-    }
-
-    .obj-meta-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-    }
-
-    .obj-badge {
-      display: inline-flex;
-      align-items: center;
-      max-width: 215px;
-      padding: 4px 10px;
-      border-radius: 7px;
-      background: var(--surface-pill);
-      color: var(--text-secondary);
-      border: 1px solid transparent;
-      font-size: 12px;
-      font-weight: 600;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    .obj-badge.is-unnamed {
-      background: var(--warn-bg);
-      border-color: var(--warn-border);
-      color: var(--warn-text);
-    }
-
-    .rename-block {
-      display: flex;
-      flex-direction: column;
-      gap: 5px;
-    }
-
-    .rename-box {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    }
-
-    .text-input {
-      flex: 1;
-      min-width: 0;
-      height: 32px;
-      padding: 0 10px;
-      border-radius: 9px;
-      border: 1px solid var(--border-strong);
-      background: var(--surface);
-      box-shadow: var(--card-shadow);
-      color: var(--text-primary);
-      font-family: inherit;
-      font-size: 12px;
-      font-weight: 500;
-      user-select: text;
-      -webkit-user-select: text;
-    }
-
-    .text-input::placeholder {
-      color: var(--text-muted);
-      font-weight: 400;
-    }
-
-    .save-btn {
-      height: 32px;
-      padding: 0 12px;
-      border: none;
-      border-radius: 9px;
-      background: var(--accent-gradient);
-      color: #ffffff;
-      font-family: inherit;
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
-      flex-shrink: 0;
-      box-shadow: 0 1px 4px rgba(23, 83, 190, 0.25);
-      transition: background 0.15s ease, transform 0.1s ease;
-    }
-
-    .save-btn:hover {
-      background: var(--accent-hover);
-    }
-
-    .save-btn:active {
-      transform: translateY(1px);
-    }
-
-    .scope-toggle {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 4px;
-      padding: 3px;
-      border-radius: 9px;
-      background: var(--surface-pill-neutral);
-      border: 1px solid var(--border);
-    }
-
-    .scope-btn {
-      height: 25px;
-      padding: 0 6px;
-      border: 1px solid transparent;
-      border-radius: 7px;
-      background: transparent;
-      color: var(--text-muted);
-      font-family: inherit;
-      font-size: 11px;
-      font-weight: 600;
-      cursor: pointer;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
-    }
-
-    .scope-btn:hover:not(:disabled) {
-      color: var(--text-primary);
-    }
-
-    .scope-btn.is-active {
-      background: var(--surface);
-      color: var(--text-primary);
-      border-color: var(--border);
-      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
-    }
-
-    .scope-btn:disabled {
-      opacity: 0.48;
-      cursor: not-allowed;
-    }
-
-    .rename-meta {
-      font-size: 11px;
-      color: var(--text-muted);
-      padding: 0 2px;
-      line-height: 1.35;
-    }
-
-    .parts-drawer {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      box-shadow: var(--card-shadow);
-      overflow: hidden;
-    }
-
-    .parts-summary {
-      list-style: none;
-      padding: 8px 11px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      cursor: pointer;
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--text-primary);
-    }
-
-    .parts-summary::-webkit-details-marker {
-      display: none;
-    }
-
-    .parts-summary-left {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      min-width: 0;
-    }
-
-    .parts-chevron {
-      width: 14px;
-      height: 14px;
-      color: var(--text-muted);
-      transition: transform 0.16s ease;
-      flex-shrink: 0;
-    }
-
-    .parts-drawer[open] .parts-chevron {
-      transform: rotate(90deg);
-    }
-
-    .parts-pills {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      flex-shrink: 0;
-    }
-
-    .mini-pill {
-      padding: 1px 7px;
-      border-radius: 999px;
-      background: var(--surface-pill-neutral);
-      border: 1px solid var(--border);
-      color: var(--text-muted);
-      font-size: 10.5px;
-      font-weight: 600;
-      font-variant-numeric: tabular-nums;
-    }
-
-    .mini-pill.is-warn {
-      background: var(--warn-bg);
-      border-color: var(--warn-border);
-      color: var(--warn-text);
-    }
-
-    .parts-body {
-      padding: 0 10px 10px;
-      border-top: 1px solid var(--border);
-      display: flex;
-      flex-direction: column;
-      gap: 7px;
-      padding-top: 8px;
-    }
-
-    .parts-select-bar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding: 0 2px;
-    }
-
-    .parts-selected-info {
-      font-size: 11px;
-      font-weight: 600;
-      color: var(--text-muted);
-      font-variant-numeric: tabular-nums;
-    }
-
-    .parts-select-btns {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .mini-link-btn {
-      border: none;
-      background: transparent;
-      padding: 2px 4px;
-      border-radius: 5px;
-      color: var(--accent);
-      font-family: inherit;
-      font-size: 11px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-
-    .mini-link-btn:hover:not(:disabled) {
-      background: var(--notice-bg);
-    }
-
-    .mini-link-btn:disabled {
-      opacity: 0.45;
-      cursor: not-allowed;
-    }
-
-    .parts-actions {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 6px;
-    }
-
-    .action-chip-btn {
-      height: 28px;
-      padding: 0 8px;
-      border-radius: 7px;
-      border: 1px solid var(--border-strong);
-      background: var(--surface-muted);
-      color: var(--text-primary);
-      font-family: inherit;
-      font-size: 11px;
-      font-weight: 600;
-      cursor: pointer;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      transition: background 0.15s ease;
-    }
-
-    .action-chip-btn:hover {
-      background: var(--surface-pill);
-    }
-
-    .parts-list {
-      max-height: 168px;
-      overflow-y: auto;
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-    }
-
-    .part-row-wrap {
-      width: 100%;
-      padding: 5px 8px;
-      border-radius: 7px;
-      border: 1px solid var(--border);
-      background: var(--surface-muted);
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      transition: background 0.14s ease, border-color 0.14s ease;
-    }
-
-    .part-row-wrap:hover {
-      background: var(--surface-pill-neutral);
-    }
-
-    .part-row-wrap.is-selected {
-      background: var(--notice-bg);
-      border-color: var(--notice-border);
-    }
-
-    .part-check {
-      width: 14px;
-      height: 14px;
-      margin: 0;
-      accent-color: var(--accent);
-      cursor: pointer;
-      flex-shrink: 0;
-    }
-
-    .part-row-btn {
-      flex: 1;
-      min-width: 0;
-      border: none;
-      background: transparent;
-      padding: 0;
-      color: var(--text-primary);
-      font-family: inherit;
-      text-align: left;
-      cursor: pointer;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-    }
-
-    .part-row-main {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      min-width: 0;
-    }
-
-    .part-name {
-      font-size: 11.5px;
-      font-weight: 600;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    .part-name.is-unnamed {
-      color: var(--warn-text);
-      font-style: italic;
-    }
-
-    .part-dup-count {
-      font-size: 10px;
-      font-weight: 600;
-      padding: 1px 5px;
-      border-radius: 5px;
-      background: var(--surface-pill);
-      color: var(--text-secondary);
-      flex-shrink: 0;
-      font-variant-numeric: tabular-nums;
-    }
-
-    .part-dims {
-      font-size: 10.5px;
-      color: var(--text-muted);
-      font-variant-numeric: tabular-nums;
-      white-space: nowrap;
-      flex-shrink: 0;
-    }
-
-    .parts-empty {
-      margin: 0;
-      padding: 6px 2px 2px;
-      font-size: 11.5px;
-      color: var(--text-muted);
-    }
-
-    .link-btn {
-      border: none;
-      background: transparent;
-      color: var(--text-secondary);
-      font-family: inherit;
-      font-size: 12px;
-      font-weight: 600;
-      padding: 4px 6px;
-      border-radius: 6px;
-      cursor: pointer;
-      transition: background 0.15s ease, color 0.15s ease;
-      flex-shrink: 0;
-    }
-
-    .link-btn:hover {
-      background: var(--surface-pill);
-      color: var(--text-primary);
-    }
-
-    .card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      box-shadow: var(--card-shadow);
-    }
-
-    .dim-card {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      overflow: hidden;
-    }
-
-    .dim-cell {
-      padding: 11px 8px 12px;
-      text-align: center;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 3px;
-    }
-
-    .dim-cell + .dim-cell {
-      border-left: 1px solid var(--border);
-    }
-
-    .dim-label {
-      font-size: 11px;
-      font-weight: 500;
-      color: var(--text-muted);
-    }
-
-    .dim-value-wrap {
-      display: inline-flex;
-      align-items: baseline;
-      justify-content: center;
-      gap: 3px;
-      font-variant-numeric: tabular-nums;
-      max-width: 100%;
-    }
-
-    .dim-value {
-      font-size: clamp(16px, 5vw, 21px);
-      font-weight: 700;
-      letter-spacing: -0.02em;
-      color: var(--text-primary);
-    }
-
-    .dim-unit {
-      font-size: 11.5px;
-      font-weight: 500;
-      color: var(--text-secondary);
-    }
-
-    .empty-card {
-      padding: 13px 14px;
-      display: flex;
-      align-items: flex-start;
-      gap: 10px;
-    }
-
-    .empty-icon {
-      width: 20px;
-      height: 20px;
-      color: var(--accent);
-      flex-shrink: 0;
-      margin-top: 1px;
-    }
-
-    .empty-title {
-      font-size: 13px;
-      font-weight: 600;
-      color: var(--text-primary);
-      margin: 0 0 3px;
-    }
-
-    .empty-hint {
-      font-size: 12px;
-      color: var(--text-muted);
-      margin: 0;
-    }
-
-    .is-hidden {
-      display: none !important;
-    }
-
-    .select-input {
-      width: 100%;
-      height: 36px;
-      padding: 0 11px;
-      border-radius: 10px;
-      border: 1px solid var(--border);
-      background: var(--surface);
-      box-shadow: var(--card-shadow);
-      color: var(--text-primary);
-      font-family: inherit;
-      font-size: 12.5px;
-      font-weight: 500;
-      cursor: pointer;
-    }
-
-    .select-input.compact {
-      width: 156px;
-      height: 32px;
-      padding: 0 9px;
-      border-radius: 9px;
-      font-size: 12px;
-    }
-
-    .material-spec {
-      font-size: 11px;
-      color: var(--text-muted);
-      padding: 0 2px;
-      font-variant-numeric: tabular-nums;
-    }
-
-    .field-block {
-      display: flex;
-      flex-direction: column;
-      gap: 5px;
-      padding-top: 2px;
-    }
-
-    .field-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-    }
-
-    .field-label {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      font-size: 12.5px;
-      font-weight: 500;
-      color: var(--text-secondary);
-      flex-shrink: 0;
-    }
-
-    .field-icon {
-      width: 15px;
-      height: 15px;
-      color: var(--text-muted);
-    }
-
-    .number-box {
-      width: 112px;
-      height: 32px;
-      padding: 0 10px;
-      border-radius: 9px;
-      border: 1px solid var(--border);
-      background: var(--surface);
-      box-shadow: var(--card-shadow);
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    }
-
-    .number-input {
-      width: 100%;
-      border: none;
-      background: transparent;
-      color: var(--text-primary);
-      font-family: inherit;
-      font-size: 12.5px;
-      font-weight: 600;
-      text-align: right;
-      font-variant-numeric: tabular-nums;
-      padding: 0;
-    }
-
-    .number-unit {
-      font-size: 12px;
-      font-weight: 500;
-      color: var(--text-muted);
-      flex-shrink: 0;
-    }
-
-    .pick-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding-left: 22px;
-    }
-
-    .pick-status {
-      font-size: 11px;
-      font-weight: 500;
-      color: var(--text-muted);
-      padding: 2px 8px;
-      border-radius: 6px;
-      background: var(--surface-pill-neutral);
-      border: 1px solid var(--border);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      max-width: 190px;
-    }
-
-    .pick-status.is-set {
-      background: var(--ok-bg);
-      border-color: var(--ok-border);
-      color: var(--ok-text);
-      font-weight: 600;
-    }
-
-    .pick-status.is-picking {
-      background: var(--notice-bg);
-      border-color: var(--notice-border);
-      color: var(--notice-text);
-      font-weight: 600;
-    }
-
-    .pick-btn {
-      height: 25px;
-      padding: 0 9px;
-      border-radius: 7px;
-      border: 1px solid var(--border-strong);
-      background: var(--surface);
-      color: var(--text-primary);
-      font-family: inherit;
-      font-size: 11px;
-      font-weight: 600;
-      cursor: pointer;
-      flex-shrink: 0;
-      transition: background 0.15s ease, border-color 0.15s ease;
-    }
-
-    .pick-btn:hover {
-      background: var(--surface-pill);
-    }
-
-    .pick-btn.is-active {
-      background: var(--accent);
-      border-color: var(--accent);
-      color: #ffffff;
-    }
-
-    .metrics-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 10px;
-    }
-
-    .metric-card {
-      padding: 12px 10px;
-      text-align: center;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 6px;
-    }
-
-    .metric-label {
-      font-size: 11px;
-      font-weight: 500;
-      color: var(--text-muted);
-    }
-
-    .metric-value {
-      display: inline-flex;
-      align-items: baseline;
-      gap: 4px;
-      font-variant-numeric: tabular-nums;
-    }
-
-    .metric-value strong {
-      font-size: 21px;
-      font-weight: 700;
-      letter-spacing: -0.02em;
-      color: var(--text-secondary);
-    }
-
-    .metric-value span {
-      font-size: 12px;
-      font-weight: 500;
-      color: var(--text-muted);
-    }
-
-    .status-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      padding: 2px 8px;
-      border-radius: 6px;
-      background: var(--surface-pill-neutral);
-      border: 1px solid var(--border);
-      color: var(--text-muted);
-      font-size: 10.5px;
-      font-weight: 600;
-    }
-
-    .sim-row {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      opacity: 0.72;
-    }
-
-    .sim-track {
-      position: relative;
-      flex: 1;
-      height: 5px;
-      border-radius: 999px;
-      background: var(--slider-track);
-    }
-
-    .sim-fill {
-      width: 42%;
-      height: 100%;
-      border-radius: 999px;
-      background: var(--slider-fill);
-    }
-
-    .sim-knob {
-      position: absolute;
-      top: 50%;
-      left: 42%;
-      width: 14px;
-      height: 14px;
-      transform: translate(-50%, -50%);
-      border-radius: 50%;
-      background: #ffffff;
-      border: 1px solid var(--border-strong);
-      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.25);
-    }
-
-    .sim-controls {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      color: var(--text-muted);
-    }
-
-    .primary-btn {
-      width: 100%;
-      height: 40px;
-      margin-top: 2px;
-      border: none;
-      border-radius: 10px;
-      background: var(--accent-gradient);
-      color: #ffffff;
-      font-family: inherit;
-      font-size: 13.5px;
-      font-weight: 600;
-      letter-spacing: 0.01em;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 8px;
-      box-shadow: 0 2px 6px rgba(23, 83, 190, 0.28);
-      transition: background 0.15s ease, transform 0.1s ease;
-    }
-
-    .primary-btn:hover {
-      background: var(--accent-hover);
-    }
-
-    .primary-btn:active {
-      transform: translateY(1px);
-    }
-
-    .notice-box {
-      padding: 10px 12px;
-      border-radius: 9px;
-      background: var(--notice-bg);
-      border: 1px solid var(--notice-border);
-      color: var(--notice-text);
-      font-size: 11.5px;
-      line-height: 1.45;
-    }
-
-    .notice-box.is-ok {
-      background: var(--ok-bg);
-      border-color: var(--ok-border);
-      color: var(--ok-text);
-    }
-
-    .notice-box.is-warn {
-      background: var(--warn-bg);
-      border-color: var(--warn-border);
-      color: var(--warn-text);
-    }
-
-    .notice-list {
-      margin: 6px 0 0;
-      padding-left: 16px;
-    }
-  </style>
+  <title>StressTest Studio</title>
+  <link rel="stylesheet" href="studio.css">
+  <script defer src="viewport3d.js"></script>
+  <script defer src="video_exporter.js"></script>
+  <script defer src="report_exporter.js"></script>
+  <script defer src="studio.js"></script>
 </head>
 <body>
-  <main class="panel">
-    <header class="header">
+  <div class="studio-shell">
+    <header class="studio-header">
       <div class="brand">
-        <svg class="brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M3 3v18h18"/>
-          <path d="M7 15l4-5 4 3 5-6"/>
-          <circle cx="11" cy="10" r="1.2" fill="currentColor" stroke="none"/>
-          <circle cx="15" cy="13" r="1.2" fill="currentColor" stroke="none"/>
-        </svg>
-        <h1 class="brand-title">StressTest</h1>
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 3v18h18"/>
+            <path d="M7 15l4-5 4 3 5-6"/>
+          </svg>
+        </span>
+        <div class="brand-text">
+          <h1 class="brand-title">StressTest Studio</h1>
+          <span id="studio-source-pill" class="studio-source-pill">Belum ada model</span>
+        </div>
       </div>
 
-      <button id="theme-toggle" class="theme-switch" type="button" role="switch" aria-checked="false" aria-label="Ubah mode terang atau gelap" title="Ubah mode terang atau gelap">
-        <span class="theme-thumb"></span>
-      </button>
-    </header>
-
-    <section class="section" aria-label="Objek dan Ukuran">
-      <div class="section-head">
-        <h2 class="section-title">Objek &amp; Ukuran</h2>
-        <button id="btn-refresh-icon" class="icon-btn" type="button" title="Muat ulang ukuran objek terpilih" aria-label="Muat ulang ukuran">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
-            <polyline points="21 3 21 9 15 9"/>
-          </svg>
+      <div class="header-actions">
+        <button id="btn-import-sketchup" class="header-btn is-accent is-hidden" type="button" title="Muat komponen terpilih dari SketchUp ke layar 3D">Impor pilihan</button>
+        <button id="btn-import-stl" class="header-btn is-hidden" type="button">Buka STL</button>
+        <button id="theme-toggle" class="theme-switch" type="button" role="switch" aria-checked="false" aria-label="Ubah mode terang atau gelap" title="Ubah mode terang atau gelap">
+          <span class="theme-thumb"></span>
         </button>
       </div>
+    </header>
 
-      <div class="obj-meta-row">
-        <span id="obj-badge" class="obj-badge">Belum Ada Pilihan</span>
-        <button id="btn-refresh-text" class="link-btn" type="button">Cek Ulang</button>
-      </div>
+    <main class="studio-workspace">
+      <section class="viewport-pane" aria-label="Layar Simulasi 3D">
+        <canvas id="studio-canvas" class="studio-canvas"></canvas>
 
-      <div id="dim-card" class="card dim-card is-hidden">
-        <div class="dim-cell">
-          <span class="dim-label">Panjang</span>
-          <span class="dim-value-wrap">
-            <span id="val-panjang" class="dim-value">0</span>
-            <span class="dim-unit">mm</span>
-          </span>
-        </div>
-        <div class="dim-cell">
-          <span class="dim-label">Lebar</span>
-          <span class="dim-value-wrap">
-            <span id="val-lebar" class="dim-value">0</span>
-            <span class="dim-unit">mm</span>
-          </span>
-        </div>
-        <div class="dim-cell">
-          <span class="dim-label">Tebal</span>
-          <span class="dim-value-wrap">
-            <span id="val-tebal" class="dim-value">0</span>
-            <span class="dim-unit">mm</span>
-          </span>
-        </div>
-      </div>
+        <div class="viewport-top-row">
+          <div class="viewport-toolbar" role="toolbar" aria-label="Kontrol Kamera 3D">
+            <button id="btn-cam-iso" class="cam-btn is-active" type="button" data-cam="iso">Isometri</button>
+            <button id="btn-cam-front" class="cam-btn" type="button" data-cam="front">Depan</button>
+            <button id="btn-cam-side" class="cam-btn" type="button" data-cam="side">Samping</button>
+            <button id="btn-cam-top" class="cam-btn" type="button" data-cam="top">Atas</button>
+            <span class="cam-divider" aria-hidden="true"></span>
+            <button id="btn-cam-reset" class="cam-btn" type="button" data-cam="reset">Pas ke Layar</button>
+          </div>
 
-      <div id="empty-card" class="card empty-card">
-        <svg class="empty-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="12" cy="12" r="9"/>
-          <line x1="12" y1="8" x2="12" y2="12"/>
-          <line x1="12" y1="16" x2="12.01" y2="16"/>
-        </svg>
-        <div>
-          <p id="empty-title" class="empty-title">Belum ada objek yang dipilih</p>
-          <p id="empty-hint" class="empty-hint">Pilih tepat satu Grup atau Komponen terlebih dahulu, lalu klik Cek Ulang.</p>
+          <div class="viewport-hud-top-right">
+            <span id="hud-status-pill" class="hud-pill is-hidden">✓ AMAN</span>
+            <span id="hud-metrics-pill" class="hud-pill is-hidden">0.00 mm (100%)</span>
+            <span id="hud-crack-pill" class="hud-pill is-crack is-hidden">⚠ Ilustrasi retak</span>
+          </div>
         </div>
-      </div>
 
-      <div id="rename-block" class="rename-block is-hidden">
-        <div class="rename-box">
-          <input id="inp-part-name" class="text-input" type="text" placeholder="Ketik nama bagian, mis. Part A" aria-label="Nama grup atau bagian">
-          <button id="btn-save-name" class="save-btn" type="button">Simpan</button>
+        <div id="viewport-pick-banner" class="viewport-pick-banner is-hidden" role="status">
+          <span id="viewport-pick-text">Klik bidang pada model 3D untuk memilih...</span>
+          <button id="btn-pick-cancel" class="viewport-pick-cancel" type="button">Selesai</button>
         </div>
-        <div id="scope-toggle" class="scope-toggle" role="group" aria-label="Cakupan penamaan">
-          <button id="btn-scope-all" class="scope-btn is-active" type="button">Semua Ukuran Sama</button>
-          <button id="btn-scope-selected" class="scope-btn" type="button">Hanya yang Dipilih</button>
-        </div>
-        <div id="rename-meta" class="rename-meta"></div>
-      </div>
 
-      <div id="naming-notice" class="notice-box is-hidden" role="status"></div>
-
-      <details id="parts-drawer" class="parts-drawer">
-        <summary class="parts-summary">
-          <span class="parts-summary-left">
-            <svg class="parts-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <polyline points="9 18 15 12 9 6"/>
+        <div id="viewport-empty" class="viewport-empty">
+          <span class="viewport-empty-icon" aria-hidden="true">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2L3 7v10l9 5 9-5V7l-9-5z"/>
+              <path d="M3 7l9 5 9-5"/>
+              <path d="M12 22V12"/>
             </svg>
-            <span>Daftar Bagian</span>
           </span>
-          <span class="parts-pills">
-            <span id="parts-count-pill" class="mini-pill">0 bagian</span>
-            <span id="parts-unnamed-pill" class="mini-pill is-warn is-hidden">0 kosong</span>
-          </span>
-        </summary>
-        <div class="parts-body">
-          <div class="parts-select-bar">
-            <span id="parts-selected-info" class="parts-selected-info">0 dipilih</span>
-            <div class="parts-select-btns">
-              <button id="btn-select-all" class="mini-link-btn" type="button">Pilih Semua</button>
-              <button id="btn-clear-select" class="mini-link-btn" type="button">Hapus Pilihan</button>
+          <h2>Belum ada model</h2>
+          <p>Pilih komponen di SketchUp atau buka berkas STL.</p>
+          <div class="viewport-empty-actions">
+            <button id="btn-empty-import-su" class="header-btn is-accent" type="button">Impor pilihan</button>
+            <button id="btn-empty-import-stl" class="header-btn" type="button">Buka STL</button>
+          </div>
+        </div>
+
+        <div id="viewport-error-banner" class="viewport-error-banner is-hidden" role="alert">
+          <span id="viewport-error-text" class="viewport-error-text"></span>
+          <button id="btn-dismiss-error" class="viewport-error-close" type="button" aria-label="Tutup pemberitahuan" title="Tutup">&times;</button>
+        </div>
+
+        <div class="viewport-bottom-bar">
+          <div id="viewport-legend-card" class="viewport-legend-card is-hidden">
+            <div id="vp-legend-title" class="viewport-legend-title">Tekanan (MPa)</div>
+            <div id="vp-legend-gradient" class="legend-gradient"></div>
+            <div class="legend-labels">
+              <span id="vp-legend-min">0</span>
+              <span id="vp-legend-max">0</span>
             </div>
           </div>
-          <div class="parts-actions">
-            <button id="btn-organize-dupes" class="action-chip-btn" type="button" title="Samakan penomoran duplikat berukuran sama">Rapikan Duplikat</button>
-            <button id="btn-auto-name-all" class="action-chip-btn" type="button" title="Namai otomatis semua bagian yang masih kosong">Namai Cepat</button>
+          <span id="viewport-hint-pill" class="viewport-hint-pill">Seret kiri: Putar · Kanan: Geser · Roda: Zoom</span>
+        </div>
+      </section>
+
+      <aside class="inspector-pane" aria-label="Panel Kontrol Analisis">
+        <nav id="step-tabs" class="step-tabs" role="tablist" aria-label="Langkah Analisis">
+          <button id="tab-step-1" class="step-tab is-active" type="button" role="tab" aria-selected="true" data-step="1">1. Model</button>
+          <button id="tab-step-2" class="step-tab" type="button" role="tab" aria-selected="false" data-step="2">2. Beban</button>
+          <button id="tab-step-3" class="step-tab" type="button" role="tab" aria-selected="false" data-step="3">3. Hasil</button>
+        </nav>
+
+        <div class="inspector-scroll">
+          <div class="panel">
+            <section id="solver-banner" class="solver-card is-hidden" aria-label="Status Mesin Hitung">
+              <div class="solver-card-head">
+                <span id="solver-banner-title">Mesin hitung belum terpasang</span>
+              </div>
+              <div id="solver-banner-desc">Pasang paket mesin hitung portabel sekali klik untuk menjalankan simulasi.</div>
+              <button id="btn-install-solver" class="solver-btn" type="button">Pasang Mesin Hitung</button>
+            </section>
+
+            <!-- LANGKAH 1: MODEL & BAHAN -->
+            <div id="pane-step-1" class="step-pane" role="tabpanel" aria-labelledby="tab-step-1">
+              <section class="section" aria-label="Objek dan Ukuran">
+                <div class="section-head">
+                  <h2 class="section-title">Objek &amp; Ukuran</h2>
+                  <button id="btn-refresh-icon" class="icon-btn" type="button" title="Muat ulang status objek terpilih" aria-label="Muat ulang">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+                      <polyline points="21 3 21 9 15 9"/>
+                    </svg>
+                  </button>
+                </div>
+
+                <div class="obj-meta-row">
+                  <span id="obj-badge" class="obj-badge">Belum Ada Pilihan</span>
+                </div>
+
+                <div id="dim-card" class="card dim-card is-hidden">
+                  <div class="dim-cell">
+                    <span class="dim-label">Panjang</span>
+                    <span class="dim-value-wrap"><span id="val-panjang" class="dim-value">0</span><span class="dim-unit">mm</span></span>
+                  </div>
+                  <div class="dim-cell">
+                    <span class="dim-label">Lebar</span>
+                    <span class="dim-value-wrap"><span id="val-lebar" class="dim-value">0</span><span class="dim-unit">mm</span></span>
+                  </div>
+                  <div class="dim-cell">
+                    <span class="dim-label">Tebal</span>
+                    <span class="dim-value-wrap"><span id="val-tebal" class="dim-value">0</span><span class="dim-unit">mm</span></span>
+                  </div>
+                </div>
+
+                <div id="empty-card" class="card empty-card">
+                  <svg class="empty-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="9"/>
+                    <line x1="12" y1="8" x2="12" y2="12"/>
+                    <line x1="12" y1="16" x2="12.01" y2="16"/>
+                  </svg>
+                  <div>
+                    <p id="empty-title" class="empty-title">Belum ada objek yang dipilih</p>
+                    <p id="empty-hint" class="empty-hint"></p>
+                  </div>
+                </div>
+              </section>
+
+              <section class="section" aria-label="Pemilihan Bahan">
+                <div class="section-head">
+                  <h2 class="section-title">Bahan Utama</h2>
+                  <button id="btn-open-material-lib" class="mini-accent-btn" type="button" title="Buka Pustaka Bahan untuk melihat data fisik atau menambah bahan sendiri">Pustaka Bahan...</button>
+                </div>
+
+                <div id="single-material-wrap" class="single-material-wrap">
+                  <select id="sel-material" class="select-input" aria-label="Pilih bahan utama">
+                    <option value="multipleks_20">Multipleks Meranti / Standar</option>
+                  </select>
+                  <div id="material-spec" class="material-spec">Papan Olahan · Batas 35 MPa · Acuan: EN 636</div>
+                </div>
+
+                <div id="wood-grain-wrap" class="wood-grain-wrap is-hidden">
+                  <label class="video-opt-label" for="sel-grain-direction">Arah Serat Kayu Utuh</label>
+                  <select id="sel-grain-direction" class="select-input" aria-label="Pilih arah serat kayu utuh">
+                    <option value="auto">Otomatis (ikut sisi terpanjang)</option>
+                    <option value="x">Searah sumbu X (Kiri–Kanan)</option>
+                    <option value="y">Searah sumbu Y (Depan–Belakang)</option>
+                    <option value="z">Searah sumbu Z (Atas–Bawah)</option>
+                  </select>
+                </div>
+
+                <div id="assembly-parts-card" class="card assembly-parts-card is-hidden" aria-label="Bagian dan Bahan Furnitur">
+                  <div class="assembly-card-head">
+                    <span class="assembly-card-title">Bahan Tiap Bagian</span>
+                    <span id="assembly-parts-pill" class="mini-pill">0 bagian</span>
+                  </div>
+                  <div class="bulk-apply-bar" aria-label="Ubah bahan untuk semua bagian sekaligus">
+                    <select id="sel-all-part-materials" class="select-input compact bulk-apply-select" aria-label="Pilih bahan untuk diterapkan ke semua bagian"></select>
+                    <button id="btn-apply-all-materials" class="bulk-apply-btn" type="button">Ubah Semua</button>
+                  </div>
+                  <div id="assembly-parts-list" class="assembly-parts-list"></div>
+                </div>
+
+                <details id="joints-drawer" class="parts-drawer is-hidden" open>
+                  <summary class="parts-summary">
+                    <span class="parts-summary-left">
+                      <svg class="parts-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <polyline points="9 18 15 12 9 6"/>
+                      </svg>
+                      <span>Sambungan Perakitan</span>
+                    </span>
+                    <span class="parts-pills">
+                      <span id="joints-count-pill" class="mini-pill">0 sambungan</span>
+                      <span id="connectivity-pill" class="mini-pill is-hidden">Terhubung</span>
+                    </span>
+                  </summary>
+                  <div class="parts-body">
+                    <div id="connectivity-warning" class="notice-box is-warn is-hidden" role="alert"></div>
+                    <div class="joint-tolerance-box">
+                      <div class="joint-tolerance-head">
+                        <label class="video-opt-label" for="inp-joint-tolerance">Toleransi Celah</label>
+                        <span id="joint-tolerance-val" class="joint-tolerance-val">1.5 mm</span>
+                      </div>
+                      <input id="inp-joint-tolerance" class="sim-slider" type="range" min="0.5" max="3.0" step="0.1" value="1.5" aria-label="Penggeser toleransi celah sambungan dalam milimeter">
+                    </div>
+                    <button id="btn-manual-joint" class="action-chip-btn is-full" type="button">Sambung Manual (2 Klik)</button>
+                    <div id="bulk-joints-bar" class="bulk-apply-bar is-hidden" aria-label="Ubah jenis semua sambungan sekaligus">
+                      <select id="sel-all-joint-modes" class="select-input compact bulk-apply-select" aria-label="Pilih jenis sambungan untuk semua">
+                        <option value="bonded">Lem / Sekrup Penuh</option>
+                        <option value="knockdown">Bongkar-Pasang</option>
+                        <option value="bracket">Siku Penguat Sudut</option>
+                      </select>
+                      <button id="btn-apply-all-joints" class="bulk-apply-btn" type="button">Ubah Semua</button>
+                    </div>
+                    <div id="joints-list" class="joints-list"></div>
+                    <p id="joints-empty" class="parts-empty">Belum ada sambungan antar bagian.</p>
+                  </div>
+                </details>
+
+                <details id="parts-drawer" class="parts-drawer">
+                  <summary class="parts-summary">
+                    <span class="parts-summary-left">
+                      <svg class="parts-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <polyline points="9 18 15 12 9 6"/>
+                      </svg>
+                      <span>Kelola Nama Bagian</span>
+                    </span>
+                    <span class="parts-pills">
+                      <span id="parts-count-pill" class="mini-pill">0 bagian</span>
+                      <span id="parts-unnamed-pill" class="mini-pill is-warn is-hidden">0 kosong</span>
+                    </span>
+                  </summary>
+                  <div class="parts-body">
+                    <div id="rename-block" class="rename-block is-hidden">
+                      <div class="rename-box">
+                        <input id="inp-part-name" class="text-input" type="text" placeholder="Ketik nama bagian, mis. Kaki Meja" aria-label="Nama grup atau bagian">
+                        <button id="btn-save-name" class="save-btn" type="button">Simpan</button>
+                      </div>
+                      <div id="scope-toggle" class="scope-toggle" role="group" aria-label="Cakupan penamaan">
+                        <button id="btn-scope-all" class="scope-btn is-active" type="button">Semua Ukuran Sama</button>
+                        <button id="btn-scope-selected" class="scope-btn" type="button">Hanya yang Dipilih</button>
+                      </div>
+                      <div id="rename-meta" class="rename-meta"></div>
+                    </div>
+
+                    <div id="naming-notice" class="notice-box is-hidden" role="status"></div>
+
+                    <div class="parts-select-bar">
+                      <span id="parts-selected-info" class="parts-selected-info">0 dipilih</span>
+                      <div class="parts-select-btns">
+                        <button id="btn-select-all" class="mini-link-btn" type="button">Pilih Semua</button>
+                        <button id="btn-clear-select" class="mini-link-btn" type="button">Hapus Pilihan</button>
+                      </div>
+                    </div>
+                    <div class="parts-actions">
+                      <button id="btn-organize-dupes" class="action-chip-btn" type="button">Rapikan Duplikat</button>
+                      <button id="btn-auto-name-all" class="action-chip-btn" type="button">Namai Cepat</button>
+                    </div>
+                    <div id="parts-list" class="parts-list"></div>
+                    <p id="parts-empty" class="parts-empty">Belum ada Grup atau Komponen di model aktif.</p>
+                  </div>
+                </details>
+              </section>
+
+              <button id="btn-next-step-2" class="step-next-btn" type="button">Lanjut ke Tumpuan &amp; Beban &rsaquo;</button>
+            </div>
+
+            <!-- LANGKAH 2: TUMPUAN & BEBAN -->
+            <div id="pane-step-2" class="step-pane is-hidden" role="tabpanel" aria-labelledby="tab-step-2">
+              <section class="section" aria-label="Tumpuan dan Beban">
+                <div class="section-head">
+                  <h2 class="section-title">Tumpuan &amp; Beban</h2>
+                  <button id="btn-clear-picks" class="link-btn is-hidden" type="button">Hapus Semua Titik</button>
+                </div>
+
+                <div class="card step-card">
+                  <div class="step-card-head">
+                    <span class="step-card-title">1. Bagian yang Menumpu / Menempel</span>
+                  </div>
+                  <p class="step-card-hint">Klik alas kaki meja atau sisi papan yang menempel — bebas pilih sebanyak mungkin (2, 4, atau lebih).</p>
+                  <div class="pick-row">
+                    <span id="support-status" class="pick-status">Bidang 3D belum ditandai</span>
+                    <button id="btn-pick-support" class="pick-btn" type="button">Tandai di 3D</button>
+                  </div>
+                  <div id="support-picks-list" class="pick-chips is-hidden" aria-label="Daftar bidang tumpuan terpilih"></div>
+                  <div class="pick-sub-row">
+                    <button id="btn-pick-support-su" class="pick-su-link" type="button">Atau klik di SketchUp</button>
+                  </div>
+                </div>
+
+                <div class="card step-card">
+                  <div class="step-card-head">
+                    <span class="step-card-title">2. Berat &amp; Titik Beban</span>
+                    <div class="unit-switch" role="group" aria-label="Satuan beban">
+                      <button id="btn-unit-kg" class="unit-btn is-active" type="button">kg</button>
+                      <button id="btn-unit-n" class="unit-btn" type="button">N</button>
+                    </div>
+                  </div>
+
+                  <div class="field-row">
+                    <span id="lbl-force-label" class="field-label">Berat Beban</span>
+                    <div class="number-box">
+                      <input id="inp-force" class="number-input" type="number" min="0.1" step="5" value="20" aria-label="Besar beban dalam kilogram atau newton">
+                      <span id="force-unit-badge" class="number-unit">kg</span>
+                    </div>
+                  </div>
+                  <div id="force-equiv-note" class="force-equiv-note">Setara 196,1 N</div>
+
+                  <div class="preset-chips-row" role="group" aria-label="Contoh beban cepat">
+                    <button class="preset-chip-btn" type="button" data-force-kg="40">Rak Buku 40 kg</button>
+                    <button class="preset-chip-btn" type="button" data-force-kg="60">Meja Kerja 60 kg</button>
+                    <button class="preset-chip-btn" type="button" data-force-kg="80">Orang Duduk 80 kg</button>
+                    <button class="preset-chip-btn" type="button" data-force-kg="150">Beban Berat 150 kg</button>
+                  </div>
+
+                  <div class="pick-row" style="margin-top:4px;">
+                    <span id="load-status" class="pick-status">Sisi beban belum ditandai</span>
+                    <button id="btn-pick-load" class="pick-btn" type="button">Tandai di 3D</button>
+                  </div>
+                  <div id="load-picks-list" class="pick-chips is-hidden" aria-label="Daftar titik beban terpilih"></div>
+                  <div class="pick-sub-row">
+                    <button id="btn-pick-load-su" class="pick-su-link" type="button">Atau klik di SketchUp</button>
+                  </div>
+
+                  <div class="field-row" style="margin-top:4px;">
+                    <span class="field-label">Arah Beban Baru</span>
+                    <select id="sel-load-direction" class="select-input compact" aria-label="Pilih arah gaya beban baru">
+                      <option value="-Z">Tekan ke Bawah (-Z)</option>
+                      <option value="normal">Tegak Lurus Bidang</option>
+                      <option value="+X">Dorong ke Kanan (+X)</option>
+                      <option value="-X">Dorong ke Kiri (-X)</option>
+                      <option value="+Y">Dorong ke Depan (+Y)</option>
+                      <option value="-Y">Dorong ke Belakang (-Y)</option>
+                      <option value="+Z">Tarik ke Atas (+Z)</option>
+                    </select>
+                  </div>
+                  <div class="field-sub-hint">Hanya berlaku untuk titik beban baru; titik yang sudah dipasang tetap sesuai arahnya.</div>
+                </div>
+
+                <div id="overlap-notice" class="notice-box is-warn is-hidden" role="alert"></div>
+              </section>
+            </div>
+
+            <!-- LANGKAH 3: HASIL & SIMULASI -->
+            <div id="pane-step-3" class="step-pane is-hidden" role="tabpanel" aria-labelledby="tab-step-3">
+              <section id="result-section" class="section" aria-label="Hasil Analisis">
+                <div id="result-empty-card" class="card empty-card">
+                  <svg class="empty-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="9"/>
+                    <line x1="12" y1="8" x2="12" y2="12"/>
+                    <line x1="12" y1="16" x2="12.01" y2="16"/>
+                  </svg>
+                  <div>
+                    <p class="empty-title">Belum ada hasil hitungan</p>
+                    <p class="empty-hint">Atur bahan, tumpuan, dan beban, lalu jalankan analisis.</p>
+                  </div>
+                </div>
+
+                <div id="result-verdict-card" class="verdict-card is-hidden" role="status">
+                  <div class="verdict-head">
+                    <span id="result-verdict-badge" class="verdict-badge">AMAN DIPAKAI</span>
+                  </div>
+                  <p id="result-verdict-text" class="verdict-text">—</p>
+                </div>
+
+                <div id="result-metrics-grid" class="metrics-grid is-hidden">
+                  <div class="card metric-card">
+                    <span class="metric-label">Perpindahan maksimum</span>
+                    <div class="metric-value"><strong id="res-max-disp">—</strong><span>mm</span></div>
+                    <span id="res-disp-pill" class="status-pill">Menunggu Hitung</span>
+                  </div>
+                  <div class="card metric-card">
+                    <span class="metric-label">Cadangan Kuat</span>
+                    <div class="metric-value"><strong id="res-sf-main">—</strong><span>×</span></div>
+                    <span id="res-sf-pill" class="status-pill">Batas aman ≥ 1,0×</span>
+                  </div>
+                </div>
+
+                <div id="res-critical-banner" class="notice-box is-warn is-hidden" role="status"></div>
+                <div id="res-sharp-corner-note" class="notice-box is-info is-hidden" role="status"></div>
+
+                <div id="parts-result-card" class="card parts-result-card is-hidden" aria-label="Urutan Bagian Paling Lemah">
+                  <div class="assembly-card-head">
+                    <span class="assembly-card-title">Urutan Bagian Paling Lemah</span>
+                    <span id="parts-result-pill" class="mini-pill">0 bagian</span>
+                  </div>
+                  <div id="parts-result-list" class="parts-result-list"></div>
+                </div>
+
+                <details id="tech-details-drawer" class="parts-drawer is-hidden">
+                  <summary class="parts-summary">
+                    <span class="parts-summary-left">
+                      <svg class="parts-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <polyline points="9 18 15 12 9 6"/>
+                      </svg>
+                      <span>Detail Teknis (MPa &amp; Keseimbangan)</span>
+                    </span>
+                  </summary>
+                  <div class="parts-body tech-details-grid">
+                    <div class="tech-row"><span>Tekanan Maksimum</span><strong id="res-max-vm">— MPa</strong></div>
+                    <div id="row-p98-vm" class="tech-row is-hidden"><span>Tekanan Penampang (98%)</span><strong id="res-p98-vm">— MPa</strong></div>
+                    <div class="tech-row"><span>Batas Kuat Bahan</span><strong id="res-vm-pill">— MPa</strong></div>
+                    <div class="tech-row"><span>Selisih Reaksi Gaya</span><strong id="res-eq-err">— %</strong></div>
+                    <div class="tech-row"><span>Mesin Hitung</span><strong id="res-solver-meta">Gmsh + CalculiX</strong></div>
+                  </div>
+                </details>
+
+                <div id="viz-card" class="card viz-card is-hidden">
+                  <div class="viz-head">
+                    <label class="viz-toggle-label">
+                      <input id="chk-overlay-visible" type="checkbox">
+                      <span>Tampilkan juga di SketchUp</span>
+                    </label>
+                    <button id="btn-clear-overlay" class="link-btn" type="button">Bersihkan</button>
+                  </div>
+
+                  <div class="seg-group" role="group" aria-label="Warna Peta 3D">
+                    <button id="btn-metric-vm" class="seg-btn is-active" type="button" data-metric="von_mises_mpa">Tekanan</button>
+                    <button id="btn-metric-disp" class="seg-btn" type="button" data-metric="displacement_mm">Kelenturan</button>
+                    <button id="btn-metric-sf" class="seg-btn" type="button" data-metric="safety_factor">Zona Aman</button>
+                  </div>
+
+                  <div class="seg-group" role="group" aria-label="Skala Kelenturan 3D">
+                    <button id="btn-scale-undeformed" class="seg-btn" type="button" data-scale="undeformed">Asli 0×</button>
+                    <button id="btn-scale-true" class="seg-btn" type="button" data-scale="true">Nyata 1×</button>
+                    <button id="btn-scale-auto" class="seg-btn is-active" type="button" data-scale="auto">Diperjelas</button>
+                  </div>
+
+                  <div class="viz-actions-row">
+                    <button id="btn-toggle-ghost" class="viz-pill-btn" type="button" aria-pressed="false">Bayangan Asli</button>
+                  </div>
+                </div>
+              </section>
+
+              <section class="section" aria-label="Putar Simulasi dan Ekspor">
+                <div class="section-head">
+                  <h2 class="section-title">Animasi &amp; Umur Pakai</h2>
+                </div>
+
+                <div id="sim-mode-toggle" class="seg-group two-cols" role="group" aria-label="Mode Pemutar Simulasi">
+                  <button id="btn-mode-load-ramp" class="seg-btn is-active" type="button" data-sim-mode="load_ramp">Naik Beban</button>
+                  <button id="btn-mode-timeline" class="seg-btn" type="button" data-sim-mode="timeline">Umur Pakai</button>
+                </div>
+
+                <div id="lifetime-controls" class="card lifetime-controls is-hidden" aria-label="Pengaturan Umur Pakai">
+                  <div class="lifetime-options-grid">
+                    <div class="video-opt-col">
+                      <label class="video-opt-label" for="sel-lifetime-usage">Pola Pakai</label>
+                      <select id="sel-lifetime-usage" class="video-select">
+                        <option value="cyclic" selected>Pakai Harian</option>
+                        <option value="static">Beban Diam</option>
+                      </select>
+                    </div>
+                    <div class="video-opt-col">
+                      <label class="video-opt-label" for="sel-lifetime-intensity">Intensitas</label>
+                      <select id="sel-lifetime-intensity" class="video-select">
+                        <option value="10">Ringan 10×/hr</option>
+                        <option value="25" selected>Normal 25×/hr</option>
+                        <option value="100">Intensif 100×/hr</option>
+                      </select>
+                    </div>
+                    <div class="video-opt-col">
+                      <label class="video-opt-label" for="sel-lifetime-env">Ruangan</label>
+                      <select id="sel-lifetime-env" class="video-select">
+                        <option value="dry_ac" selected>Kering / Ber-AC</option>
+                        <option value="humid_normal">Biasa / Agak Lembap</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
+                <div id="sim-row" class="sim-row is-disabled is-hidden">
+                  <input id="sim-slider" class="sim-slider" type="range" min="0" max="100" step="1" value="100" aria-label="Penggeser waktu atau persentase beban simulasi" disabled>
+                  <span id="sim-percent" class="sim-percent">100%</span>
+                  <div class="sim-controls">
+                    <button id="btn-sim-play" class="sim-icon-btn" type="button" title="Putar atau jeda animasi" aria-label="Putar animasi" disabled>
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6,4 20,12 6,20"/></svg>
+                    </button>
+                    <button id="btn-sim-reset" class="sim-icon-btn" type="button" title="Atur ulang posisi simulasi" aria-label="Atur ulang simulasi" disabled>
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+
+                <div id="lifetime-summary-card" class="card lifetime-card is-hidden" aria-label="Estimasi umur pakai">
+                  <div class="lifetime-card-head">
+                    <span class="lifetime-card-title">Estimasi umur pakai</span>
+                    <span id="lifetime-point-badge" class="mini-pill">—</span>
+                  </div>
+                  <div class="lifetime-stats-grid">
+                    <div class="lifetime-stat">
+                      <span class="lifetime-stat-label">Rentang Aman</span>
+                      <strong id="lifetime-years" class="lifetime-stat-val">—</strong>
+                    </div>
+                    <div class="lifetime-stat">
+                      <span class="lifetime-stat-label">Perkiraan Siklus</span>
+                      <strong id="lifetime-cycles" class="lifetime-stat-val">—</strong>
+                    </div>
+                    <div class="lifetime-stat">
+                      <span class="lifetime-stat-label">Pengikisan</span>
+                      <strong id="lifetime-wear" class="lifetime-stat-val">0%</strong>
+                    </div>
+                  </div>
+                  <p id="lifetime-empty-note" class="parts-empty is-hidden">Data perkiraan umur pakai belum tersedia untuk hasil ini.</p>
+                </div>
+
+                <details id="export-drawer" class="parts-drawer is-hidden">
+                  <summary class="parts-summary">
+                    <span class="parts-summary-left">
+                      <svg class="parts-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <polyline points="9 18 15 12 9 6"/>
+                      </svg>
+                      <span>Simpan Video &amp; Laporan (PDF / Excel)</span>
+                    </span>
+                  </summary>
+                  <div id="export-card" class="parts-body video-card" style="border:none;box-shadow:none;">
+                    <div class="export-tab-group" role="tablist" aria-label="Jenis Ekspor Hasil">
+                      <button id="tab-export-video" class="export-tab-btn is-active" type="button" role="tab" aria-selected="true" data-export-tab="video">Video</button>
+                      <button id="tab-export-report" class="export-tab-btn" type="button" role="tab" aria-selected="false" data-export-tab="report">Laporan (PDF)</button>
+                    </div>
+
+                    <div id="pane-export-video">
+                      <div class="video-options-grid">
+                        <div class="video-opt-col">
+                          <label class="video-opt-label" for="sel-video-duration">Durasi</label>
+                          <select id="sel-video-duration" class="video-select">
+                            <option value="4">4 detik</option>
+                            <option value="6" selected>6 detik</option>
+                            <option value="10">10 detik</option>
+                          </select>
+                        </div>
+                        <div class="video-opt-col">
+                          <label class="video-opt-label" for="sel-video-res">Kualitas</label>
+                          <select id="sel-video-res" class="video-select">
+                            <option value="720p">720p HD</option>
+                            <option value="1080p" selected>1080p FHD (Jernih)</option>
+                          </select>
+                        </div>
+                        <div class="video-opt-col">
+                          <label class="video-opt-label" for="sel-video-format">Format</label>
+                          <select id="sel-video-format" class="video-select">
+                            <option value="mp4" selected>MP4</option>
+                            <option value="webm">WebM</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div id="video-progress-wrap" class="video-progress-wrap is-hidden" style="margin-top:6px;">
+                        <div class="video-progress-track"><div id="video-progress-fill" class="video-progress-fill"></div></div>
+                        <span id="video-progress-text" class="video-progress-text">Menyiapkan...</span>
+                      </div>
+
+                      <div class="action-stack" style="margin-top:7px;">
+                        <button id="btn-export-video" class="secondary-btn" type="button" disabled>Ekspor Video Simulasi</button>
+                        <button id="btn-cancel-video" class="secondary-btn is-hidden" type="button">Batal Rekam</button>
+                      </div>
+                    </div>
+
+                    <div id="pane-export-report" class="report-pane is-hidden">
+                      <div class="video-opt-col">
+                        <label class="video-opt-label" for="sel-report-format">Format Dokumen</label>
+                        <select id="sel-report-format" class="video-select">
+                          <option value="pdf" selected>Laporan PDF (.pdf)</option>
+                          <option value="html">Dokumen Web Siap Cetak (.html)</option>
+                          <option value="csv">Tabel Data Excel (.csv)</option>
+                        </select>
+                      </div>
+                      <p class="report-hint">Menyimpan ringkasan kekuatan, bahan, sumber data, beban (kg &amp; N), kesimpulan praktis, dan foto 3D.</p>
+                      <button id="btn-export-report" class="secondary-btn" type="button" disabled>Simpan Laporan</button>
+                    </div>
+
+                    <div id="video-notice" class="notice-box is-hidden" role="status"></div>
+                  </div>
+                </details>
+              </section>
+            </div>
           </div>
-          <div id="parts-list" class="parts-list"></div>
-          <p id="parts-empty" class="parts-empty">Belum ada Grup atau Komponen di model aktif.</p>
         </div>
-      </details>
-    </section>
 
-    <section class="section" aria-label="Bahan dan Beban">
-      <div class="section-head">
-        <h2 class="section-title">Bahan &amp; Beban</h2>
-        <button id="btn-clear-picks" class="link-btn is-hidden" type="button">Hapus Pilihan 3D</button>
+        <div class="inspector-footer">
+          <div class="action-stack">
+            <button id="btn-analyze" class="primary-btn is-hidden" type="button">
+              <span id="btn-analyze-label">Jalankan analisis</span>
+              <span aria-hidden="true">&raquo;</span>
+            </button>
+            <button id="btn-cancel-analyze" class="secondary-btn is-hidden" type="button">Batalkan Analisis</button>
+          </div>
+          <div id="analyze-notice" class="notice-box is-hidden" role="status"></div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- MODAL PUSTAKA & PENYUNTING BAHAN ALA AUTODESK INVENTOR -->
+  <div id="material-library-modal" class="matlib-backdrop is-hidden" role="dialog" aria-modal="true" aria-labelledby="matlib-modal-title">
+    <div class="matlib-dialog">
+      <div class="matlib-header">
+        <div>
+          <h2 id="matlib-modal-title" class="matlib-title">Pustaka &amp; Penyunting Bahan</h2>
+          <p class="matlib-subtitle">Pilih bahan standar terkunci, atau duplikat ke Pustaka Pribadi dan isi data fisik dari brosur / hasil uji.</p>
+        </div>
+        <button id="matlib-close" class="viewport-error-close" type="button" aria-label="Tutup jendela pustaka bahan">&times;</button>
       </div>
 
-      <select id="sel-material" class="select-input" aria-label="Pilih bahan papan">
-        <option value="multipleks_20">Multipleks 20 mm</option>
-      </select>
-      <div id="material-spec" class="material-spec">E 9858 MPa · ν 0.35 · Batas 35 MPa · 680 kg/m³</div>
-
-      <div class="field-block">
-        <div class="field-row">
-          <span class="field-label">
-            <svg class="field-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M4 18h16"/>
-              <path d="M7 14h10"/>
-              <path d="M12 6v8"/>
-              <path d="M9 11l3 3 3-3"/>
-            </svg>
-            Tumpuan
-          </span>
-          <select id="sel-support" class="select-input compact" aria-label="Pilih jenis tumpuan">
-            <option value="fixed_end">Jepit Satu Ujung</option>
-          </select>
-        </div>
-        <div class="pick-row">
-          <span id="support-status" class="pick-status">Sisi 3D belum ditandai</span>
-          <button id="btn-pick-support" class="pick-btn" type="button">Pilih di 3D</button>
-        </div>
-      </div>
-
-      <div class="field-block">
-        <div class="field-row">
-          <span class="field-label">
-            <svg class="field-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M12 4v16"/>
-              <path d="M8 8l4-4 4 4"/>
-              <path d="M8 16l4 4 4-4"/>
-            </svg>
-            Gaya Beban
-          </span>
-          <div class="number-box">
-            <input id="inp-force" class="number-input" type="number" min="0.1" step="10" value="150" aria-label="Besar gaya beban dalam newton">
-            <span class="number-unit">N</span>
+      <div class="matlib-body">
+        <div class="matlib-left">
+          <input id="matlib-search" class="text-input" type="search" placeholder="Cari nama atau sumber bahan..." aria-label="Cari bahan">
+          <div class="scope-toggle matlib-filter-row" role="group" aria-label="Filter pustaka bahan">
+            <button class="scope-btn is-active" type="button" data-matlib-filter="all">Semua</button>
+            <button class="scope-btn" type="button" data-matlib-filter="builtin">Bawaan 🔒</button>
+            <button class="scope-btn" type="button" data-matlib-filter="custom">Pribadi</button>
+          </div>
+          <div id="matlib-list" class="matlib-list" role="listbox" aria-label="Daftar bahan"></div>
+          <div class="matlib-left-actions">
+            <button id="matlib-btn-new" class="action-chip-btn" type="button">+ Buat Baru</button>
+            <button id="matlib-btn-duplicate" class="action-chip-btn" type="button">Duplikat</button>
+            <button id="matlib-btn-import" class="action-chip-btn" type="button">Impor</button>
+            <button id="matlib-btn-export" class="action-chip-btn" type="button">Ekspor</button>
           </div>
         </div>
-        <div class="pick-row">
-          <span id="load-status" class="pick-status">Sisi 3D belum ditandai</span>
-          <button id="btn-pick-load" class="pick-btn" type="button">Pilih di 3D</button>
-        </div>
-      </div>
-    </section>
 
-    <section class="section" aria-label="Hasil Analisis">
-      <div class="section-head">
-        <h2 class="section-title">Hasil Analisis</h2>
-      </div>
-
-      <div class="metrics-grid">
-        <div class="card metric-card">
-          <span class="metric-label">Tegangan Maksimum</span>
-          <div class="metric-value">
-            <strong>—</strong>
-            <span>MPa</span>
+        <div class="matlib-right">
+          <div class="matlib-right-head">
+            <span id="matlib-detail-badge" class="mini-pill">Bawaan Terkunci 🔒</span>
+            <span id="matlib-model-badge" class="mini-pill">Model: Isotropik Linear</span>
           </div>
-          <span class="status-pill">Tahap Berikutnya</span>
-        </div>
 
-        <div class="card metric-card">
-          <span class="metric-label">Lendutan Ujung</span>
-          <div class="metric-value">
-            <strong>—</strong>
-            <span>mm</span>
+          <div id="matlib-lock-banner" class="notice-box is-hidden">
+            Bahan standar bawaan terkunci agar data acuan tetap terjaga. Klik <strong>Duplikat</strong> untuk membuat versi pribadi dengan data Anda sendiri.
           </div>
-          <span class="status-pill">Tahap Berikutnya</span>
+
+          <details id="matlib-ai-box" class="parts-drawer">
+            <summary class="parts-summary">
+              <span class="parts-summary-left">
+                <svg class="parts-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="9 18 15 12 9 6"/>
+                </svg>
+                <span>Bantuan Cari Data via AI (Salin Perintah &rarr; Tempel Hasil)</span>
+              </span>
+            </summary>
+            <div class="parts-body">
+              <p class="report-hint">1) Isi Nama Bahan di bawah lalu klik <strong>Salin Perintah AI</strong>. 2) Tempel ke ChatGPT/Gemini gratis. 3) Salin blok JSON jawabannya, tempel di kotak ini, lalu klik <strong>Isi Otomatis</strong> (wajib cek brosur resmi sebelum produksi).</p>
+              <div class="matlib-ai-btn-row">
+                <button id="matlib-btn-copy-prompt" class="action-chip-btn" type="button">Salin Perintah AI</button>
+                <span id="matlib-ai-copy-status" class="rename-meta"></span>
+              </div>
+              <textarea id="matlib-ai-paste" class="matlib-textarea" rows="3" placeholder='Tempel jawaban JSON atau daftar sifat bahan dari AI di sini...'></textarea>
+              <div class="matlib-ai-btn-row">
+                <button id="matlib-btn-parse-ai" class="save-btn" type="button">Tempel &amp; Isi Otomatis</button>
+                <span id="matlib-ai-parse-status" class="rename-meta"></span>
+              </div>
+            </div>
+          </details>
+
+          <div class="matlib-form-scroll">
+            <div class="matlib-group-title">1. Identitas &amp; Sumber Data</div>
+            <div class="matlib-grid-2">
+              <div class="matlib-field">
+                <label for="mat-f-name">Nama Bahan *</label>
+                <input id="mat-f-name" class="text-input" type="text" placeholder="mis. Kayu Ulin Kering Udara">
+              </div>
+              <div class="matlib-field">
+                <label for="mat-f-category">Golongan Bahan *</label>
+                <select id="mat-f-category" class="select-input compact-full">
+                  <option value="engineered_wood">Papan Olahan (Multipleks / Blockboard)</option>
+                  <option value="solid_wood">Kayu Utuh / Solid</option>
+                  <option value="fibreboard">Papan Serat / Partikel (MDF / PB)</option>
+                  <option value="steel">Baja / Besi Struktural</option>
+                  <option value="aluminium">Aluminium &amp; Paduan Ringan</option>
+                  <option value="brittle_glass_stone">Kaca / Batu Alam (Getas)</option>
+                  <option value="polymer_acrylic">Akrilik / Polimer Struktural</option>
+                </select>
+              </div>
+            </div>
+            <div class="matlib-field">
+              <label for="mat-f-source">Sumber Data / Brosur / Standar *</label>
+              <input id="mat-f-source" class="text-input" type="text" placeholder="mis. Brosur PT X / SNI / Datasheets.com">
+            </div>
+            <div class="matlib-field">
+              <label for="mat-f-desc">Catatan Kondisi Penerapan</label>
+              <input id="mat-f-desc" class="text-input" type="text" placeholder="mis. Kadar air 12%, dipakai interior ruang kering">
+            </div>
+
+            <div class="matlib-group-title">2. Sifat Mekanis Wajib (Otomatis Konversi Satuan)</div>
+            <div class="matlib-grid-2">
+              <div class="matlib-field">
+                <label for="mat-f-e">Modulus Elastisitas (E) *</label>
+                <div class="matlib-unit-input">
+                  <input id="mat-f-e" class="text-input" type="number" step="any" min="0">
+                  <select id="mat-u-e" class="matlib-unit-sel" aria-label="Satuan Modulus Elastisitas">
+                    <option value="MPa">MPa</option>
+                    <option value="GPa">GPa</option>
+                    <option value="kPa">kPa</option>
+                    <option value="kgcm2">kg/cm²</option>
+                  </select>
+                </div>
+                <span id="mat-c-e" class="matlib-conv-hint">= 0 MPa</span>
+              </div>
+
+              <div class="matlib-field">
+                <label for="mat-f-nu">Rasio Poisson (ν) *</label>
+                <input id="mat-f-nu" class="text-input" type="number" step="0.01" min="0.05" max="0.49" placeholder="0.05 – 0.49">
+                <span class="matlib-conv-hint">Umum: kayu 0,35 · baja 0,30 · kaca 0,22</span>
+              </div>
+
+              <div class="matlib-field">
+                <label for="mat-f-g">Modulus Geser (G) <small>(otomatis)</small></label>
+                <input id="mat-f-g" class="text-input is-readonly" type="text" readonly value="0 MPa">
+                <span class="matlib-conv-hint">Rumus isotropik: G = E / (2 × (1 + ν))</span>
+              </div>
+
+              <div class="matlib-field">
+                <label for="mat-f-rho">Berat Jenis (ρ) *</label>
+                <div class="matlib-unit-input">
+                  <input id="mat-f-rho" class="text-input" type="number" step="any" min="0">
+                  <select id="mat-u-rho" class="matlib-unit-sel" aria-label="Satuan Berat Jenis">
+                    <option value="kgm3">kg/m³</option>
+                    <option value="gcm3">g/cm³</option>
+                  </select>
+                </div>
+                <span id="mat-c-rho" class="matlib-conv-hint">= 0 kg/m³</span>
+              </div>
+            </div>
+
+            <div class="matlib-group-title">3. Batas Kekuatan &amp; Kriteria Faktor Keamanan</div>
+            <div class="matlib-grid-2">
+              <div class="matlib-field">
+                <label for="mat-f-bend">Kuat Lentur (MOR) *</label>
+                <div class="matlib-unit-input">
+                  <input id="mat-f-bend" class="text-input" type="number" step="any" min="0">
+                  <select id="mat-u-bend" class="matlib-unit-sel" aria-label="Satuan Kuat Lentur">
+                    <option value="MPa">MPa</option>
+                    <option value="kPa">kPa</option>
+                    <option value="kgcm2">kg/cm²</option>
+                  </select>
+                </div>
+                <span id="mat-c-bend" class="matlib-conv-hint">= 0 MPa</span>
+              </div>
+
+              <div class="matlib-field">
+                <label for="mat-f-yield">Batas Luluh (Yield) *</label>
+                <div class="matlib-unit-input">
+                  <input id="mat-f-yield" class="text-input" type="number" step="any" min="0">
+                  <select id="mat-u-yield" class="matlib-unit-sel" aria-label="Satuan Batas Luluh">
+                    <option value="MPa">MPa</option>
+                    <option value="kPa">kPa</option>
+                    <option value="kgcm2">kg/cm²</option>
+                  </select>
+                </div>
+                <span id="mat-c-yield" class="matlib-conv-hint">= 0 MPa</span>
+              </div>
+
+              <div class="matlib-field">
+                <label for="mat-f-ult">Kuat Tarik Maksimum (UTS) *</label>
+                <div class="matlib-unit-input">
+                  <input id="mat-f-ult" class="text-input" type="number" step="any" min="0">
+                  <select id="mat-u-ult" class="matlib-unit-sel" aria-label="Satuan Batas Putus">
+                    <option value="MPa">MPa</option>
+                    <option value="kPa">kPa</option>
+                    <option value="kgcm2">kg/cm²</option>
+                  </select>
+                </div>
+                <span id="mat-c-ult" class="matlib-conv-hint">= 0 MPa</span>
+              </div>
+
+              <div class="matlib-field">
+                <label for="mat-f-criterion">Patokan Faktor Aman</label>
+                <select id="mat-f-criterion" class="select-input compact-full">
+                  <option value="bending_strength">Kuat Lentur (Kayu / Papan / Kaca)</option>
+                  <option value="yield_strength">Batas Luluh (Logam / Akrilik)</option>
+                  <option value="ultimate_strength">Kuat Tarik Maksimum (UTS)</option>
+                </select>
+              </div>
+            </div>
+
+            <details class="parts-drawer" style="margin-top:8px;">
+              <summary class="parts-summary">
+                <span class="parts-summary-left">
+                  <svg class="parts-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="9 18 15 12 9 6"/>
+                  </svg>
+                  <span>Faktor Rayapan Umur Pakai (Eurocode 5 k_def)</span>
+                </span>
+              </summary>
+              <div class="parts-body matlib-grid-2">
+                <div class="matlib-field">
+                  <label for="mat-f-k1">Rayapan Ruang Kering (SC1)</label>
+                  <input id="mat-f-k1" class="text-input" type="number" step="0.05" min="0" max="5">
+                </div>
+                <div class="matlib-field">
+                  <label for="mat-f-k2">Rayapan Agak Lembap (SC2)</label>
+                  <input id="mat-f-k2" class="text-input" type="number" step="0.05" min="0" max="6">
+                </div>
+              </div>
+            </details>
+
+            <div id="matlib-errors" class="notice-box is-err is-hidden" role="alert" style="margin-top:8px;"></div>
+            <div id="matlib-warnings" class="notice-box is-warn is-hidden" role="status" style="margin-top:6px;"></div>
+            <div id="matlib-io-notice" class="notice-box is-hidden" role="status" style="margin-top:6px;"></div>
+          </div>
+
+          <div class="matlib-footer">
+            <button id="matlib-btn-delete" class="action-chip-btn is-danger is-hidden" type="button">Hapus</button>
+            <div class="matlib-footer-right">
+              <button id="matlib-btn-close-footer" class="action-chip-btn" type="button">Tutup</button>
+              <button id="matlib-btn-save" class="save-btn is-hidden" type="button">Simpan ke Pustaka Pribadi</button>
+              <button id="matlib-btn-apply" class="save-btn" type="button">Pakai Bahan Ini</button>
+            </div>
+          </div>
         </div>
       </div>
-    </section>
-
-    <section class="section" aria-label="Putar Simulasi">
-      <div class="section-head">
-        <h2 class="section-title">Putar Simulasi</h2>
-      </div>
-
-      <div class="sim-row" aria-disabled="true">
-        <div class="sim-track">
-          <div class="sim-fill"></div>
-          <span class="sim-knob"></span>
-        </div>
-        <div class="sim-controls">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-            <polygon points="6,4 20,12 6,20"/>
-          </svg>
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-            <rect x="6" y="4" width="4" height="16" rx="1"/>
-            <rect x="14" y="4" width="4" height="16" rx="1"/>
-          </svg>
-        </div>
-      </div>
-
-      <button id="btn-analyze" class="primary-btn" type="button">
-        <span>Jalankan Analisis</span>
-        <span aria-hidden="true">&raquo;</span>
-      </button>
-
-      <div id="analyze-notice" class="notice-box is-hidden" role="status"></div>
-    </section>
-  </main>
-
-  <script>
-    (function () {
-      var THEME_KEY = 'luciansvon_stresstest_theme';
-      var root = document.documentElement;
-      var toggle = document.getElementById('theme-toggle');
-      var badge = document.getElementById('obj-badge');
-      var dimCard = document.getElementById('dim-card');
-      var emptyCard = document.getElementById('empty-card');
-      var emptyTitle = document.getElementById('empty-title');
-      var emptyHint = document.getElementById('empty-hint');
-      var valPanjang = document.getElementById('val-panjang');
-      var valLebar = document.getElementById('val-lebar');
-      var valTebal = document.getElementById('val-tebal');
-      var renameBlock = document.getElementById('rename-block');
-      var inpPartName = document.getElementById('inp-part-name');
-      var btnSaveName = document.getElementById('btn-save-name');
-      var btnScopeAll = document.getElementById('btn-scope-all');
-      var btnScopeSelected = document.getElementById('btn-scope-selected');
-      var renameMeta = document.getElementById('rename-meta');
-      var namingNotice = document.getElementById('naming-notice');
-      var partsDrawer = document.getElementById('parts-drawer');
-      var partsCountPill = document.getElementById('parts-count-pill');
-      var partsUnnamedPill = document.getElementById('parts-unnamed-pill');
-      var partsSelectedInfo = document.getElementById('parts-selected-info');
-      var btnSelectAll = document.getElementById('btn-select-all');
-      var btnClearSelect = document.getElementById('btn-clear-select');
-      var btnOrganizeDupes = document.getElementById('btn-organize-dupes');
-      var btnAutoNameAll = document.getElementById('btn-auto-name-all');
-      var partsList = document.getElementById('parts-list');
-      var partsEmpty = document.getElementById('parts-empty');
-      var lastSelectionKey = null;
-      var selMaterial = document.getElementById('sel-material');
-      var materialSpec = document.getElementById('material-spec');
-      var selSupport = document.getElementById('sel-support');
-      var inpForce = document.getElementById('inp-force');
-      var supportStatus = document.getElementById('support-status');
-      var loadStatus = document.getElementById('load-status');
-      var btnPickSupport = document.getElementById('btn-pick-support');
-      var btnPickLoad = document.getElementById('btn-pick-load');
-      var btnClearPicks = document.getElementById('btn-clear-picks');
-      var btnAnalyze = document.getElementById('btn-analyze');
-      var analyzeNotice = document.getElementById('analyze-notice');
-
-      function applyTheme(mode) {
-        var isDark = mode === 'dark';
-        if (isDark) {
-          root.setAttribute('data-theme', 'dark');
-        } else {
-          root.removeAttribute('data-theme');
-        }
-        toggle.setAttribute('aria-checked', isDark ? 'true' : 'false');
-        try {
-          window.localStorage.setItem(THEME_KEY, isDark ? 'dark' : 'light');
-        } catch (err) {
-          // Ignore storage errors in restricted environments.
-        }
-      }
-
-      try {
-        if (window.localStorage.getItem(THEME_KEY) === 'dark') {
-          applyTheme('dark');
-        }
-      } catch (err) {
-        // Default to light theme.
-      }
-
-      toggle.addEventListener('click', function () {
-        var next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
-        applyTheme(next);
-      });
-
-      function callRuby(name, arg) {
-        if (window.sketchup && typeof window.sketchup[name] === 'function') {
-          if (typeof arg === 'undefined') {
-            window.sketchup[name]();
-          } else {
-            window.sketchup[name](arg);
-          }
-        }
-      }
-
-      document.getElementById('btn-refresh-icon').addEventListener('click', function () {
-        callRuby('refresh');
-      });
-      document.getElementById('btn-refresh-text').addEventListener('click', function () {
-        callRuby('refresh');
-      });
-      function submitPartName() {
-        callRuby('rename_selected', inpPartName.value);
-      }
-      btnSaveName.addEventListener('click', submitPartName);
-      inpPartName.addEventListener('keydown', function (event) {
-        if (event.key === 'Enter') {
-          event.preventDefault();
-          submitPartName();
-        }
-      });
-      btnScopeAll.addEventListener('click', function () {
-        callRuby('set_rename_scope', 'all_same_size');
-      });
-      btnScopeSelected.addEventListener('click', function () {
-        callRuby('set_rename_scope', 'selected_only');
-      });
-      btnSelectAll.addEventListener('click', function () {
-        callRuby('select_all_parts');
-      });
-      btnClearSelect.addEventListener('click', function () {
-        callRuby('clear_part_selection');
-      });
-      partsDrawer.addEventListener('toggle', function () {
-        if (partsDrawer.open) {
-          scrollToSelectedPart();
-        }
-      });
-      btnOrganizeDupes.addEventListener('click', function () {
-        callRuby('organize_duplicates');
-      });
-      btnAutoNameAll.addEventListener('click', function () {
-        callRuby('auto_name_all');
-      });
-      selMaterial.addEventListener('change', function () {
-        callRuby('set_material', selMaterial.value);
-      });
-      selSupport.addEventListener('change', function () {
-        callRuby('set_support_type', selSupport.value);
-      });
-      inpForce.addEventListener('input', function () {
-        callRuby('set_force', inpForce.value);
-      });
-      btnPickSupport.addEventListener('click', function () {
-        callRuby('start_pick_support');
-      });
-      btnPickLoad.addEventListener('click', function () {
-        callRuby('start_pick_load');
-      });
-      btnClearPicks.addEventListener('click', function () {
-        callRuby('clear_picks');
-      });
-      btnAnalyze.addEventListener('click', function () {
-        callRuby('validate_and_prepare');
-      });
-
-      function populateOptions(selectEl, items, currentId) {
-        if (!Array.isArray(items) || items.length === 0) {
-          return;
-        }
-        var sig = items.map(function (item) { return item.id; }).join('|');
-        if (selectEl.dataset.sig !== sig) {
-          selectEl.innerHTML = '';
-          items.forEach(function (item) {
-            var opt = document.createElement('option');
-            opt.value = item.id;
-            opt.textContent = item.name;
-            selectEl.appendChild(opt);
-          });
-          selectEl.dataset.sig = sig;
-        }
-        if (currentId) {
-          selectEl.value = currentId;
-        }
-      }
-
-      function renderPickState(statusEl, btnEl, pick, isPicking, emptyText) {
-        statusEl.className = 'pick-status';
-        btnEl.classList.remove('is-active');
-
-        if (isPicking) {
-          statusEl.textContent = 'Klik sisi di layar 3D...';
-          statusEl.classList.add('is-picking');
-          btnEl.textContent = 'Sedang Memilih...';
-          btnEl.classList.add('is-active');
-        } else if (pick && pick.label) {
-          statusEl.textContent = '✓ ' + pick.label;
-          statusEl.classList.add('is-set');
-          btnEl.textContent = 'Ubah di 3D';
-        } else {
-          statusEl.textContent = emptyText;
-          btnEl.textContent = 'Pilih di 3D';
-        }
-      }
-
-      function renderValidation(validation) {
-        if (!validation) {
-          analyzeNotice.className = 'notice-box is-hidden';
-          analyzeNotice.innerHTML = '';
-          return;
-        }
-
-        analyzeNotice.className = 'notice-box ' + (validation.valid ? 'is-ok' : 'is-warn');
-        analyzeNotice.innerHTML = '';
-
-        var summaryEl = document.createElement('div');
-        summaryEl.textContent = validation.summary || '';
-        analyzeNotice.appendChild(summaryEl);
-
-        if (Array.isArray(validation.errors) && validation.errors.length > 0) {
-          var ul = document.createElement('ul');
-          ul.className = 'notice-list';
-          validation.errors.forEach(function (errText) {
-            var li = document.createElement('li');
-            li.textContent = errText;
-            ul.appendChild(li);
-          });
-          analyzeNotice.appendChild(ul);
-        }
-      }
-
-      function scrollToSelectedPart() {
-        if (!partsDrawer.open) {
-          return;
-        }
-        var selectedEl = partsList.querySelector('.part-row-wrap.is-selected');
-        if (selectedEl && typeof selectedEl.scrollIntoView === 'function') {
-          selectedEl.scrollIntoView({ block: 'nearest' });
-        }
-      }
-
-      function renderNamingSection(data) {
-        var naming = data.naming || {};
-        var selectedPids = Array.isArray(naming.selected_pids) ? naming.selected_pids : [];
-        var selectedValidCount = Number(naming.selected_valid_count || selectedPids.length || 0);
-        var selectionKey = selectedPids.slice().sort().join(',');
-        var selectionChanged = selectionKey !== lastSelectionKey;
-        var renameScope = naming.rename_scope === 'selected_only' ? 'selected_only' : 'all_same_size';
-
-        badge.classList.toggle('is-unnamed', Boolean(data.ok && !data.has_name));
-
-        if (selectedValidCount >= 1) {
-          renameBlock.classList.remove('is-hidden');
-
-          if (selectedValidCount >= 2) {
-            if (selectionChanged || document.activeElement !== inpPartName) {
-              if (selectionChanged) {
-                inpPartName.value = '';
-              }
-            }
-            inpPartName.placeholder = 'Ketik nama untuk ' + selectedValidCount + ' bagian terpilih';
-
-            btnScopeAll.disabled = true;
-            btnScopeAll.classList.remove('is-active');
-            btnScopeSelected.disabled = false;
-            btnScopeSelected.classList.add('is-active');
-            btnScopeSelected.textContent = 'Hanya yang Dipilih (' + selectedValidCount + ')';
-
-            renameMeta.textContent =
-              selectedValidCount + ' bagian terpilih akan dinamai urut (Nama, Nama-1, dst.). Bagian lain tidak diubah.';
-          } else {
-            if (selectionChanged || document.activeElement !== inpPartName) {
-              inpPartName.value = data.display_name || '';
-            }
-            inpPartName.placeholder = 'Ketik nama bagian, mis. Part A';
-
-            btnScopeAll.disabled = false;
-            btnScopeSelected.disabled = false;
-            btnScopeSelected.textContent = 'Hanya yang Dipilih';
-            btnScopeAll.classList.toggle('is-active', renameScope === 'all_same_size');
-            btnScopeSelected.classList.toggle('is-active', renameScope === 'selected_only');
-
-            if (renameScope === 'selected_only') {
-              renameMeta.textContent = 'Mode Hanya yang Dipilih: hanya menamai 1 bagian ini saja (bagian lain tidak diubah).';
-            } else {
-              var sameSizeCount = Number(naming.selected_same_size_count || 0);
-              var autoCount = Number(naming.selected_same_size_auto_count || 0);
-              if (sameSizeCount > 0 && autoCount > 0) {
-                renameMeta.textContent =
-                  'Ada ' + sameSizeCount + ' bagian berukuran sama (' + autoCount +
-                  ' akan otomatis mengikuti jadi -1, -2, dst.).';
-              } else if (sameSizeCount > 0) {
-                renameMeta.textContent =
-                  'Ada ' + sameSizeCount + ' bagian berukuran sama (nama khusus yang sudah ada tetap aman).';
-              } else {
-                renameMeta.textContent = 'Belum ada duplikat berukuran sama untuk bagian ini.';
-              }
-            }
-          }
-        } else {
-          renameBlock.classList.add('is-hidden');
-        }
-
-        lastSelectionKey = selectionKey;
-
-        var feedback = naming.feedback;
-        if (feedback && feedback.message) {
-          var cls = 'notice-box';
-          if (feedback.kind === 'ok') {
-            cls += ' is-ok';
-          } else if (feedback.kind === 'warn') {
-            cls += ' is-warn';
-          }
-          namingNotice.className = cls;
-          namingNotice.textContent = feedback.message;
-        } else {
-          namingNotice.className = 'notice-box is-hidden';
-          namingNotice.textContent = '';
-        }
-
-        var totalCount = Number(naming.total_count || 0);
-        var unnamedCount = Number(naming.unnamed_count || 0);
-        var dupPendingCount = Number(naming.duplicate_pending_count || 0);
-
-        partsCountPill.textContent = totalCount + ' bagian';
-        if (unnamedCount > 0) {
-          partsUnnamedPill.textContent = unnamedCount + ' kosong';
-          partsUnnamedPill.classList.remove('is-hidden');
-        } else {
-          partsUnnamedPill.classList.add('is-hidden');
-        }
-
-        partsSelectedInfo.textContent = selectedValidCount + ' dipilih';
-        btnSelectAll.disabled = totalCount === 0 || Boolean(naming.all_selected);
-        btnClearSelect.disabled = selectedValidCount === 0;
-
-        if (selectedValidCount >= 2) {
-          btnOrganizeDupes.textContent = dupPendingCount > 0
-            ? 'Rapikan Terpilih (' + dupPendingCount + ')'
-            : 'Rapikan Terpilih';
-          btnAutoNameAll.textContent = 'Namai Terpilih';
-        } else {
-          btnOrganizeDupes.textContent = dupPendingCount > 0
-            ? 'Rapikan Duplikat (' + dupPendingCount + ')'
-            : 'Rapikan Duplikat';
-          btnAutoNameAll.textContent = 'Namai Cepat';
-        }
-
-        partsList.innerHTML = '';
-        var parts = Array.isArray(naming.parts) ? naming.parts : [];
-        if (parts.length === 0) {
-          partsList.classList.add('is-hidden');
-          partsEmpty.classList.remove('is-hidden');
-          return;
-        }
-
-        partsList.classList.remove('is-hidden');
-        partsEmpty.classList.add('is-hidden');
-
-        parts.forEach(function (part) {
-          var wrap = document.createElement('div');
-          wrap.className = 'part-row-wrap' + (part.is_selected ? ' is-selected' : '');
-
-          var check = document.createElement('input');
-          check.type = 'checkbox';
-          check.className = 'part-check';
-          check.checked = Boolean(part.is_selected);
-          check.setAttribute('aria-label', 'Pilih ' + (part.has_name ? part.name : 'bagian belum dinamai'));
-          check.addEventListener('click', function (event) {
-            event.stopPropagation();
-            callRuby('toggle_part_selection', String(part.pid));
-          });
-
-          var rowBtn = document.createElement('button');
-          rowBtn.type = 'button';
-          rowBtn.className = 'part-row-btn';
-
-          var mainWrap = document.createElement('span');
-          mainWrap.className = 'part-row-main';
-
-          var nameSpan = document.createElement('span');
-          nameSpan.className = 'part-name' + (part.has_name ? '' : ' is-unnamed');
-          nameSpan.textContent = part.has_name ? part.name : 'Belum Dinamai';
-          mainWrap.appendChild(nameSpan);
-
-          if (Number(part.same_size_total || 0) > 1) {
-            var countSpan = document.createElement('span');
-            countSpan.className = 'part-dup-count';
-            countSpan.textContent = '×' + part.same_size_total;
-            mainWrap.appendChild(countSpan);
-          }
-
-          var dimsSpan = document.createElement('span');
-          dimsSpan.className = 'part-dims';
-          dimsSpan.textContent = part.dimensions_label || '';
-
-          rowBtn.appendChild(mainWrap);
-          rowBtn.appendChild(dimsSpan);
-          rowBtn.addEventListener('click', function () {
-            callRuby('select_part', String(part.pid));
-          });
-
-          wrap.appendChild(check);
-          wrap.appendChild(rowBtn);
-          partsList.appendChild(wrap);
-        });
-
-        if (selectionChanged) {
-          scrollToSelectedPart();
-        }
-      }
-
-      window.StressTestPanel = {
-        render: function (data) {
-          if (!data || typeof data !== 'object') {
-            return;
-          }
-
-          badge.textContent = data.badge_text || 'Belum Ada Pilihan';
-
-          if (data.ok) {
-            valPanjang.textContent = data.panjang_text || '0';
-            valLebar.textContent = data.lebar_text || '0';
-            valTebal.textContent = data.tebal_text || '0';
-            dimCard.classList.remove('is-hidden');
-            emptyCard.classList.add('is-hidden');
-          } else {
-            emptyTitle.textContent = data.title || 'Belum ada objek yang dipilih';
-            emptyHint.textContent = data.hint || 'Pilih tepat satu Grup atau Komponen terlebih dahulu, lalu klik Cek Ulang.';
-            dimCard.classList.add('is-hidden');
-            emptyCard.classList.remove('is-hidden');
-          }
-
-          renderNamingSection(data);
-
-          var catalog = data.catalog || {};
-          var setup = data.setup || {};
-
-          populateOptions(selMaterial, catalog.materials, setup.material_id);
-          populateOptions(selSupport, catalog.support_types, setup.support_type_id);
-
-          if (Array.isArray(catalog.materials)) {
-            var activeMat = catalog.materials.find(function (m) { return m.id === setup.material_id; });
-            if (activeMat) {
-              materialSpec.textContent =
-                'E ' + activeMat.elastic_modulus_mpa + ' MPa · ν ' + activeMat.poisson_ratio +
-                ' · Batas ' + activeMat.bending_strength_mpa + ' MPa · ' + activeMat.density_kg_m3 + ' kg/m³';
-            }
-          }
-
-          if (document.activeElement !== inpForce && typeof setup.force_text === 'string') {
-            inpForce.value = setup.force_text;
-          }
-
-          renderPickState(
-            supportStatus,
-            btnPickSupport,
-            setup.support_pick,
-            setup.active_pick_mode === 'support',
-            'Bidang 3D belum ditandai'
-          );
-          renderPickState(
-            loadStatus,
-            btnPickLoad,
-            setup.load_pick,
-            setup.active_pick_mode === 'load',
-            'Sisi 3D belum ditandai'
-          );
-
-          btnClearPicks.classList.toggle('is-hidden', !setup.has_picks);
-          renderValidation(setup.validation);
-        }
-      };
-
-      document.addEventListener('DOMContentLoaded', function () {
-        callRuby('ready');
-      });
-    })();
-  </script>
+    </div>
+  </div>
 </body>
 </html>

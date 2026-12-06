@@ -151,7 +151,7 @@ commands.read_only = true
 model_info = commands.call('get_model_info', {})
 model_id = model_info.fetch('model_id')
 plugins = commands.call('list_ecosystem_plugins', { 'model_id' => model_id }).fetch('plugins')
-raise 'Plugin tools not registered' unless plugins.to_h { |spec| [spec['id'], spec['tools'].length] } == { STRESS => 6, DEMO => 4 }
+raise 'Plugin tools not registered' unless plugins.to_h { |spec| [spec['id'], spec['tools'].length] } == { STRESS => 11, DEMO => 4 }
 raise 'Unexpected write tool' unless plugins.flat_map { |spec| spec['tools'] }.none? { |tool| tool['writes_model'] }
 
 call = lambda do |plugin, tool, args = {}|
@@ -167,6 +167,13 @@ selection = call.call(STRESS, 'inspect_selection')
 raise 'Existing board dimensions changed' unless close_vector?(selection.values_at('panjang_mm', 'lebar_mm', 'tebal_mm'), [1381, 994, 20])
 catalog = call.call(STRESS, 'material_catalog')
 raise 'Missing setup catalog' if catalog['materials'].empty? || catalog['support_types'].empty?
+
+solver = call.call(STRESS, 'solver_status')
+raise 'Invalid solver_status payload' unless [true, false].include?(solver['available']) && solver['solver_dir'].is_a?(String)
+
+viz = call.call(STRESS, 'set_stress_visualization', 'metric' => 'displacement_mm', 'scale_mode' => 'auto', 'load_factor' => 0.5)
+raise 'Visualization state mismatch' unless viz.dig('overlay', 'metric') == 'displacement_mm'
+call.call(STRESS, 'clear_stress_overlay')
 
 [STRESS, DEMO].each do |plugin|
   status = call.call(plugin, 'backend_status')

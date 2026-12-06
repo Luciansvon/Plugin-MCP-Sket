@@ -6,7 +6,7 @@ require 'extensions.rb'
 module Luciansvon
   module StressTest
     remove_const(:VERSION) if const_defined?(:VERSION, false)
-    VERSION = '0.3.2'
+    VERSION = '0.6.0'
 
     unless file_loaded?(__FILE__)
       extension = SketchupExtension.new('StressTest Plugin', 'luciansvon_stress_test/main')

@@ -82,11 +82,11 @@ Tegangan nominal pada serat terluar ini mengikuti arah bentang papan. Nilai 3D d
 
 | Besaran | Rumus tangan | Inventor Mesh 1 (`0.100`) | Inventor Mesh 2 (`0.040`) | StressTest Plugin (#20) |
 | --- | --- | --- | --- | --- |
-| **Lendutan total maksimum di ujung bebas (`X = 1381 mm`)** | `20,1589 mm` (balok) · `17,6894 mm` (pendekatan pelat) | `18,7395 mm` | **`18,8534 mm`** | Menunggu uji |
-| **Perpindahan Z minimum** | `−20,1589 mm` (balok) | `−18,7384 mm` | `−18,8523 mm` | Menunggu uji |
-| **Tegangan aksial `σxx` dekat pangkal jepit** | `±3,1260 MPa` pada serat terluar, nominal | `−4,258 hingga +4,217 MPa` | `−3,845 hingga +3,720 MPa` | Menunggu uji |
-| **Tegangan von Mises maksimum, di dekat pangkal jepit** | — | `2,93833 MPa` | **`3,06890 MPa`** | Menunggu uji |
-| **Faktor keamanan terhadap acuan `35 MPa`** | `11,20×` dari tegangan lentur nominal | `11,9115×` | `11,4047×` | Menunggu uji |
+| **Lendutan total maksimum di ujung bebas (`X = 1381 mm`)** | `20,1589 mm` (balok) · `17,6894 mm` (pendekatan pelat) | `18,7395 mm` | **`18,8534 mm`** | **`18,8143 mm`** (galat `−0,21%`) |
+| **Perpindahan Z minimum** | `−20,1589 mm` (balok) | `−18,7384 mm` | `−18,8523 mm` | `−18,8134 mm` (galat `−0,21%`) |
+| **Tegangan aksial `σxx` dekat pangkal jepit** | `±3,1260 MPa` pada serat terluar, nominal | `−4,258 hingga +4,217 MPa` | `−3,845 hingga +3,720 MPa` | — (ringkasan mengekspor von Mises) |
+| **Tegangan von Mises maksimum, di dekat pangkal jepit** | — | `2,93833 MPa` | **`3,06890 MPa`** | **`3,12362 MPa`** (galat `+1,78%`) |
+| **Faktor keamanan terhadap acuan `35 MPa`** | `11,20×` dari tegangan lentur nominal | `11,9115×` | `11,4047×` | `11,2050×` (AMAN, galat `−1,75%`) |
 
 - Lendutan total Mesh 2 **6,48% lebih rendah** dari hasil balok dan **6,58% lebih tinggi** dari pendekatan pelat. Persentase dihitung terhadap masing-masing hasil analitik.
 - Dari Mesh 1 ke Mesh 2, lendutan total naik **0,61%** dan puncak von Mises naik **4,44%**, dihitung terhadap Mesh 1. Dua jaring ini memberi ukuran sensitivitas awal. Puncak tegangan di dekat jepitan perlu dicatat bersama lokasi dan pengaturan jaringnya. [NAFEMS, konvergensi jaring](https://www.nafems.org/publications/knowledge-base/the-importance-of-mesh-convergence-part-1/)
