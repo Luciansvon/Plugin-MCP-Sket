@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="id" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>EcoDraft · Papan gambar</title>
+  <link rel="stylesheet" href="board.css">
+  <script defer src="draft-kernel.generated.js"></script>
+  <script defer src="geometry.js"></script>
+  <script defer src="document.js"></script>
+  <script defer src="commands.js"></script>
+  <script defer src="suggestions.js"></script>
+  <script defer src="context_menu.js"></script>
+  <script defer src="canvas.js"></script>
+  <script defer src="board.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">◫</span><div><strong>EcoDraft</strong><span id="project-name">Papan gambar SketchUp</span></div></div>
+    <div id="top-actions" class="top-actions">
+      <button id="open" type="button" class="top-secondary">Buka</button>
+      <button id="save" type="button" class="top-secondary" hidden>Simpan</button>
+      <button id="export" type="button" class="top-secondary" hidden>Ekspor ↗</button>
+      <button id="theme" type="button" class="top-secondary icon" aria-label="Ganti tema">◐</button>
+    </div>
+  </header>
+  <main id="workspace" class="workspace is-empty">
+    <aside class="tools" aria-label="Alat gambar">
+      <button id="select-tool" class="tool chosen" type="button" title="Pilih (Esc)"><span aria-hidden="true">↖</span><small>Pilih</small></button>
+      <button data-cmd="L" data-group="line" class="tool" type="button" title="Garis (L) · Klik kanan untuk alat garis lain"><span aria-hidden="true">╱</span><small>Garis</small><i class="fly-dot" aria-hidden="true"></i></button>
+      <button data-cmd="REC" data-group="shape" class="tool" type="button" title="Kotak (REC) · Klik kanan untuk poligon/awan"><span aria-hidden="true">□</span><small>Kotak</small><i class="fly-dot" aria-hidden="true"></i></button>
+      <button data-cmd="C" data-group="curve" class="tool" type="button" title="Lingkaran (C) · Klik kanan untuk busur/elips"><span aria-hidden="true">○</span><small>Lingkar</small><i class="fly-dot" aria-hidden="true"></i></button>
+      <button data-cmd="M" data-group="transform" class="tool" type="button" title="Move / Geser (M) · Klik kanan untuk salin/rotasi/skala"><span aria-hidden="true">✥</span><small>Geser</small><i class="fly-dot" aria-hidden="true"></i></button>
+      <button data-cmd="TR" data-group="modify" class="tool" type="button" title="Trim (TR) · Klik kanan untuk edit/fillet/chamfer"><span aria-hidden="true">✂</span><small>Edit</small><i class="fly-dot" aria-hidden="true"></i></button>
+      <button data-cmd="DELETE" class="tool" type="button" title="Hapus terpilih (Delete)"><span aria-hidden="true">⌫</span><small>Hapus</small></button>
+      <button data-cmd="DLI" data-group="dim" class="tool" type="button" title="Dimensi linier (DLI) · Klik kanan untuk dimensi lain"><span aria-hidden="true">↔</span><small>Dimensi</small><i class="fly-dot" aria-hidden="true"></i></button>
+      <button data-cmd="DI" data-group="measure" class="tool" type="button" title="Ukur jarak (DI) · Klik kanan untuk luas"><span aria-hidden="true">⌖</span><small>Ukur</small><i class="fly-dot" aria-hidden="true"></i></button>
+      <button data-cmd="T" data-group="text" class="tool" type="button" title="Teks (T) · Klik kanan untuk paragraf/tabel/leader"><span aria-hidden="true">T</span><small>Teks</small><i class="fly-dot" aria-hidden="true"></i></button>
+      <button data-cmd="DETAIL" data-group="view" class="tool" type="button" title="Kotak detail (DETAIL) · Klik kanan untuk viewport"><span aria-hidden="true">⊞</span><small>Detail</small><i class="fly-dot" aria-hidden="true"></i></button>
+      <button data-cmd="SYMBOL" data-group="annot" class="tool" type="button" title="Simbol (SYMBOL) · Klik kanan untuk arsir/balon/blok"><span aria-hidden="true">◇</span><small>Simbol</small><i class="fly-dot" aria-hidden="true"></i></button>
+      <button id="tool-list-button" class="tool" type="button" title="Semua 52 perintah gambar"><span aria-hidden="true">⋯</span><small>Semua</small></button>
+    </aside>
+    <section class="board" aria-label="Papan gambar 2D">
+      <div class="sheet-bar">
+        <div id="sheet-tabs" class="sheet-tabs" role="tablist" aria-label="Lembar"></div>
+        <button id="sheet-add" type="button" aria-label="Tambah lembar" disabled>+</button>
+        <select id="viewport-render" class="viewport-render" aria-label="Mode render viewport" disabled><option value="vector">Vektor</option><option value="shaded">Shaded</option><option value="hybrid">Hybrid</option></select>
+        <button id="zoom-home" type="button" class="zoom" title="Paskan lembar">Paskan</button>
+      </div>
+      <div id="canvas-root" class="canvas-area" tabindex="0" aria-label="Kanvas gambar 2D" aria-keyshortcuts="Shift+F10">
+        <canvas id="paper-canvas"></canvas>
+        <canvas id="interaction-canvas" aria-hidden="true"></canvas>
+        <p id="placement-hint" class="placement-hint" role="status" hidden></p>
+        <div id="empty" class="empty">
+          <div class="empty-sheet" aria-hidden="true"><i></i><i></i><i></i><b></b></div>
+          <h1>Belum ada lembar</h1>
+          <div id="sync-controls" class="sync-controls">
+            <select id="scope" aria-label="Sumber geometri"><option value="model">Seluruh model</option><option value="selection">Pilihan SketchUp</option></select>
+            <button id="sync" type="button" class="primary">Sync 3D</button>
+            <button id="cancel" type="button" class="top-secondary" hidden>Batal</button>
+          </div>
+          <button id="manual-start" type="button">Mulai manual</button>
+          <p id="empty-status" role="status"></p>
+        </div>
+        <div class="canvas-caption"><span id="sheet-caption">A3 · mm</span><span id="zoom-caption">100%</span></div>
+      </div>
+      <div class="command">
+        <label for="command-input" aria-label="Perintah gambar">⌘</label>
+        <input id="command-input" aria-label="Perintah gambar" role="combobox" aria-autocomplete="list" aria-controls="command-suggestions" aria-expanded="false" type="text" autocomplete="off" spellcheck="false" placeholder="Ketik L, DLI, atau perintah lain">
+        <div id="command-suggestions" role="listbox" aria-label="Rekomendasi perintah" hidden></div>
+        <button id="undo" type="button" aria-label="Undo" title="Undo (Ctrl+Z)" disabled>↶</button>
+        <button id="redo" type="button" aria-label="Redo" title="Redo (Ctrl+Shift+Z)" disabled>↷</button>
+      </div>
+    </section>
+    <aside class="inspector" aria-label="Inspektor">
+      <div class="inspector-heading"><h2>Inspektor</h2><span id="selection-count" aria-live="polite">0 dipilih</span></div>
+      <div class="inspector-tabs" role="tablist" aria-label="Bagian inspektor">
+        <button type="button" data-tab="sheet" role="tab" aria-selected="true" aria-controls="tab-sheet">Lembar</button>
+        <button type="button" data-tab="layers" role="tab" aria-selected="false" aria-controls="tab-layers">Layer</button>
+        <button type="button" data-tab="bom" role="tab" aria-selected="false" aria-controls="tab-bom">BOM</button>
+      </div>
+      <div class="inspector-scroll" role="region" aria-label="Isi inspektor" tabindex="0">
+        <section id="selection-actions" aria-label="Pilihan kanvas" hidden>
+          <strong id="selection-label"></strong>
+          <div class="row">
+            <button id="selection-move" type="button">Geser</button>
+            <button id="selection-copy" type="button">Salin</button>
+            <button id="selection-rotate" type="button">Rotasi</button>
+            <button id="selection-scale" type="button">Skala</button>
+            <button id="selection-edit" type="button">Salin garis ke 2D</button>
+            <button id="selection-reconnect" type="button" hidden>Sambungkan ulang</button>
+            <button id="selection-delete" type="button">Hapus</button>
+          </div>
+        </section>
+        <section id="tab-sheet" role="tabpanel" aria-label="Lembar">
+          <details open>
+            <summary>Pengaturan lembar</summary>
+            <label for="sheet-title">Judul lembar</label><input id="sheet-title" value="" maxlength="80" placeholder="Tampak furnitur">
+            <div class="fields">
+            <div><label for="paper">Kertas</label><select id="paper"><option value="A4">A4</option><option value="A3" selected>A3</option><option value="A2">A2</option><option value="A1">A1</option><option value="A0">A0</option><option value="custom">Kustom</option></select></div>
+            <div><label for="orientation">Orientasi</label><select id="orientation"><option value="landscape">Lanskap</option><option value="portrait">Potret</option></select></div>
+          </div>
+            <div id="custom-paper" hidden><div class="fields">
+            <div><label for="paper-w">Lebar (mm)</label><input id="paper-w" value="420" type="number" min="80" max="2000"></div>
+            <div><label for="paper-h">Tinggi (mm)</label><input id="paper-h" value="297" type="number" min="80" max="2000"></div>
+          </div></div>
+            <div class="fields">
+            <div><label for="preset">Preset</label><select id="preset"><option value="furniture">Furnitur</option><option value="details">Potongan</option><option value="production">Produksi</option><option value="interior">Interior</option></select></div>
+            <div><label for="projection">Proyeksi</label><select id="projection"><option value="third">Sudut 3</option><option value="first">Sudut 1</option></select></div>
+          </div>
+            <label for="sheet-template">Templat kertas</label><select id="sheet-template"><option value="blank">Polos (tanpa kop)</option><option value="frame">Bingkai tipis</option><option value="compact" selected>Kop ringkas</option><option value="iso">Kop standar ISO</option></select>
+            <label class="check"><input id="master" type="checkbox" checked> Tampilkan kop / bingkai</label>
+            <div class="row"><button id="sheet-copy" type="button" >Duplikat</button><button id="sheet-prev" type="button" aria-label="Geser lembar ke kiri">←</button><button id="sheet-next" type="button" aria-label="Geser lembar ke kanan">→</button><button id="sheet-delete" type="button" title="Hapus lembar aktif">Hapus</button></div>
+          </details>
+          <details open>
+            <summary>Viewport</summary>
+            <div id="active-view-settings" hidden>
+              <label for="viewport">Pandangan aktif</label><select id="viewport"></select>
+              <label for="scale">Skala</label>
+              <div class="scale-pair">
+                <select id="scale-preset" aria-label="Pilih skala standar"></select>
+                <input id="scale" value="1:20" autocomplete="off" aria-label="Nilai skala">
+              </div>
+              <label class="check" title="Menjaga skala tetap saat tepi bingkai ditarik"><input id="view-lock" type="checkbox" checked> Kunci saat ubah bingkai</label>
+              <div id="view-scene-row" hidden>
+                <label for="view-scene">Scene SketchUp</label><select id="view-scene"></select>
+                <div id="view-scene-override" class="row" hidden><span id="view-scene-status">Kamera diubah</span><button id="view-scene-reset" type="button">Reset ke Scene</button></div>
+              </div>
+              <div id="view-link" class="row" hidden><span id="view-link-label"></span><button id="view-unlink" type="button">Lepas tautan</button></div>
+              <div class="row"><button id="view-fit" type="button">Pas ke bingkai</button><button data-cmd="PAN" type="button">Geser</button><button id="view-frame-reset" type="button" hidden>Reset bingkai</button><button id="view-remove" type="button" aria-label="Lepas viewport">−</button></div>
+              <div class="row"><button id="view-project" type="button">Tampak proyeksi</button><button id="view-add-label" type="button" title="Tambahkan judul tampak dan batang skala sebagai objek 2D">Tambah label & skala</button></div>
+            </div>
+            <div class="fields">
+            <div><label for="view-kind">Pandang baru</label><select id="view-kind"><option value="front">Depan</option><option value="top">Atas</option><option value="right">Kanan</option><option value="left">Kiri</option><option value="back">Belakang</option><option value="bottom">Bawah</option><option value="iso">Isometri</option><option value="section">Potongan</option><option value="aux">Pembantu</option><option value="axo">Aksonometri</option><option value="perspective">Perspektif</option><option value="exploded">Ledakan</option><option value="scene">Scene SketchUp</option></select></div>
+            <div><label for="render-mode">Mode pandang baru</label><select id="render-mode"><option value="vector">Vektor</option><option value="shaded">Shaded</option><option value="hybrid">Hybrid</option></select></div>
+          </div>
+            <div id="cut-settings" hidden>
+          <div class="fields">
+            <div><label for="cut-kind">Potongan</label><select id="cut-kind"><option value="full">Penuh</option><option value="half">Setengah</option><option value="stepped">Bertingkat</option><option value="local">Lokal</option></select></div>
+            <div><label for="cut-offset">Offset (mm)</label><input id="cut-offset" value="30" type="number"></div>
+          </div>
+          <label for="cut-depth">Kedalaman (mm)</label><input id="cut-depth" value="" type="number" placeholder="Section Plane model">
+          <label for="cut-region">Wilayah lokal X0,Y0,X1,Y1</label><input id="cut-region" value="" placeholder="Otomatis di tengah">
+          <label class="check"><input id="cut-hardware" type="checkbox"> Potong hardware</label>
+          </div>
+            <div id="aux-settings" hidden><label for="aux-direction">Arah X,Y,Z</label><input id="aux-direction" value="1,-1,0.5" ></div>
+            <div id="explode-settings" hidden><label for="explode-distance">Jarak ledakan (mm)</label><input id="explode-distance" value="80" type="number" min="0"></div>
+            <div id="scene-settings" hidden><label for="new-view-scene">Pilih Scene</label><select id="new-view-scene"></select></div>
+            <div class="row"><button id="view-place" type="button">Letakkan manual</button><button id="view-add" type="button">Tambah otomatis</button><button id="view-update" type="button">Ganti</button></div>
+          </details>
+          <details>
+            <summary>Kop dan revisi</summary>
+            <label for="doc-project">Proyek</label><input id="doc-project" value="" >
+            <label for="doc-client">Klien</label><input id="doc-client" value="" >
+            <div class="fields">
+            <div><label for="doc-drawn">Digambar</label><input id="doc-drawn" value="" ></div>
+            <div><label for="doc-checked">Diperiksa</label><input id="doc-checked" value="" ></div>
+          </div>
+            <div class="fields">
+            <div><label for="doc-rev">Revisi</label><input id="doc-rev" value="A" maxlength="8"></div>
+            <div><label for="doc-date">Tanggal</label><input id="doc-date" value="" type="date"></div>
+          </div>
+            <div class="fields">
+            <div><label for="doc-margin">Margin (mm)</label><input id="doc-margin" value="10" type="number" min="5" max="25"></div>
+            <div><label class="check"><input id="doc-zones" type="checkbox" checked> Zona tepi</label></div>
+          </div>
+            <div class="row"><button data-cmd="REV" type="button">Catat revisi</button><button id="master-copy" type="button" >Salin ke induk</button><button id="template-to-2d" type="button">Ubah kop jadi objek 2D</button></div>
+          </details>
+          <details>
+            <summary>Dimensi & simbol</summary>
+            <div class="fields">
+            <div><label for="unit">Satuan</label><select id="unit"><option value="mm">mm</option><option value="cm">cm</option><option value="m">m</option><option value="in">inci</option></select></div>
+            <div><label for="decimal">Desimal</label><select id="decimal"><option value="0">0</option><option value="1" selected>1</option><option value="2">2</option><option value="3">3</option></select></div>
+          </div>
+            <div class="row"><label class="check"><input id="commas" type="checkbox" checked> Koma</label><label class="check"><input id="dual" type="checkbox"> Inci ganda</label><label class="check"><input id="trim-zero" type="checkbox"> Rapikan nol</label></div>
+            <div class="fields">
+            <div><label for="dim-height">Teks (mm)</label><input id="dim-height" value="2.5" type="number" min="1" max="30" step=".1"></div>
+            <div><label for="arrow">Panah</label><select id="arrow"><option value="closed">Tertutup</option><option value="open">Terbuka</option><option value="tick">Garis 45°</option><option value="dot">Titik</option></select></div>
+          </div>
+            <div class="fields">
+            <div><label for="dim-prefix">Awalan</label><input id="dim-prefix" value="" ></div>
+            <div><label for="dim-suffix">Akhiran</label><input id="dim-suffix" value="" ></div>
+          </div>
+            <label for="tolerance">Toleransi</label><input id="tolerance" value="" placeholder="±0,2 mm">
+            <label for="symbol">Simbol</label><select id="symbol"><option value="grain">Arah serat</option><option value="edge">Pelapis tepi</option><option value="hinge">Engsel</option><option value="section">Penanda potongan</option><option value="elevation">Elevasi</option><option value="grid">Sumbu</option><option value="north">Utara</option><option value="finish">Finishing</option></select>
+            <label for="note">Catatan / judul sel</label><input id="note" value="" placeholder="Nama bagian atau keterangan">
+            <label for="block">Blok</label><input id="block" value="" list="blocks-list"><datalist id="blocks-list"></datalist>
+            <div class="row"><button data-cmd="BLOCK" type="button">Simpan blok</button><button data-cmd="INSERT" type="button">Pasang</button><button id="block-edit" type="button" aria-pressed="false">Edit blok</button></div>
+            <div class="fields">
+            <div><label for="distance">Offset / radius</label><input id="distance" value="5" type="number"></div>
+            <div><label for="polar-angle">Polar</label><select id="polar-angle"><option value="15">15</option><option value="30">30</option><option value="45" selected>45</option><option value="90">90</option></select></div>
+          </div>
+          </details>
+        </section>
+        <section id="tab-layers" role="tabpanel" aria-label="Layer" hidden>
+          <label for="active-layer">Layer aktif untuk gambar baru</label><select id="active-layer"></select>
+          <div id="layers"></div>
+          <details><summary>Mode OSNAP</summary><div id="snap-modes" class="snap-modes"></div></details>
+        </section>
+        <section id="tab-bom" role="tabpanel" aria-label="BOM" hidden>
+          <label class="check"><input id="bom-visible" type="checkbox"> Tabel di lembar</label>
+          <div id="bom-controls" class="fields">
+            <div><label for="bom-width">Lebar tabel (mm)</label><input id="bom-width" value="160" type="number" min="80" max="600"></div>
+            <div><label for="bom-rows">Maks baris</label><input id="bom-rows" value="12" type="number" min="1" max="200"></div>
+          </div>
+          <div class="row"><button id="bom-balloons" type="button" >Balon BOM</button><button id="joinery-detail" type="button" >Detail sambungan</button><button id="bom-reset" type="button">Reset posisi</button></div>
+          <div id="parts" class="parts"></div>
+        </section>
+      </div>
+    </aside>
+  </main>
+  <footer class="status">
+    <span class="connection"><i id="connection-dot"></i><span id="state" role="status">Menunggu SketchUp</span></span>
+    <span id="coordinate" aria-label="Koordinat kursor">X 0,0 · Y 0,0 mm</span>
+    <span id="anchor-count" title="Jangkar geometri">0 tautan</span>
+    <div class="toggles">
+      <button id="osnap" type="button" aria-pressed="true" title="OSNAP (F3)">OSNAP</button>
+      <button id="ortho" type="button" aria-pressed="false" title="ORTHO (F8)">ORTHO</button>
+      <button id="polar" type="button" aria-pressed="false" title="POLAR (F10)">POLAR</button>
+      <button id="grid" type="button" aria-pressed="false" title="GRID (F7)">GRID</button>
+      <button id="gridsnap" type="button" aria-pressed="false" title="SNAP (F9)">SNAP</button>
+      <button id="lwt" type="button" aria-pressed="true" title="LWT">LWT</button>
+    </div>
+  </footer>
+  <dialog id="export-dialog">
+    <form id="export-form">
+      <div class="modal-head"><h2>Ekspor gambar</h2><button type="button" data-close="export-dialog" aria-label="Tutup">×</button></div>
+      <div class="fields">
+  <div><label for="export-format">Format</label><select id="export-format"><option value="pdf">PDF vektor</option><option value="dxf">Clean DXF</option><option value="svg">SVG</option><option value="png">PNG</option></select></div>
+  <div><label for="profile">Profil cetak</label><select id="profile"><option value="mono">Monokrom</option><option value="gray">Abu-abu</option><option value="color">Warna</option></select></div>
+</div>
+      <div id="pdf-page"><label for="range">Lembar PDF</label><select id="range"><option value="current">Lembar aktif</option><option value="all">Seluruh lembar</option><option value="range">Rentang</option></select></div>
+      <div id="page-range" hidden><div class="fields">
+  <div><label for="range-first">Dari</label><input id="range-first" value="1" type="number" min="1"></div>
+  <div><label for="range-last">Sampai</label><input id="range-last" value="1" type="number" min="1"></div>
+</div></div>
+      <div id="dxf-space" hidden><label for="export-space">Ruang DXF</label><select id="export-space"><option value="model">Model · 1:1 mm · viewport aktif</option><option value="paper">Skala kertas · lembar aktif</option></select></div>
+      <div id="png-dpi" hidden><label for="dpi">Resolusi</label><select id="dpi"><option value="300">300 DPI</option><option value="600">600 DPI</option></select></div>
+      <button class="primary modal-action" type="submit">Pilih lokasi ekspor</button>
+    </form>
+  </dialog>
+  <div id="drawing-menu" role="menu" aria-label="Shortcut alat" hidden></div>
+  <dialog id="tool-dialog">
+    <div class="modal-head"><h2>Perintah gambar</h2><button type="button" data-close="tool-dialog" aria-label="Tutup">×</button></div>
+    <label for="tool-filter">Cari perintah</label><input id="tool-filter" value="" placeholder="Offset, DOR, lingkaran…">
+    <div id="tool-list" class="tool-list"></div>
+  </dialog>
+</body>
+</html>

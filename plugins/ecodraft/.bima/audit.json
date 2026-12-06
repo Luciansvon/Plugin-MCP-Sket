@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "required_files": [
+    "AGENTS.md",
+    "ARCHITECTURE.md",
+    "README.md",
+    "docs/BLUEPRINT.md",
+    "docs/ROADMAP.md",
+    "native/backend/Cargo.lock",
+    "native/backend/Cargo.toml",
+    "scripts/build_rbz.py",
+    "scripts/install_local.py",
+    "src/ecodraft.rb",
+    "src/ecodraft/backend.rb",
+    "src/ecodraft/ecosystem_bridge.rb",
+    "tests/README.md"
+  ],
+  "max_file_bytes": 1048576
+}
