@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "required_files": [
+    "README.md",
+    "src/sket_cnc.rb",
+    "src/sket_cnc/backend.rb",
+    "src/sket_cnc/ecosystem_bridge.rb",
+    "native/backend/Cargo.toml",
+    "native/backend/Cargo.lock",
+    "scripts/build_rbz.py",
+    "scripts/install_local.py"
+  ],
+  "max_file_bytes": 1048576
+}

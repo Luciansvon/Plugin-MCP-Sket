@@ -1,0 +1,745 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
+mod geom2d;
+mod model;
+mod phase1_prep;
+mod phase2_cam25d;
+mod phase3_advanced;
+mod phase4_surface3d;
+mod post_processor;
+
+use geom2d::dist3;
+use model::{
+    Bounds, CamSummary, Command, GenerateCamResult, JobError, Outcome, Request, Response,
+    ResponsePayload, SafetyCheck, SimulationGrid, MAX_MESSAGE_BYTES, MAX_POINTS, SCHEMA_VERSION,
+};
+use phase1_prep::{build_dxf, nest_parts, run_nest_and_dxf};
+use phase2_cam25d::{default_library_result, default_tools, generate_25d_for_sheet};
+use phase3_advanced::{
+    build_registration_pins, generate_chamfer_for_sheet, generate_vcarve_for_sheet,
+    mirror_sheet_for_bottom,
+};
+use phase4_surface3d::{generate_3d_surface_passes, simulate_stock};
+use post_processor::generate_gcode_outputs;
+use std::error::Error;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::Path;
+use std::process::ExitCode;
+
+fn measure_bounds(points_mm: &[[f64; 3]]) -> Result<Bounds, JobError> {
+    if points_mm.is_empty() || points_mm.len() > MAX_POINTS {
+        return Err(JobError {
+            code: "invalid_point_count",
+            message: "Jumlah titik harus antara 1 dan 100.000.",
+        });
+    }
+
+    let mut min_mm = points_mm[0];
+    let mut max_mm = min_mm;
+    for point in points_mm {
+        for (axis, &coordinate) in point.iter().enumerate() {
+            if !coordinate.is_finite() {
+                return Err(JobError {
+                    code: "invalid_coordinate",
+                    message: "Koordinat harus berupa angka finite dalam milimeter.",
+                });
+            }
+            min_mm[axis] = min_mm[axis].min(coordinate);
+            max_mm[axis] = max_mm[axis].max(coordinate);
+        }
+    }
+
+    let size_mm = std::array::from_fn(|axis| max_mm[axis] - min_mm[axis]);
+    if size_mm.iter().any(|size| !size.is_finite()) {
+        return Err(JobError {
+            code: "coordinate_range",
+            message: "Rentang koordinat terlalu besar.",
+        });
+    }
+
+    Ok(Bounds {
+        point_count: points_mm.len(),
+        min_mm,
+        max_mm,
+        size_mm,
+    })
+}
+
+fn generate_cam(request_cmd: &Command) -> Result<GenerateCamResult, JobError> {
+    let Command::GenerateCam {
+        parts,
+        sheet,
+        corner_relief,
+        tools,
+        material,
+        ops_25d,
+        v_carve,
+        chamfer,
+        double_sided,
+        surface_3d,
+        machine,
+        project_name,
+    } = request_cmd
+    else {
+        return Err(JobError {
+            code: "invalid_command",
+            message: "Perintah tidak valid.",
+        });
+    };
+
+    let tool_list = if tools.is_empty() {
+        default_tools()
+    } else {
+        tools.clone()
+    };
+
+    let (sheets, unplaced, _) = nest_parts(parts, sheet, corner_relief)?;
+    let dxf_content = build_dxf(&sheets);
+    let mut safety_checks: Vec<SafetyCheck> = Vec::new();
+    let mut all_passes = Vec::new();
+    let mut reg_pins = Vec::new();
+    let ds_enabled = double_sided.as_ref().is_some_and(|d| d.enabled);
+
+    for sh in &sheets {
+        let mut sheet_top_passes = Vec::new();
+        if let Some(ds_cfg) = double_sided.as_ref().filter(|d| d.enabled) {
+            let (pins, top_pin_pass, bot_pin_pass) =
+                build_registration_pins(sh, ds_cfg, &tool_list, material, ops_25d.safe_z_mm);
+            if sh.sheet_index == 0 {
+                reg_pins = pins;
+            }
+            sheet_top_passes.push(top_pin_pass);
+
+            // Top 2.5D
+            sheet_top_passes.extend(generate_25d_for_sheet(
+                sh,
+                "top",
+                &tool_list,
+                material,
+                ops_25d,
+                &mut safety_checks,
+            ));
+            if let Some(vc) = v_carve {
+                sheet_top_passes.extend(generate_vcarve_for_sheet(
+                    sh,
+                    "top",
+                    &tool_list,
+                    material,
+                    vc,
+                    ops_25d.safe_z_mm,
+                ));
+            }
+            if let Some(ch) = chamfer {
+                sheet_top_passes.extend(generate_chamfer_for_sheet(
+                    sh,
+                    "top",
+                    &tool_list,
+                    material,
+                    ch,
+                    ops_25d.safe_z_mm,
+                ));
+            }
+            if let Some(s3) = surface_3d {
+                sheet_top_passes.extend(generate_3d_surface_passes(
+                    parts,
+                    sh,
+                    &tool_list,
+                    material,
+                    s3,
+                    ops_25d.safe_z_mm,
+                ));
+            }
+            all_passes.extend(sheet_top_passes);
+
+            // Bottom mirrored passes
+            let mirrored = mirror_sheet_for_bottom(sh, &ds_cfg.flip_axis);
+            let mut sheet_bot_passes = vec![bot_pin_pass];
+            sheet_bot_passes.extend(generate_25d_for_sheet(
+                &mirrored,
+                "bottom",
+                &tool_list,
+                material,
+                ops_25d,
+                &mut safety_checks,
+            ));
+            if let Some(vc) = v_carve {
+                sheet_bot_passes.extend(generate_vcarve_for_sheet(
+                    &mirrored,
+                    "bottom",
+                    &tool_list,
+                    material,
+                    vc,
+                    ops_25d.safe_z_mm,
+                ));
+            }
+            if let Some(ch) = chamfer {
+                sheet_bot_passes.extend(generate_chamfer_for_sheet(
+                    &mirrored,
+                    "bottom",
+                    &tool_list,
+                    material,
+                    ch,
+                    ops_25d.safe_z_mm,
+                ));
+            }
+            all_passes.extend(sheet_bot_passes);
+        } else {
+            sheet_top_passes.extend(generate_25d_for_sheet(
+                sh,
+                "top",
+                &tool_list,
+                material,
+                ops_25d,
+                &mut safety_checks,
+            ));
+            if let Some(vc) = v_carve {
+                sheet_top_passes.extend(generate_vcarve_for_sheet(
+                    sh,
+                    "top",
+                    &tool_list,
+                    material,
+                    vc,
+                    ops_25d.safe_z_mm,
+                ));
+            }
+            if let Some(ch) = chamfer {
+                sheet_top_passes.extend(generate_chamfer_for_sheet(
+                    sh,
+                    "top",
+                    &tool_list,
+                    material,
+                    ch,
+                    ops_25d.safe_z_mm,
+                ));
+            }
+            if let Some(s3) = surface_3d {
+                sheet_top_passes.extend(generate_3d_surface_passes(
+                    parts,
+                    sh,
+                    &tool_list,
+                    material,
+                    s3,
+                    ops_25d.safe_z_mm,
+                ));
+            }
+            all_passes.extend(sheet_top_passes);
+        }
+    }
+
+    if !unplaced.is_empty() {
+        safety_checks.push(SafetyCheck {
+            level: "error".to_string(),
+            code: "parts_exceed_sheet".to_string(),
+            message: format!(
+                "{} papan tidak muat di ukuran lembaran saat ini: {}",
+                unplaced.len(),
+                unplaced.join(", ")
+            ),
+        });
+    }
+
+    let mut cut_len = 0.0;
+    let mut rapid_len = 0.0;
+    let mut est_min = 0.0;
+    let mut min_z = 0.0f64;
+
+    for pass in &all_passes {
+        for seg in &pass.segments {
+            let d = dist3(seg.from, seg.to);
+            min_z = min_z.min(seg.from[2]).min(seg.to[2]);
+            if seg.move_kind == "rapid" {
+                rapid_len += d;
+                est_min += d / 3000.0;
+            } else {
+                cut_len += d;
+                est_min += d / seg.feed_mm_min.max(50.0);
+            }
+        }
+    }
+
+    let total_parts: usize = sheets.iter().map(|s| s.pieces.len()).sum();
+    let summary = CamSummary {
+        total_sheets: sheets.len(),
+        total_parts,
+        total_operations: all_passes.len(),
+        cut_length_mm: (cut_len * 10.0).round() / 10.0,
+        rapid_length_mm: (rapid_len * 10.0).round() / 10.0,
+        estimated_minutes: (est_min * 10.0).round() / 10.0,
+        min_z_mm: (min_z * 100.0).round() / 100.0,
+    };
+
+    let simulation = if let Some(first_sheet) = sheets.first() {
+        simulate_stock(first_sheet, &all_passes, &tool_list)
+    } else {
+        SimulationGrid {
+            sheet_index: 0,
+            width_mm: sheet.width_mm,
+            length_mm: sheet.length_mm,
+            thickness_mm: 18.0,
+            grid_w: 1,
+            grid_h: 1,
+            depths_mm: vec![0.0],
+            min_z_mm: 0.0,
+            removed_volume_pct: 0.0,
+            through_cut_detected: false,
+        }
+    };
+
+    let proj = project_name.as_deref().unwrap_or("sket_cnc");
+    let gcode_files = generate_gcode_outputs(machine, proj, &all_passes, &summary, ds_enabled);
+
+    Ok(GenerateCamResult {
+        sheets,
+        unplaced,
+        toolpaths: all_passes,
+        safety_checks,
+        summary,
+        simulation,
+        registration_pins: reg_pins,
+        gcode_files,
+        dxf_content,
+    })
+}
+
+fn solve(request: &Request) -> Outcome {
+    if request.schema_version != SCHEMA_VERSION {
+        return Outcome::Failed {
+            error: JobError {
+                code: "unsupported_schema",
+                message: "Versi protokol backend tidak cocok.",
+            },
+        };
+    }
+
+    match &request.command {
+        Command::MeasureBounds { points_mm } => match measure_bounds(points_mm) {
+            Ok(result) => Outcome::Succeeded {
+                result: ResponsePayload::Bounds(result),
+            },
+            Err(error) => Outcome::Failed { error },
+        },
+        Command::DefaultToolLibrary => Outcome::Succeeded {
+            result: ResponsePayload::ToolLibrary(default_library_result()),
+        },
+        Command::NestAndDxf {
+            parts,
+            sheet,
+            corner_relief,
+        } => match run_nest_and_dxf(parts, sheet, corner_relief) {
+            Ok(result) => Outcome::Succeeded {
+                result: ResponsePayload::NestAndDxf(result),
+            },
+            Err(error) => Outcome::Failed { error },
+        },
+        cmd @ Command::GenerateCam { .. } => match generate_cam(cmd) {
+            Ok(result) => Outcome::Succeeded {
+                result: ResponsePayload::GenerateCam(result),
+            },
+            Err(error) => Outcome::Failed { error },
+        },
+    }
+}
+
+fn run(input: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
+    let mut bytes = Vec::new();
+    File::open(input)?
+        .take(MAX_MESSAGE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_MESSAGE_BYTES {
+        return Err(
+            io::Error::new(io::ErrorKind::InvalidData, "request exceeds byte limit").into(),
+        );
+    }
+
+    let request: Request = serde_json::from_slice(&bytes)?;
+    if request.job_id.len() != 32 || !request.job_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid job id").into());
+    }
+
+    let response = Response {
+        schema_version: SCHEMA_VERSION,
+        job_id: &request.job_id,
+        outcome: solve(&request),
+    };
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(output)?;
+    serde_json::to_writer(&mut file, &response)?;
+    file.write_all(b"\n")?;
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let mut arguments = std::env::args_os().skip(1);
+    let (Some(input), Some(output), None) = (arguments.next(), arguments.next(), arguments.next())
+    else {
+        eprintln!("Usage: sketchup_plugin_backend <request.json> <response.json>");
+        return ExitCode::FAILURE;
+    };
+
+    match run(Path::new(&input), Path::new(&output)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geom2d::fit_circle;
+    use crate::model::{
+        ChamferConfig, CornerReliefConfig, DoubleSidedConfig, DrillFeature, Ops25dConfig,
+        PartSpec, PocketFeature, SheetConfig, Surface3dConfig, VCarveConfig,
+    };
+    use crate::phase1_prep::apply_corner_reliefs;
+
+    fn sample_panel_part() -> PartSpec {
+        PartSpec {
+            id: "panel_1".to_string(),
+            name: "Daun Meja".to_string(),
+            qty: 2,
+            thickness_mm: 18.0,
+            grain: "x".to_string(),
+            side: "top".to_string(),
+            outline: vec![[0.0, 0.0], [600.0, 0.0], [600.0, 400.0], [0.0, 400.0]],
+            through_holes: vec![],
+            pockets: vec![PocketFeature {
+                points: vec![[50.0, 50.0], [150.0, 50.0], [150.0, 120.0], [50.0, 120.0]],
+                depth_mm: 8.0,
+                side: "top".to_string(),
+                kind: "dado".to_string(),
+            }],
+            drills: vec![DrillFeature {
+                center: [300.0, 200.0],
+                diameter_mm: 8.0,
+                depth_mm: 12.0,
+                side: "top".to_string(),
+            }],
+            v_carve_contours: vec![vec![[220.0, 220.0], [320.0, 220.0], [320.0, 280.0], [220.0, 280.0]]],
+            surface_triangles: vec![],
+        }
+    }
+
+    #[test]
+    fn measures_bounds_and_rejects_invalid() {
+        let res = measure_bounds(&[[0.0, 0.0, 0.0], [100.0, 50.0, 18.0]]).unwrap();
+        assert_eq!(res.size_mm, [100.0, 50.0, 18.0]);
+        assert_eq!(measure_bounds(&[]).unwrap_err().code, "invalid_point_count");
+    }
+
+    #[test]
+    fn detects_true_circle_from_polygon() {
+        let circle_pts: Vec<[f64; 2]> = (0..24)
+            .map(|i| {
+                let a = std::f64::consts::TAU * (i as f64) / 24.0;
+                [50.0 + 15.0 * a.cos(), 50.0 + 15.0 * a.sin()]
+            })
+            .collect();
+        let fit = fit_circle(&circle_pts).expect("should fit 24-vertex circle");
+        assert!((fit.center[0] - 50.0).abs() < 0.05);
+        assert!((fit.radius_mm - 15.0).abs() < 0.05);
+
+        let rect = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        assert!(fit_circle(&rect).is_none());
+    }
+
+    #[test]
+    fn applies_dogbone_and_tbone_corner_reliefs() {
+        let pocket = vec![[0.0, 0.0], [80.0, 0.0], [80.0, 40.0], [0.0, 40.0]];
+        let (dog, cnt1) = apply_corner_reliefs(&pocket, "dogbone", 6.0, true);
+        let (tbone, cnt2) = apply_corner_reliefs(&pocket, "t_bone", 6.0, true);
+        assert_eq!(cnt1, 4);
+        assert_eq!(cnt2, 4);
+        assert!(dog.len() > pocket.len());
+        assert!(tbone.len() > pocket.len());
+    }
+
+    #[test]
+    fn phase1_nests_multiple_sheets_respecting_grain_and_generates_dxf() {
+        let mut p = sample_panel_part();
+        p.qty = 6;
+        let sheet = SheetConfig {
+            width_mm: 1220.0,
+            length_mm: 1000.0,
+            gap_mm: 8.0,
+            border_margin_mm: 10.0,
+        };
+        let res = run_nest_and_dxf(&[p], &sheet, &CornerReliefConfig::default()).unwrap();
+        assert!(res.sheets.len() >= 2);
+        assert!(res.unplaced.is_empty());
+        assert!(res.dxf_content.contains("AC1015"));
+        assert!(res.dxf_content.contains("CUT_OUTSIDE_Z18"));
+        assert!(res.dxf_content.contains("POCKET_Z8"));
+        assert!(res.dxf_content.contains("DRILL_D8_Z12"));
+    }
+
+    #[test]
+    fn phase1_reports_oversized_parts_as_unplaced() {
+        let mut big = sample_panel_part();
+        big.qty = 1;
+        big.outline = vec![[0.0, 0.0], [2000.0, 0.0], [2000.0, 400.0], [0.0, 400.0]];
+        let res = run_nest_and_dxf(&[big], &SheetConfig::default(), &CornerReliefConfig::default()).unwrap();
+        assert_eq!(res.unplaced.len(), 1);
+    }
+
+    #[test]
+    fn phase2_generates_ordered_25d_toolpaths_tabs_ramps_and_safety() {
+        let mut p = sample_panel_part();
+        p.qty = 1;
+        let cmd = Command::GenerateCam {
+            parts: vec![p],
+            sheet: SheetConfig::default(),
+            corner_relief: CornerReliefConfig {
+                mode: "dogbone".to_string(),
+                tool_diameter_mm: 6.0,
+            },
+            tools: default_tools(),
+            material: "hardwood".to_string(),
+            ops_25d: Ops25dConfig::default(),
+            v_carve: None,
+            chamfer: None,
+            double_sided: None,
+            surface_3d: None,
+            machine: "grbl".to_string(),
+            project_name: Some("Meja Uji".to_string()),
+        };
+        let res = generate_cam(&cmd).unwrap();
+        let ops: Vec<&str> = res.toolpaths.iter().map(|t| t.operation.as_str()).collect();
+        assert_eq!(ops, vec!["drill", "pocket", "profile_outside"]);
+        let has_tab = res
+            .toolpaths
+            .last()
+            .unwrap()
+            .segments
+            .iter()
+            .any(|s| s.move_kind == "tab");
+        let has_ramp = res
+            .toolpaths
+            .last()
+            .unwrap()
+            .segments
+            .iter()
+            .any(|s| s.move_kind == "ramp");
+        assert!(has_tab);
+        assert!(has_ramp);
+        assert!(res.simulation.through_cut_detected);
+        assert!(res.gcode_files[0].content.contains("G21"));
+        assert!(res.gcode_files[0].content.contains("M3 S"));
+    }
+
+    #[test]
+    fn phase2_warns_when_tabs_disabled() {
+        let mut p = sample_panel_part();
+        p.qty = 1;
+        let mut ops = Ops25dConfig::default();
+        ops.tab_count = 0;
+        let cmd = Command::GenerateCam {
+            parts: vec![p],
+            sheet: SheetConfig::default(),
+            corner_relief: CornerReliefConfig::default(),
+            tools: default_tools(),
+            material: "softwood".to_string(),
+            ops_25d: ops,
+            v_carve: None,
+            chamfer: None,
+            double_sided: None,
+            surface_3d: None,
+            machine: "mach3".to_string(),
+            project_name: None,
+        };
+        let res = generate_cam(&cmd).unwrap();
+        assert!(res.safety_checks.iter().any(|c| c.code == "no_tabs"));
+        assert!(res.gcode_files[0].content.contains("T2 M6"));
+        assert!(res.gcode_files[0].content.contains("M30"));
+    }
+
+    #[test]
+    fn phase3_generates_vcarve_chamfer_and_double_sided_pins() {
+        let mut p = sample_panel_part();
+        p.qty = 1;
+        p.drills.push(DrillFeature {
+            center: [120.0, 260.0],
+            diameter_mm: 5.0,
+            depth_mm: 8.0,
+            side: "bottom".to_string(),
+        });
+        let cmd = Command::GenerateCam {
+            parts: vec![p],
+            sheet: SheetConfig::default(),
+            corner_relief: CornerReliefConfig::default(),
+            tools: default_tools(),
+            material: "mdf".to_string(),
+            ops_25d: Ops25dConfig::default(),
+            v_carve: Some(VCarveConfig {
+                enabled: true,
+                tool_id: "vbit_90_12".to_string(),
+                flat_depth_mm: 4.0,
+            }),
+            chamfer: Some(ChamferConfig {
+                enabled: true,
+                tool_id: "vbit_90_12".to_string(),
+                width_mm: 2.0,
+            }),
+            double_sided: Some(DoubleSidedConfig {
+                enabled: true,
+                flip_axis: "x".to_string(),
+                pin_diameter_mm: 6.0,
+                pin_depth_mm: 10.0,
+            }),
+            surface_3d: None,
+            machine: "linuxcnc".to_string(),
+            project_name: Some("Ukiran Dua Sisi".to_string()),
+        };
+        let res = generate_cam(&cmd).unwrap();
+        assert_eq!(res.registration_pins.len(), 3);
+        assert!(res.toolpaths.iter().any(|t| t.operation == "v_carve"));
+        assert!(res.toolpaths.iter().any(|t| t.operation == "chamfer"));
+        assert_eq!(res.gcode_files.len(), 2);
+        assert!(res.gcode_files[0].content.contains("G64 P0.05"));
+        assert_eq!(res.gcode_files[1].side, "bottom");
+    }
+
+    #[test]
+    fn phase4_generates_3d_roughing_finishing_and_stock_simulation() {
+        let mut p = sample_panel_part();
+        p.qty = 1;
+        p.outline = vec![[0.0, 0.0], [80.0, 0.0], [80.0, 80.0], [0.0, 80.0]];
+        // Sloped 3D dome-like triangle pair (Z from 0 down to -10)
+        p.surface_triangles = vec![
+            [[0.0, 0.0, 0.0], [80.0, 0.0, -8.0], [80.0, 80.0, -10.0]],
+            [[0.0, 0.0, 0.0], [80.0, 80.0, -10.0], [0.0, 80.0, -4.0]],
+        ];
+        let cmd = Command::GenerateCam {
+            parts: vec![p],
+            sheet: SheetConfig {
+                width_mm: 200.0,
+                length_mm: 200.0,
+                gap_mm: 8.0,
+                border_margin_mm: 10.0,
+            },
+            corner_relief: CornerReliefConfig::default(),
+            tools: default_tools(),
+            material: "softwood".to_string(),
+            ops_25d: Ops25dConfig::default(),
+            v_carve: None,
+            chamfer: None,
+            double_sided: None,
+            surface_3d: Some(Surface3dConfig {
+                enabled: true,
+                roughing_tool_id: "endmill_6".to_string(),
+                finishing_tool_id: "ball_6".to_string(),
+                stock_to_leave_mm: 0.8,
+                finishing_stepover_pct: 20.0,
+                raster_angle_deg: 0.0,
+            }),
+            machine: "grbl".to_string(),
+            project_name: Some("Relief 3D".to_string()),
+        };
+        let res = generate_cam(&cmd).unwrap();
+        assert!(res.toolpaths.iter().any(|t| t.operation == "surface_3d_roughing"));
+        assert!(res.toolpaths.iter().any(|t| t.operation == "surface_3d_finishing"));
+        assert!(res.simulation.removed_volume_pct > 0.0);
+        assert!(res.summary.estimated_minutes > 0.0);
+    }
+
+    #[test]
+    fn rejects_unsupported_schema_and_unknown_fields() {
+        let request = Request {
+            schema_version: 2,
+            job_id: "0".repeat(32),
+            command: Command::MeasureBounds {
+                points_mm: vec![[0.0; 3]],
+            },
+        };
+        assert!(matches!(
+            solve(&request),
+            Outcome::Failed {
+                error: JobError {
+                    code: "unsupported_schema",
+                    ..
+                }
+            }
+        ));
+        assert!(
+            serde_json::from_str::<Command>(
+                r#"{"operation":"measure_bounds","points_mm":[[1,2]],"other":true}"#
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn phase2_supports_raster_pocket_and_helical_drill() {
+        let mut p = sample_panel_part();
+        p.qty = 1;
+        p.drills = vec![DrillFeature {
+            center: [300.0, 200.0],
+            diameter_mm: 20.0,
+            depth_mm: 10.0,
+            side: "top".to_string(),
+        }];
+        let mut ops = Ops25dConfig::default();
+        ops.pocket_strategy = "raster".to_string();
+        ops.drill_mode = "helical".to_string();
+        let cmd = Command::GenerateCam {
+            parts: vec![p],
+            sheet: SheetConfig::default(),
+            corner_relief: CornerReliefConfig::default(),
+            tools: default_tools(),
+            material: "softwood".to_string(),
+            ops_25d: ops,
+            v_carve: None,
+            chamfer: None,
+            double_sided: None,
+            surface_3d: None,
+            machine: "grbl".to_string(),
+            project_name: None,
+        };
+        let res = generate_cam(&cmd).unwrap();
+        let drill_pass = res.toolpaths.iter().find(|t| t.operation == "drill").unwrap();
+        assert!(drill_pass.segments.len() > 20);
+        let pocket_pass = res.toolpaths.iter().find(|t| t.operation == "pocket").unwrap();
+        assert!(pocket_pass.segments.len() > 10);
+    }
+
+    #[test]
+    fn phase2_flags_hole_smaller_than_bit() {
+        let mut p = sample_panel_part();
+        p.qty = 1;
+        let tiny_circle: Vec<[f64; 2]> = (0..16)
+            .map(|i| {
+                let a = std::f64::consts::TAU * (i as f64) / 16.0;
+                [100.0 + 1.5 * a.cos(), 100.0 + 1.5 * a.sin()]
+            })
+            .collect();
+        p.through_holes = vec![tiny_circle];
+        let cmd = Command::GenerateCam {
+            parts: vec![p],
+            sheet: SheetConfig::default(),
+            corner_relief: CornerReliefConfig::default(),
+            tools: default_tools(),
+            material: "softwood".to_string(),
+            ops_25d: Ops25dConfig::default(),
+            v_carve: None,
+            chamfer: None,
+            double_sided: None,
+            surface_3d: None,
+            machine: "grbl".to_string(),
+            project_name: None,
+        };
+        let res = generate_cam(&cmd).unwrap();
+        assert!(res.safety_checks.iter().any(|c| c.code == "hole_smaller_than_bit"));
+    }
+
+    #[test]
+    fn returns_default_tool_library() {
+        let lib = default_library_result();
+        assert_eq!(lib.tools.len(), 6);
+        assert_eq!(lib.materials.len(), 4);
+    }
+}

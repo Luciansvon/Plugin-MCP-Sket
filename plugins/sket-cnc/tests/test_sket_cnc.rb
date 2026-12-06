@@ -1,0 +1,449 @@
+# frozen_string_literal: true
+
+require 'minitest/autorun'
+require 'tmpdir'
+require 'json'
+
+# Minimal SketchUp API stub for headless Ruby unit tests
+module Geom
+  class Point3d
+    attr_reader :x, :y, :z
+
+    def initialize(x = 0.0, y = 0.0, z = 0.0)
+      @x = x.to_f
+      @y = y.to_f
+      @z = z.to_f
+    end
+
+    def to_a
+      [@x, @y, @z]
+    end
+
+    def distance(other)
+      Math.sqrt((@x - other.x)**2 + (@y - other.y)**2 + (@z - other.z)**2)
+    end
+  end
+
+  class Vector3d
+    def initialize(x, y, z)
+      @arr = [x.to_f, y.to_f, z.to_f]
+    end
+
+    def to_a
+      @arr
+    end
+  end
+
+  class Transformation
+    def initialize(arr = nil)
+      @arr = arr || [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+    end
+
+    def to_a
+      @arr
+    end
+  end
+end
+
+class Numeric
+  def mm
+    self / 25.4
+  end
+end
+
+module Sketchup
+  StubVertex = Struct.new(:position)
+  StubLoop = Struct.new(:vertices, :is_outer) do
+    def outer?
+      is_outer
+    end
+  end
+
+  class StubPolygonMesh
+    attr_reader :polygons
+
+    def initialize(pts, polys)
+      @pts = pts
+      @polygons = polys
+    end
+
+    def point_at(idx)
+      @pts[idx - 1]
+    end
+  end
+
+  class Face
+    attr_reader :normal, :outer_loop, :loops
+
+    def initialize(normal:, outer_pts:, inner_loops: [], mesh_pts: nil, mesh_polys: nil)
+      @normal = Geom::Vector3d.new(*normal)
+      @outer_loop = StubLoop.new(outer_pts.map { |p| StubVertex.new(Geom::Point3d.new(*p)) }, true)
+      @loops = [@outer_loop] + inner_loops.map do |pts|
+        StubLoop.new(pts.map { |p| StubVertex.new(Geom::Point3d.new(*p)) }, false)
+      end
+      @mesh_pts = mesh_pts
+      @mesh_polys = mesh_polys
+    end
+
+    def vertices
+      @outer_loop.vertices
+    end
+
+    def mesh(_flags = 0)
+      pts = (@mesh_pts || vertices.map(&:position))
+      polys = @mesh_polys || [[1, 2, 3]]
+      StubPolygonMesh.new(pts, polys)
+    end
+  end
+
+  class Entities
+    include Enumerable
+
+    def initialize
+      @items = []
+    end
+
+    def each(&block)
+      @items.each(&block)
+    end
+
+    def add(item)
+      @items << item
+      item
+    end
+
+    def add_group
+      g = Group.new('Group')
+      @items << g
+      g
+    end
+
+    def add_line(p0, p1)
+      edge = { kind: :line, p0: p0, p1: p1 }
+      @items << edge
+      edge
+    end
+
+    def add_cline(p0, p1)
+      cline = { kind: :cline, p0: p0, p1: p1 }
+      @items << cline
+      cline
+    end
+
+    def erase(item)
+      @items.delete(item)
+    end
+  end
+
+  class Definition
+    attr_reader :name, :entities
+
+    def initialize(name)
+      @name = name
+      @entities = Entities.new
+    end
+  end
+
+  class Group
+    attr_accessor :name, :layer, :transformation, :parent_entities
+    attr_reader :definition
+
+    def initialize(name = 'Panel')
+      @name = name
+      @definition = Definition.new(name)
+      @transformation = Geom::Transformation.new
+      @attrs = {}
+      @valid = true
+    end
+
+    def entities
+      @definition.entities
+    end
+
+    def valid?
+      @valid
+    end
+
+    def erase!
+      @valid = false
+      @parent_entities&.erase(self)
+    end
+
+    def get_attribute(dict, key, default = nil)
+      @attrs.dig(dict, key) || default
+    end
+
+    def set_attribute(dict, key, val)
+      (@attrs[dict] ||= {})[key] = val
+    end
+  end
+
+  class ComponentInstance < Group; end
+
+  class Layers
+    def add(name)
+      name
+    end
+  end
+
+  class SelectionObserver; end
+
+  class Selection
+    def initialize(items = [])
+      @items = items
+    end
+
+    def to_a
+      @items
+    end
+
+    def length
+      @items.length
+    end
+
+    def add_observer(_obs); end
+    def remove_observer(_obs); end
+  end
+
+  class Model
+    attr_accessor :title, :path, :selection
+    attr_reader :entities, :layers, :operations
+
+    def initialize(title: 'Meja CNC Uji')
+      @title = title
+      @path = ''
+      @entities = Entities.new
+      @layers = Layers.new
+      @selection = Selection.new
+      @attrs = {}
+      @operations = []
+    end
+
+    def active_entities
+      @entities
+    end
+
+    def valid?
+      true
+    end
+
+    def start_operation(name, _disable_ui = true)
+      @operations << [:start, name]
+    end
+
+    def commit_operation
+      @operations << [:commit]
+    end
+
+    def abort_operation
+      @operations << [:abort]
+    end
+
+    def get_attribute(dict, key, default = nil)
+      @attrs.dig(dict, key) || default
+    end
+
+    def set_attribute(dict, key, val)
+      (@attrs[dict] ||= {})[key] = val
+    end
+  end
+
+  def self.register_extension(_ext, _load = true); end
+  def self.active_model; @active_model; end
+  def self.active_model=(m); @active_model = m; end
+end
+
+module UI
+  class Command
+    attr_accessor :tooltip, :status_bar_text, :small_icon, :large_icon
+    def initialize(_name, &block); @block = block; end
+  end
+
+  class Toolbar
+    def initialize(_name); end
+    def add_item(_cmd); end
+    def restore; end
+  end
+
+  class Menu
+    def add_item(_cmd); end
+  end
+
+  def self.menu(_name); Menu.new; end
+  def self.messagebox(_msg); end
+end
+
+class SketchupExtension
+  attr_accessor :description, :version, :creator
+  def initialize(_name, _path); end
+end
+
+$LOADED_FEATURES << 'sketchup.rb' << 'extensions.rb'
+$file_loaded_registry = []
+def file_loaded?(path); $file_loaded_registry.include?(path); end
+def file_loaded(path); $file_loaded_registry << path unless file_loaded?(path); end
+
+SRC_DIR = File.expand_path('../src', __dir__)
+$LOAD_PATH.unshift(SRC_DIR) unless $LOAD_PATH.include?(SRC_DIR)
+require File.join(SRC_DIR, 'sket_cnc.rb')
+require File.join(SRC_DIR, 'sket_cnc', 'main.rb')
+
+class SketCncTest < Minitest::Test
+  def build_sample_model
+    model = Sketchup::Model.new(title: 'Lemari Uji')
+    panel = model.entities.add_group
+    panel.name = 'Daun_Meja'
+    panel.parent_entities = model.entities
+    panel.set_attribute('bima_bom', 'grain', 'x')
+
+    # 600mm x 400mm x 18mm in inches
+    w = 600.0 / 25.4
+    h = 400.0 / 25.4
+    t = 18.0 / 25.4
+    d = 10.0 / 25.4 # pocket depth 8mm (z = t - 8/25.4)
+
+    circle_hole = (0...16).map do |i|
+      a = 2.0 * Math::PI * i / 16.0
+      [(300.0 + 4.0 * Math.cos(a)) / 25.4, (200.0 + 4.0 * Math.sin(a)) / 25.4, t]
+    end
+
+    panel.entities.add(Sketchup::Face.new(
+      normal: [0, 0, 1],
+      outer_pts: [[0, 0, t], [w, 0, t], [w, h, t], [0, h, t]],
+      inner_loops: [circle_hole]
+    ))
+    panel.entities.add(Sketchup::Face.new(
+      normal: [0, 0, -1],
+      outer_pts: [[0, 0, 0], [w, 0, 0], [w, h, 0], [0, h, 0]]
+    ))
+    panel.entities.add(Sketchup::Face.new(
+      normal: [0, 0, 1],
+      outer_pts: [[50.0 / 25.4, 50.0 / 25.4, d], [150.0 / 25.4, 50.0 / 25.4, d],
+                  [150.0 / 25.4, 120.0 / 25.4, d], [50.0 / 25.4, 120.0 / 25.4, d]]
+    ))
+    # Sloped 3D faces to trigger Phase 4 triangle extraction
+    p0 = Geom::Point3d.new(0, 0, t)
+    p1 = Geom::Point3d.new(w, 0, d)
+    p2 = Geom::Point3d.new(w, h, d)
+    panel.entities.add(Sketchup::Face.new(
+      normal: [0.3, 0.2, 0.7],
+      outer_pts: [[0, 0, t], [w, 0, d], [w, h, d]],
+      mesh_pts: [p0, p1, p2],
+      mesh_polys: [[1, 2, 3]]
+    ))
+    panel.entities.add(Sketchup::Face.new(
+      normal: [-0.2, 0.4, 0.7],
+      outer_pts: [[0, 0, t], [w, h, d], [0, h, t]],
+      mesh_pts: [p0, p2, Geom::Point3d.new(0, h, t)],
+      mesh_polys: [[1, 2, 3]]
+    ))
+
+    model.selection = Sketchup::Selection.new([panel])
+    model
+  end
+
+  def test_reload_safe_and_ecosystem_registration
+    load File.join(SRC_DIR, 'sket_cnc.rb')
+    load File.join(SRC_DIR, 'sket_cnc', 'main.rb')
+
+    spec = $BIMA_SKETCHUP_MCP_REGISTRY_QUEUE.find { |item| item[:id] == 'sket_cnc' }
+    refute_nil spec
+    assert_equal 'Sket CNC', spec[:name]
+    tool_names = spec[:tools].map { |t| t[:name] }
+    %w[backend_status scan_parts list_tools save_tools nest_and_dxf generate_cam export_files toggle_preview].each do |name|
+      assert_includes tool_names, name
+    end
+  end
+
+  def test_model_scanner_extracts_panel_pocket_drill_and_3d_triangles
+    model = build_sample_model
+    scanned = BimaPlugin_sket_cnc::ModelScanner.scan(model, scope: 'auto')
+    assert_equal 1, scanned['part_count']
+    part = scanned['parts'].first
+    assert_equal 'Daun_Meja', part['name']
+    assert_equal 'x', part['grain']
+    assert_in_delta 18.0, part['thickness_mm'], 0.05
+    assert_equal 1, part['pockets'].length
+    assert_equal 1, part['drills'].length
+    assert_in_delta 8.0, part['drills'].first['diameter_mm'], 0.2
+    assert part['has_3d_surface']
+    refute_empty part['surface_triangles']
+  end
+
+  def test_tool_library_load_and_save_respects_undo_flag
+    model = build_sample_model
+    lib = BimaPlugin_sket_cnc::ToolLibrary.load(model)
+    assert_equal 6, lib['tools'].length
+
+    saved = BimaPlugin_sket_cnc::ToolLibrary.save(
+      model,
+      tools: lib['tools'],
+      material: 'hardwood',
+      manage_operation: false
+    )
+    assert_equal 'hardwood', saved['material']
+    assert_empty model.operations
+
+    reloaded = BimaPlugin_sket_cnc::ToolLibrary.load(model)
+    assert_equal 'hardwood', reloaded['material']
+  end
+
+  def test_viewport_preview_and_exporters
+    model = build_sample_model
+    passes = [
+      {
+        'sheet_index' => 0,
+        'side' => 'top',
+        'segments' => [
+          { 'from' => [0.0, 0.0, 5.0], 'to' => [0.0, 0.0, -3.0], 'move_kind' => 'plunge' },
+          { 'from' => [0.0, 0.0, -3.0], 'to' => [100.0, 0.0, -3.0], 'move_kind' => 'cut' }
+        ]
+      }
+    ]
+    shown = BimaPlugin_sket_cnc::ViewportPreview.show(model, passes, manage_operation: true)
+    assert shown['visible']
+    assert_equal 2, shown['segments_drawn']
+
+    cleared = BimaPlugin_sket_cnc::ViewportPreview.clear(model, manage_operation: true)
+    assert_equal 1, cleared['removed']
+
+    Dir.mktmpdir('sket-cnc-export-') do |dir|
+      dxf_res = BimaPlugin_sket_cnc::Exporter.export_dxf(
+        path: File.join(dir, 'test.dxf'),
+        dxf_content: "0\r\nSECTION\r\n0\r\nEOF\r\n"
+      )
+      assert File.file?(dxf_res['path'])
+
+      gcode_res = BimaPlugin_sket_cnc::Exporter.export_gcode(
+        base_path: File.join(dir, 'meja.nc'),
+        gcode_files: [
+          { 'side' => 'top', 'filename_hint' => 'meja_sisi_atas.nc', 'line_count' => 2, 'content' => "G21\nM2\n" },
+          { 'side' => 'bottom', 'filename_hint' => 'meja_sisi_bawah.nc', 'line_count' => 2, 'content' => "G21\nM2\n" }
+        ]
+      )
+      assert_equal 2, gcode_res['files'].length
+      assert File.file?(File.join(dir, 'meja_sisi_atas.nc'))
+      assert File.file?(File.join(dir, 'meja_sisi_bawah.nc'))
+    end
+  end
+
+  def test_live_backend_roundtrip_when_binary_built
+    caps = BimaPlugin_sket_cnc::Backend.capabilities
+    skip('Binary backend belum dibangun; dilewati sampai build_rbz.') unless caps['available']
+
+    model = build_sample_model
+    parts = BimaPlugin_sket_cnc::ModelScanner.scan(model, scope: 'auto').fetch('parts')
+    res = BimaPlugin_sket_cnc::Backend.run_sync({
+      'operation' => 'generate_cam',
+      'parts' => parts,
+      'material' => 'softwood',
+      'machine' => 'grbl',
+      'v_carve' => { 'enabled' => true, 'tool_id' => 'vbit_90_12', 'flat_depth_mm' => 3.0 },
+      'double_sided' => { 'enabled' => true, 'flip_axis' => 'x', 'pin_diameter_mm' => 6.0, 'pin_depth_mm' => 10.0 },
+      'surface_3d' => { 'enabled' => true, 'roughing_tool_id' => 'endmill_6', 'finishing_tool_id' => 'ball_6' }
+    })
+    assert res['sheets'].length >= 1
+    assert res['gcode_files'].length == 2
+    assert res['registration_pins'].length == 3
+  end
+end

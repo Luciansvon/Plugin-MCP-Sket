@@ -1,0 +1,6 @@
+/dist/
+/artifacts/
+/.artifacts/
+/native/backend/target/
+__pycache__/
+*.pyc

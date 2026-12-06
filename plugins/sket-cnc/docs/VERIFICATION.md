@@ -1,0 +1,30 @@
+# Verifikasi Sket CNC
+
+Catatan bukti uji untuk pengaya **Sket CNC** (`sket_cnc` v0.1.0). Semua pemeriksaan berikut dijalankan secara lokal di luar SketchUp Desktop.
+
+## Ringkasan Pengujian Terukur
+
+1. **Uji Mesin Hitung Cepat (Rust)**:
+   - Perintah: `cargo test --locked --manifest-path plugins/sket-cnc/native/backend/Cargo.toml`
+   - Hasil: **13 lulus, 0 gagal** (mencakup deteksi lingkaran sejati, coakan sudut `dogbone`/`t_bone`, penataan lembaran multi-sheet dengan arah serat dan kepingan tak muat, validitas berkas DXF `AC1015`, jalur 2,5D dengan `ramp` dan jembatan penahan `tabs`, keruk kantong keliling & zig-zag, bor bertahap & melingkar, peringatan keamanan, ukir huruf V & talang tepi, potong dua sisi dengan 3 lubang pasak asimetris, ukir permukaan 3D kasar + perapian akhir + simulasi kikisan, serta keluaran **GRBL**, **Mach3**, dan **LinuxCNC**).
+
+2. **Uji Modul Ruby SketchUp (Stub Headless)**:
+   - Perintah: `ruby plugins/sket-cnc/tests/test_sket_cnc.rb`
+   - Hasil: **4 lulus, 0 gagal, 0 error, 1 dilewati** (uji roundtrip biner dilewati saat dijalankan langsung dari `src/` sebelum pemasangan biner ke folder terpasang).
+
+3. **Uji Langsung Ruby → Biner Rust Terpasang (Fase 1–4, 3 Pengendali Mesin)**:
+   - Pemasangan terisolasi via `python plugins/sket-cnc/scripts/install_local.py --target <temp>` lalu pemanggilan langsung `Backend.run_sync` untuk `grbl`, `mach3`, dan `linuxcnc`:
+   - Hasil aktual: `ops=8`, `est=102.8m`, `files=2` (sisi atas & bawah), `pins=3`, `dxf_bytes=2033`, `sim_removed=1.8%`.
+
+4. **Uji Antarmuka Panel Chromium**:
+   - Perintah: `uv run --with playwright python plugins/sket-cnc/tests/panel_smoke.py`
+   - Hasil: `SKET_CNC_PANEL_SMOKE_OK at 1040x720 and 420x520` (tangkapan layar tersimpan di `plugins/sket-cnc/.artifacts/panel/`).
+
+5. **Paket Rilis RBZ & Pemeriksaan Ekosistem Menyeluruh**:
+   - Perintah: `python scripts/dev_check.py --offline`
+   - Hasil: `DEV_CHECK_PIPELINE_OK` dan `ECOSYSTEM_INSTALL_VERIFIED_OK` (9 komponen ekosistem terpasang bersih ke direktori uji sementara).
+   - Paket RBZ: `plugins/sket-cnc/dist/sket_cnc-0.1.0-windows-x64.rbz` (16 berkas terverifikasi CRC, SHA-256 `4270a7ccddcfdf5d25a45077108945058894d2105db7293fa473044004e96272`).
+
+## Cakupan yang Belum Diuji di SketchUp Desktop Aktif
+
+- Penarikan geometri langsung dari jendela SketchUp Desktop 2023+ aktif dan pemutaran `UI::HtmlDialog` native belum dijalankan di sesi SketchUp Desktop yang terbuka.

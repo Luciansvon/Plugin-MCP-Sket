@@ -1,0 +1,306 @@
+# frozen_string_literal: true
+
+module BimaPlugin_sket_cnc
+  module ModelScanner
+    MM_PER_INCH = 25.4 unless const_defined?(:MM_PER_INCH, false)
+    PREVIEW_GROUP_NAME = 'SketCNC_Pratinjau_Jalur' unless const_defined?(:PREVIEW_GROUP_NAME, false)
+
+    module_function
+
+    def scan(model, scope: 'auto')
+      raise ArgumentError, 'Buka model SketchUp terlebih dahulu.' unless model
+
+      candidates = collect_candidates(model, scope)
+      parts = []
+      candidates.each_with_index do |entity, idx|
+        part = extract_part(entity, idx + 1)
+        parts << part if part
+      end
+
+      {
+        'model_title' => model_label(model),
+        'scope' => scope,
+        'part_count' => parts.length,
+        'parts' => parts
+      }
+    end
+
+    def model_label(model)
+      title = model.title.to_s.strip
+      return title unless title.empty?
+
+      path = model.respond_to?(:path) ? model.path.to_s.strip : ''
+      return File.basename(path, '.*') unless path.empty?
+
+      'Model Aktif'
+    end
+
+    def collect_candidates(model, scope)
+      sel = model.respond_to?(:selection) ? model.selection.to_a : []
+      raw = if scope == 'selection' || (scope == 'auto' && !sel.empty?)
+              sel
+            else
+              model.active_entities.to_a
+            end
+
+      parts = []
+      raw.each do |ent|
+        next unless component_or_group?(ent)
+        next if ent.respond_to?(:name) && ent.name == PREVIEW_GROUP_NAME
+
+        nested = nested_leaf_parts(ent)
+        if nested.empty?
+          parts << ent
+        else
+          parts.concat(nested)
+        end
+      end
+      parts
+    end
+
+    def nested_leaf_parts(container)
+      ents = definition_entities(container)
+      return [] unless ents
+
+      has_faces = ents.any? { |e| e.is_a?(Sketchup::Face) }
+      return [] if has_faces
+
+      leaves = []
+      ents.each do |child|
+        next unless component_or_group?(child)
+        next if child.respond_to?(:name) && child.name == PREVIEW_GROUP_NAME
+
+        sub = nested_leaf_parts(child)
+        if sub.empty?
+          leaves << child
+        else
+          leaves.concat(sub)
+        end
+      end
+      leaves
+    end
+
+    def component_or_group?(ent)
+      ent.is_a?(Sketchup::Group) || ent.is_a?(Sketchup::ComponentInstance)
+    end
+
+    def definition_entities(ent)
+      return ent.definition.entities if ent.respond_to?(:definition) && ent.definition
+      return ent.entities if ent.respond_to?(:entities)
+
+      nil
+    end
+
+    def extract_part(entity, index)
+      ents = definition_entities(entity)
+      return nil unless ents
+
+      faces = ents.grep(Sketchup::Face)
+      return nil if faces.empty?
+
+      t = entity.transformation.to_a
+      scales = [
+        Math.sqrt(t[0]**2 + t[1]**2 + t[2]**2) * MM_PER_INCH,
+        Math.sqrt(t[4]**2 + t[5]**2 + t[6]**2) * MM_PER_INCH,
+        Math.sqrt(t[8]**2 + t[9]**2 + t[10]**2) * MM_PER_INCH
+      ]
+
+      pts_mm = []
+      faces.each do |face|
+        face.vertices.each do |v|
+          p = v.position.to_a
+          pts_mm << [p[0] * scales[0], p[1] * scales[1], p[2] * scales[2]]
+        end
+      end
+      return nil if pts_mm.empty?
+
+      mins = [0, 1, 2].map { |ax| pts_mm.map { |p| p[ax] }.min }
+      maxs = [0, 1, 2].map { |ax| pts_mm.map { |p| p[ax] }.max }
+      dims = [maxs[0] - mins[0], maxs[1] - mins[1], maxs[2] - mins[2]]
+      return nil if dims.any? { |d| d <= 0.1 }
+
+      # Thinest axis is thickness (local Z for CNC)
+      thick_axis = (0..2).min_by { |ax| dims[ax] }
+      u_axis = (thick_axis + 1) % 3
+      v_axis = (thick_axis + 2) % 3
+      thickness_mm = dims[thick_axis].round(3)
+      width_mm = dims[u_axis].round(2)
+      height_mm = dims[v_axis].round(2)
+
+      top_val = maxs[thick_axis]
+      bot_val = mins[thick_axis]
+
+      # Find largest parallel face near top or bottom for outer contour & through holes
+      outline = nil
+      through_holes = []
+      pockets = []
+      drills = []
+      surface_triangles = []
+
+      flat_faces = []
+      sloped_faces = []
+      faces.each do |face|
+        norm = face.normal.to_a
+        if norm[thick_axis].abs > 0.96
+          flat_faces << face
+        else
+          sloped_faces << face
+        end
+      end
+
+      proj = ->(pt3) { [(pt3[0] * scales[0]) - mins[0], (pt3[1] * scales[1]) - mins[1], (pt3[2] * scales[2]) - mins[2]] }
+      proj2 = lambda do |pt3|
+        p = proj.call(pt3)
+        [p[u_axis].round(4), p[v_axis].round(4)]
+      end
+
+      # Pick largest outer loop among flat faces near top or bottom
+      boundary_faces = flat_faces.select do |face|
+        z_local = face.vertices.first.position.to_a[thick_axis] * scales[thick_axis]
+        (z_local - top_val).abs < 0.25 || (z_local - bot_val).abs < 0.25
+      end
+      if boundary_faces.any?
+        primary_face = boundary_faces.max_by { |f| polygon_area(f.outer_loop.vertices.map { |v| proj2.call(v.position.to_a) }).abs }
+        outline = primary_face.outer_loop.vertices.map { |v| proj2.call(v.position.to_a) }
+        primary_face.loops.each do |lp|
+          next if lp.outer?
+
+          ring = lp.vertices.map { |v| proj2.call(v.position.to_a) }
+          if (circ = circle_fit(ring)) && circ[:radius] * 2.0 <= 25.0
+            drills << {
+              'center' => circ[:center],
+              'diameter_mm' => (circ[:radius] * 2.0).round(3),
+              'depth_mm' => thickness_mm,
+              'side' => 'top'
+            }
+          else
+            through_holes << ring
+          end
+        end
+      end
+
+      outline ||= [[0.0, 0.0], [width_mm, 0.0], [width_mm, height_mm], [0.0, height_mm]]
+
+      # Detect intermediate pockets/drills (faces parallel to top/bottom, strictly inside thickness)
+      flat_faces.each do |face|
+        z_local = face.vertices.first.position.to_a[thick_axis] * scales[thick_axis]
+        depth_from_top = top_val - z_local
+        next unless depth_from_top > 0.2 && depth_from_top < thickness_mm - 0.2
+
+        ring = face.outer_loop.vertices.map { |v| proj2.call(v.position.to_a) }
+        area = polygon_area(ring).abs
+        next if area < 2.0
+
+        if (circ = circle_fit(ring)) && circ[:radius] * 2.0 <= 25.0
+          drills << {
+            'center' => circ[:center],
+            'diameter_mm' => (circ[:radius] * 2.0).round(3),
+            'depth_mm' => depth_from_top.round(3),
+            'side' => 'top'
+          }
+        else
+          pockets << {
+            'points' => ring,
+            'depth_mm' => depth_from_top.round(3),
+            'side' => 'top',
+            'kind' => 'pocket'
+          }
+        end
+      end
+
+      # If part has sloped/3D faces, export triangulated mesh for Phase 4 3D carving
+      if sloped_faces.count { |f| f.normal.to_a[thick_axis].abs < 0.92 } >= 2 && entity.respond_to?(:definition)
+        faces.each do |face|
+          next unless face.respond_to?(:mesh)
+
+          pm = face.mesh(0)
+          pm.polygons.each do |poly|
+            next unless poly.length >= 3
+
+            tri = poly[0, 3].map do |pt_idx|
+              pt = pm.point_at(pt_idx.abs).to_a
+              p = proj.call(pt)
+              [p[u_axis].round(3), p[v_axis].round(3), (p[thick_axis] - thickness_mm).round(3)]
+            end
+            surface_triangles << tri
+            break if surface_triangles.length >= 4000
+          end
+          break if surface_triangles.length >= 4000
+        end
+      end
+
+      part_name = resolve_name(entity, index)
+      grain = resolve_grain(entity)
+
+      {
+        'id' => "part_#{index}",
+        'name' => part_name,
+        'qty' => 1,
+        'thickness_mm' => thickness_mm,
+        'width_mm' => width_mm,
+        'height_mm' => height_mm,
+        'grain' => grain,
+        'side' => 'top',
+        'outline' => outline,
+        'through_holes' => through_holes,
+        'pockets' => pockets,
+        'drills' => drills,
+        'v_carve_contours' => [],
+        'surface_triangles' => surface_triangles,
+        'has_3d_surface' => !surface_triangles.empty?
+      }
+    end
+
+    def resolve_name(entity, index)
+      n = entity.respond_to?(:name) ? entity.name.to_s.strip : ''
+      return n unless n.empty?
+
+      if entity.respond_to?(:definition) && entity.definition
+        dn = entity.definition.name.to_s.strip
+        return dn unless dn.empty?
+      end
+      "Papan_#{index}"
+    end
+
+    def resolve_grain(entity)
+      return 'none' unless entity.respond_to?(:get_attribute)
+
+      val = entity.get_attribute('bima_bom', 'grain') || entity.get_attribute('sket_cnc', 'grain')
+      %w[x y none].include?(val.to_s) ? val.to_s : 'none'
+    end
+
+    def polygon_area(pts)
+      return 0.0 if pts.length < 3
+
+      area = 0.0
+      pts.each_with_index do |a, i|
+        b = pts[(i + 1) % pts.length]
+        area += a[0] * b[1] - b[0] * a[1]
+      end
+      0.5 * area
+    end
+
+    def circle_fit(pts)
+      return nil if pts.length < 12
+
+      n = pts.length
+      p1 = pts[0]
+      p2 = pts[n / 3]
+      p3 = pts[(2 * n) / 3]
+      d = 2.0 * (p1[0] * (p2[1] - p3[1]) + p2[0] * (p3[1] - p1[1]) + p3[0] * (p1[1] - p2[1]))
+      return nil if d.abs <= 1e-6
+
+      sq1 = p1[0]**2 + p1[1]**2
+      sq2 = p2[0]**2 + p2[1]**2
+      sq3 = p3[0]**2 + p3[1]**2
+      cx = (sq1 * (p2[1] - p3[1]) + sq2 * (p3[1] - p1[1]) + sq3 * (p1[1] - p2[1])) / d
+      cy = (sq1 * (p3[0] - p2[0]) + sq2 * (p1[0] - p3[0]) + sq3 * (p2[0] - p1[0])) / d
+      r = Math.hypot(p1[0] - cx, p1[1] - cy)
+      return nil if r <= 0.1
+
+      tol = [[r * 0.02, 0.05].max, 0.35].min
+      ok = pts.all? { |p| (Math.hypot(p[0] - cx, p[1] - cy) - r).abs <= tol }
+      ok ? { center: [cx.round(4), cy.round(4)], radius: r } : nil
+    end
+  end
+end
