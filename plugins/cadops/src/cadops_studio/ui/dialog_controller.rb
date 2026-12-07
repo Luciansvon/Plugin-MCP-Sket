@@ -340,6 +340,7 @@ module Bima
           @dialog = nil
           clear_profile_preview
           detach_observers
+          stop_refresh_timer
         end
       end
 
@@ -788,10 +789,18 @@ module Bima
         @observed_model = nil
       end
 
+      def stop_refresh_timer
+        timer = @refresh_timer
+        @refresh_timer = nil
+        UI.stop_timer(timer) if timer && defined?(UI) && UI.respond_to?(:stop_timer)
+      end
+
       def schedule_refresh
         return unless defined?(UI) && UI.respond_to?(:start_timer)
 
-        UI.start_timer(0.05, false) do
+        stop_refresh_timer
+        @refresh_timer = UI.start_timer(0.05, false) do
+          @refresh_timer = nil
           next unless visible?
 
           observe_active_model
