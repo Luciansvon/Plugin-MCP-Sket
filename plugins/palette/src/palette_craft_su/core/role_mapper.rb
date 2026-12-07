@@ -174,6 +174,7 @@ module Luciansvon
       def group_similar_targets(items)
         n = items.length
         parent = Array.new(n) { |i| i }
+        $LAST_GROUPING_COMPARISONS = 0
 
         find_root = lambda do |x|
           while parent[x] != x
@@ -195,11 +196,44 @@ module Luciansvon
           end
         end
 
-        0.upto(n - 2) do |i|
-          (i + 1).upto(n - 1) do |j|
-            next if find_root.call(i) == find_root.call(j)
+        buckets = Hash.new { |hash, key| hash[key] = [] }
+        items.each_with_index do |item, idx|
+          definition_id = field(item, 'definition_id').to_s.strip
+          buckets[[:definition_id, definition_id]] << idx unless definition_id.empty?
 
-            union.call(i, j) if same_family?(items[i], items[j])
+          base_name = normalized_base_name(item)
+          buckets[[:base_name, base_name]] << idx unless base_name.empty?
+
+          dims = sorted_dims(item)
+          next unless dims.length == 3
+
+          # shortcut: tetangga ±1 pada 2 mm hanya menjangkau selisih ~4 mm; naikkan ke bucket bertingkat bila toleransi 3% perlu dipertahankan pada dimensi besar.
+          keys = dims.map { |value| (value / 2.0).round }
+          (-1..1).each do |da|
+            (-1..1).each do |db|
+              (-1..1).each do |dc|
+                buckets[[:dims, [keys[0] + da, keys[1] + db, keys[2] + dc]]] << idx
+              end
+            end
+          end
+        end
+
+        compared = {}
+        buckets.each_value do |indices|
+          next if indices.length < 2
+
+          indices.each_with_index do |i, pos|
+            ((pos + 1)...indices.length).each do |other|
+              j = indices[other]
+              next if find_root.call(i) == find_root.call(j)
+
+              pair_key = i * n + j
+              next if compared.key?(pair_key)
+
+              compared[pair_key] = true
+              $LAST_GROUPING_COMPARISONS += 1
+              union.call(i, j) if same_family?(items[i], items[j])
+            end
           end
         end
 
