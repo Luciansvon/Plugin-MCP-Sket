@@ -97,6 +97,8 @@ module Luciansvon
           },
           'material' => {
             'name' => default_mat_name,
+            'category' => (mat['category'] || mat[:category] || '').to_s,
+            'grain_direction' => (mat['grain_direction'] || mat[:grain_direction] || '').to_s,
             'model_type' => (mat['model_type'] || mat[:model_type] || 'isotropic').to_s,
             'safety_criterion' => (mat['safety_criterion'] || mat[:safety_criterion] || 'bending_strength').to_s,
             'elastic_modulus_mpa' => (mat['elastic_modulus_mpa'] || mat[:elastic_modulus_mpa] || 0.0).to_f,
@@ -114,19 +116,25 @@ module Luciansvon
           'force_n' => force_n,
           'force_kg' => force_kg,
           'load_direction' => (h['load_direction'] || h[:load_direction] || '-Z').to_s,
+          'gravity_enabled' => h.key?('gravity_enabled') ? !!h['gravity_enabled'] : (h.key?(:gravity_enabled) ? !!h[:gravity_enabled] : false),
           'summary' => {
             'max_von_mises_mpa' => (summary['max_von_mises_mpa'] || summary[:max_von_mises_mpa] || 0.0).to_f,
             'max_displacement_mm' => (summary['max_displacement_mm'] || summary[:max_displacement_mm] || 0.0).to_f,
             'min_displacement_z_mm' => (summary['min_displacement_z_mm'] || summary[:min_displacement_z_mm] || 0.0).to_f,
             'min_safety_factor' => (summary['min_safety_factor'] || summary[:min_safety_factor] || 0.0).to_f,
             'safety_factor_limit_mpa' => (summary['safety_factor_limit_mpa'] || summary[:safety_factor_limit_mpa] || 0.0).to_f,
-            'status_aman' => (summary['status_aman'] || summary[:status_aman] || 'AMAN').to_s
+            'status_aman' => (summary['status_aman'] || summary[:status_aman] || 'AMAN').to_s,
+            'nominal_safety_factor' => summary['nominal_safety_factor'] || summary[:nominal_safety_factor],
+            'buckling_factor' => summary['buckling_factor'] || summary[:buckling_factor],
+            'min_joint_safety_factor' => summary['min_joint_safety_factor'] || summary[:min_joint_safety_factor]
           },
           'equilibrium_error_percent' => (h['equilibrium_error_percent'] || h[:equilibrium_error_percent] || 0.0).to_f,
           'image_jpeg_b64' => (h['image_jpeg_b64'] || h[:image_jpeg_b64] || '').to_s,
           'parts_summary' => parts_summary,
           'fracture' => fracture,
-          'lifetime' => lifetime
+          'lifetime' => lifetime,
+          'warnings' => Array(h['warnings'] || h[:warnings]).map(&:to_s).reject(&:empty?),
+          'joint_warnings' => Array(h['joint_warnings'] || h[:joint_warnings]).map(&:to_s).reject(&:empty?)
         }
       end
 
@@ -143,7 +151,10 @@ module Luciansvon
         frac_active = fracture_active?(fracture)
         has_extras = !parts_summary.empty? || frac_active || !lifetime.nil?
 
-        is_aman = s['status_aman'] != 'KRITIS'
+        sf_val = s['min_safety_factor'].to_f
+        is_kritis = s['status_aman'] == 'KRITIS' || sf_val < 1.0
+        is_caution = !is_kritis && sf_val < 1.5
+        is_aman = !is_kritis
         conclusion = recommendation_text(s, is_aman)
 
         cmds = []
@@ -152,15 +163,19 @@ module Luciansvon
         cmds << pdf_text(38, 814, 'LAPORAN ANALISIS KEKUATAN KOMPONEN', size: 15, bold: true, rgb: [1, 1, 1])
         cmds << pdf_text(38, 794, "StressTest Studio · #{data['part_name']} · #{data['generated_at']}", size: 9.5, rgb: [0.85, 0.92, 1.0])
 
-        # Status + KPI summary card
-        if is_aman
-          cmds << '0.93 0.99 0.96 rg 38 696 519 66 re f'
-          cmds << '0.06 0.65 0.45 RG 1 w 38 696 519 66 re S'
-          cmds << pdf_text(52, 740, "STATUS: AMAN (Faktor Keamanan #{format('%.2f', s['min_safety_factor'])}x)", size: 12, bold: true, rgb: [0.02, 0.38, 0.27])
-        else
+        # Status + KPI summary card (Merah < 1.0, Kuning 1.0..1.5, Hijau >= 1.5)
+        if is_kritis
           cmds << '1.00 0.95 0.95 rg 38 696 519 66 re f'
           cmds << '0.86 0.15 0.15 RG 1 w 38 696 519 66 re S'
-          cmds << pdf_text(52, 740, "STATUS: KRITIS (Faktor Keamanan #{format('%.2f', s['min_safety_factor'])}x)", size: 12, bold: true, rgb: [0.72, 0.11, 0.11])
+          cmds << pdf_text(52, 740, "STATUS: KRITIS (Faktor Keamanan #{format('%.2f', sf_val)}x)", size: 12, bold: true, rgb: [0.72, 0.11, 0.11])
+        elsif is_caution
+          cmds << '1.00 0.98 0.90 rg 38 696 519 66 re f'
+          cmds << '0.85 0.58 0.05 RG 1 w 38 696 519 66 re S'
+          cmds << pdf_text(52, 740, "STATUS: HATI-HATI (Faktor Keamanan #{format('%.2f', sf_val)}x)", size: 12, bold: true, rgb: [0.64, 0.38, 0.02])
+        else
+          cmds << '0.93 0.99 0.96 rg 38 696 519 66 re f'
+          cmds << '0.06 0.65 0.45 RG 1 w 38 696 519 66 re S'
+          cmds << pdf_text(52, 740, "STATUS: AMAN (Faktor Keamanan #{format('%.2f', sf_val)}x)", size: 12, bold: true, rgb: [0.02, 0.38, 0.27])
         end
 
         cmds << pdf_text(52, 714, "Tegangan Maksimum: #{format('%.2f', s['max_von_mises_mpa'])} MPa (Batas #{format('%.0f', s['safety_factor_limit_mpa'])} MPa)", size: 10, bold: true, rgb: [0.08, 0.12, 0.20])
@@ -173,9 +188,9 @@ module Luciansvon
           box_h = if !has_extras
                     265.0
                   elsif !parts_summary.empty? && parts_summary.length <= 6
-                    165.0
+                    150.0
                   else
-                    205.0
+                    190.0
                   end
           aspect = jpeg_info[:width].to_f / jpeg_info[:height].to_f
           draw_w = box_w
@@ -199,15 +214,25 @@ module Luciansvon
         mat_tag = mat['builtin'] ? '' : ' (Pustaka Pribadi)'
         mat_source = mat['source'].to_s.strip
         load_str = "#{format_num(data['force_kg'])} kg (#{format_num(data['force_n'])} N) arah #{data['load_direction']} pada #{data['load_label']}"
+        weak_part = parts_summary.min_by { |p| p['min_safety_factor'].to_f }
+        model_label = constitutive_model_label(mat, parts_summary)
 
         rows = [
           ['Nama Komponen / Sumber', "#{data['part_name']} (#{data['source'] == 'stl' ? 'Berkas STL' : 'Model SketchUp'})"],
           ['Dimensi (P x L x T)', "#{format_num(dims['panjang'])} x #{format_num(dims['lebar'])} x #{format_num(dims['tebal'])} mm"],
           ['Material Terpilih', "#{mat['name']}#{mat_tag} (E = #{format('%.0f', mat['elastic_modulus_mpa'])} MPa, Batas = #{format('%.0f', s['safety_factor_limit_mpa'])} MPa)"],
+          ['Model Konstitutif', model_label],
           ['Lokasi Tumpuan', data['support_label']],
           ['Beban & Arah Kerja', load_str],
+          ['Berat Sendiri (Gravitasi)', data['gravity_enabled'] ? 'Aktif (beban gravitasi struktur dihitung)' : 'Nonaktif'],
           ['Akurasi Kesetimbangan Gaya', "Selisih reaksi #{format('%.2f', data['equilibrium_error_percent'])}%"]
         ]
+        if weak_part && parts_summary.length > 1
+          grain_note = weak_part['grain_axis_used'].to_s.empty? ? '' : ", serat #{weak_part['grain_axis_used']}"
+          rows << ['Bagian Paling Kritis', "#{weak_part['name']} (#{weak_part['material_name']}#{grain_note}, SF #{format('%.2f', weak_part['min_safety_factor'])}x)"]
+        end
+        rows << ['Faktor Tekuk Elastis', "#{format('%.2f', s['buckling_factor'])}x"] unless s['buckling_factor'].nil?
+        rows << ['Faktor Keamanan Sambungan', "#{format('%.2f', s['min_joint_safety_factor'])}x"] unless s['min_joint_safety_factor'].nil?
         rows << ['Sumber Data Bahan', mat_source] unless mat_source.empty?
 
         if frac_active
@@ -219,6 +244,9 @@ module Luciansvon
           rows << ['Estimasi Umur Pakai', lifetime_metrics_line(lifetime)]
           rows << ['Catatan Umur Pakai', lifetime['note']]
         end
+
+        combined_warnings = (data['warnings'] + data['joint_warnings']).uniq
+        rows << ['Peringatan Teknis', combined_warnings.first] unless combined_warnings.empty?
 
         row_h = has_extras ? 19.0 : 22.0
         row_step = has_extras ? 20.5 : 24.0
@@ -328,14 +356,37 @@ module Luciansvon
         parts_summary = data['parts_summary'] || []
         fracture = data['fracture']
         lifetime = data['lifetime']
-        is_aman = s['status_aman'] != 'KRITIS'
+        sf_val = s['min_safety_factor'].to_f
+        is_kritis = s['status_aman'] == 'KRITIS' || sf_val < 1.0
+        is_caution = !is_kritis && sf_val < 1.5
+        is_aman = !is_kritis
         img_tag = data['image_jpeg_b64'].empty? ? '' : "<img src=\"data:image/jpeg;base64,#{data['image_jpeg_b64']}\" alt=\"Visualisasi Simulasi 3D\">"
-        badge_cls = is_aman ? 'aman' : 'kritis'
+        badge_cls = is_kritis ? 'kritis' : (is_caution ? 'caution' : 'aman')
+        status_label = is_kritis ? 'KRITIS' : (is_caution ? 'HATI-HATI' : 'AMAN')
         conclusion = escape_html(recommendation_text(s, is_aman))
 
         extra_spec_rows = +''
         mat_tag = mat['builtin'] ? '' : ' <span class="pill">Pustaka Pribadi</span>'
-        mat_src_row = mat['source'].to_s.strip.empty? ? '' : "<tr><th>Sumber Data Bahan</th><td>#{escape_html(mat['source'])} (Model: Isotropik Linear)</td></tr>"
+        model_label = constitutive_model_label(mat, parts_summary)
+        mat_src_row = mat['source'].to_s.strip.empty? ? '' : "<tr><th>Sumber Data Bahan</th><td>#{escape_html(mat['source'])} (Model: #{escape_html(model_label)})</td></tr>"
+        extra_spec_rows << "<tr><th>Model Konstitutif</th><td>#{escape_html(model_label)}</td></tr>"
+        extra_spec_rows << "<tr><th>Berat Sendiri (Gravitasi)</th><td>#{data['gravity_enabled'] ? 'Aktif (beban gravitasi struktur dihitung)' : 'Nonaktif'}</td></tr>"
+        unless s['buckling_factor'].nil?
+          extra_spec_rows << "<tr><th>Faktor Tekuk Elastis</th><td>#{format('%.2f', s['buckling_factor'])}x</td></tr>"
+        end
+        unless s['min_joint_safety_factor'].nil?
+          extra_spec_rows << "<tr><th>Faktor Keamanan Sambungan</th><td>#{format('%.2f', s['min_joint_safety_factor'])}x</td></tr>"
+        end
+        weak_part = parts_summary.min_by { |p| p['min_safety_factor'].to_f }
+        if weak_part && parts_summary.length > 1
+          grain_note = weak_part['grain_axis_used'].to_s.empty? ? '' : ", serat #{weak_part['grain_axis_used']}"
+          extra_spec_rows << "<tr><th>Bagian Paling Kritis</th><td>#{escape_html(weak_part['name'])} (#{escape_html(weak_part['material_name'])}#{escape_html(grain_note)}, SF #{format('%.2f', weak_part['min_safety_factor'])}x)</td></tr>"
+        end
+        combined_warnings = (data['warnings'] + data['joint_warnings']).uniq
+        unless combined_warnings.empty?
+          warn_html = combined_warnings.map { |w| escape_html(w) }.join('<br>')
+          extra_spec_rows << "<tr><th>Peringatan Teknis</th><td>#{warn_html}</td></tr>"
+        end
         if fracture_active?(fracture)
           extra_spec_rows << "<tr><th>Ilustrasi Retak &amp; Patah</th><td><strong>#{escape_html(fracture_headline(fracture, data['force_kg']))}</strong><br><small>#{escape_html(fracture['note'])}</small></td></tr>"
         end
@@ -346,7 +397,9 @@ module Luciansvon
         parts_section_html = +''
         unless parts_summary.empty?
           rows_html = parts_summary.map do |part|
-            p_cls = part['status_aman'] == 'KRITIS' ? 'kritis' : 'aman'
+            p_sf = part['min_safety_factor'].to_f
+            p_kritis = part['status_aman'] == 'KRITIS' || p_sf < 1.0
+            p_cls = p_kritis ? 'kritis' : (p_sf < 1.5 ? 'caution' : 'aman')
             "<tr>" \
               "<td>#{escape_html(part['name'])}</td>" \
               "<td>#{escape_html(part['material_name'])}</td>" \
@@ -390,6 +443,7 @@ module Luciansvon
               .hero small { display: block; opacity: 0.88; font-size: 12px; }
               .status { margin: 16px 0; padding: 14px 18px; border-radius: 10px; border: 1px solid; font-weight: 700; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
               .status.aman { background: #ecfdf5; border-color: #10b981; color: #065f46; }
+              .status.caution { background: #fffbeb; border-color: #f59e0b; color: #92400e; }
               .status.kritis { background: #fef2f2; border-color: #ef4444; color: #991b1b; }
               .shot { margin: 14px 0; border: 1px solid #cbd5e1; border-radius: 10px; overflow: hidden; background: #f8fafc; text-align: center; }
               .shot img { max-width: 100%; height: auto; display: block; margin: 0 auto; }
@@ -400,6 +454,7 @@ module Luciansvon
               .parts-table th { width: auto; }
               .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; }
               .pill.aman { background: #dcfce7; color: #166534; }
+              .pill.caution { background: #fef3c7; color: #92400e; }
               .pill.kritis { background: #fee2e2; color: #991b1b; }
               .note { margin-top: 16px; padding: 12px 16px; border-radius: 10px; background: #eff6ff; border: 1px solid #bfdbfe; font-size: 13px; }
               @media print { body { margin: 12px; } .no-print { display: none; } }
@@ -414,7 +469,7 @@ module Luciansvon
               <button class="no-print" onclick="window.print()" style="padding:7px 14px;border-radius:8px;border:none;font-weight:600;cursor:pointer;">Cetak / Simpan PDF</button>
             </div>
             <div class="status #{badge_cls}">
-              <span>STATUS: #{escape_html(s['status_aman'])} (SF #{format('%.2f', s['min_safety_factor'])}x)</span>
+              <span>STATUS: #{escape_html(status_label)} (SF #{format('%.2f', sf_val)}x)</span>
               <span>Tegangan Maksimum: #{format('%.2f', s['max_von_mises_mpa'])} MPa · Lendutan: #{format('%.2f', s['max_displacement_mm'])} mm</span>
             </div>
             <div class="shot">#{img_tag}</div>
@@ -513,6 +568,7 @@ module Luciansvon
             'id' => (item['id'] || item[:id] || '').to_s,
             'name' => (item['name'] || item[:name] || item['part_name'] || item[:part_name] || 'Bagian').to_s,
             'material_name' => mat_name,
+            'grain_axis_used' => (item['grain_axis_used'] || item[:grain_axis_used] || '').to_s,
             'max_von_mises_mpa' => (item['max_von_mises_mpa'] || item[:max_von_mises_mpa] || 0.0).to_f,
             'max_displacement_mm' => (item['max_displacement_mm'] || item[:max_displacement_mm] || 0.0).to_f,
             'min_safety_factor' => (item['min_safety_factor'] || item[:min_safety_factor] || 0.0).to_f,
@@ -521,6 +577,21 @@ module Luciansvon
         end
       end
       private_class_method :normalize_parts_summary
+
+      def constitutive_model_label(mat, parts_summary)
+        cat = (mat['category'] || '').to_s.downcase
+        has_grain = parts_summary.any? { |p| !p['grain_axis_used'].to_s.empty? }
+        if has_grain || %w[solid_wood kayu_solid].include?(cat)
+          'Ortotropik Serat Kayu (Tsai-Hill / Engineering Constants)'
+        elsif %w[brittle_glass_stone brittle glass_stone].include?(cat)
+          'Getas / Rankine Tegangan Tarik Utama'
+        elsif %w[fibreboard fiberboard mdf_pb particleboard engineered_wood plywood].include?(cat)
+          'Elastis Panel (Von Mises + Batas Tarik Utama)'
+        else
+          'Isotropik Elastis Linear (Von Mises)'
+        end
+      end
+      private_class_method :constitutive_model_label
 
       def normalize_fracture(raw)
         return nil unless raw.is_a?(Hash) && !raw.empty?

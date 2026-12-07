@@ -129,6 +129,16 @@ pub fn choose_mesh_sizes(
         min_sz = min_sz.max((max_sz * 0.65).min(max_sz));
     }
 
+    let min_layers = opts.min_thickness_layers.max(1) as f64;
+    if opts.min_element_size_mm.is_none()
+        && min_layers >= 2.0
+        && part_count <= 4
+        && (4.0..=15.0).contains(&thickness)
+    {
+        let layer_target = (thickness / min_layers.min(2.0)).max(diag * 0.0045).max(3.5);
+        min_sz = min_sz.min(layer_target);
+    }
+
     (min_sz, max_sz, adaptive)
 }
 

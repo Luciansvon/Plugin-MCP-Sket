@@ -45,6 +45,22 @@ module Luciansvon
         end
       end
 
+      if defined?(Sketchup::ModelObserver)
+        class ModelChangeListener < Sketchup::ModelObserver
+          def onTransactionCommit(_model)
+            PanelDialog.handle_model_geometry_changed
+          rescue StandardError
+            nil
+          end
+
+          def onActivePathChanged(_model)
+            PanelDialog.handle_model_geometry_changed
+          rescue StandardError
+            nil
+          end
+        end
+      end
+
       module_function
 
       def state
@@ -89,7 +105,16 @@ module Luciansvon
           import_state: 'idle',
           import_progress: nil,
           cached_joints_key: nil,
-          cached_joints: []
+          cached_joints: [],
+          result_stale: false,
+          result_stale_reason: nil,
+          result_setup_fingerprint: nil,
+          result_setup_snapshot: nil,
+          analysis_launch_fingerprint: nil,
+          analysis_launch_snapshot: nil,
+          studio_source_entities: nil,
+          studio_geometry_stale: false,
+          studio_model_guid: nil
         }
         @state[:force_unit] ||= 'kg'
         @state[:force_display_text] ||= '20'
@@ -97,6 +122,150 @@ module Luciansvon
         @state[:cached_joints] ||= []
         @state[:import_state] ||= 'idle'
         @state
+      end
+
+      def canonical_picks_fingerprint(picks, include_load_fields: false)
+        Array(picks).compact.map do |p|
+          base = {
+            id: (p[:id] || p['id']).to_s,
+            part_id: (p[:part_id] || p['part_id']).to_s,
+            entity_pid: (p[:entity_pid] || p['entity_pid']).to_s,
+            polygon_mm: p[:polygon_mm] || p['polygon_mm'],
+            segment_mm: p[:segment_mm] || p['segment_mm']
+          }
+          if include_load_fields
+            base[:force_n] = (p[:force_n] || p['force_n']).to_f.round(4)
+            base[:load_direction] = (p[:load_direction] || p['load_direction']).to_s
+          end
+          base
+        end
+      end
+      private_class_method :canonical_picks_fingerprint
+
+      def setup_fingerprint
+        manual_sorted = Array(state[:manual_joints]).map do |mj|
+          [
+            (mj[:id] || mj['id']).to_s,
+            (mj[:part_a_id] || mj['part_a_id']).to_s,
+            (mj[:part_b_id] || mj['part_b_id']).to_s,
+            (mj[:mode] || mj['mode']).to_s
+          ]
+        end.sort
+
+        payload = {
+          model_version: state[:studio_model_version].to_i,
+          geometry_stale: !!state[:studio_geometry_stale],
+          material_id: state[:material_id].to_s,
+          grain_direction: state[:grain_direction].to_s,
+          part_materials: (state[:part_materials] || {}).transform_keys(&:to_s).sort.to_h,
+          ignored_part_ids: Array(state[:ignored_part_ids]).map(&:to_s).sort,
+          gap_tolerance_mm: state[:gap_tolerance_mm].to_f.round(4),
+          joint_modes: (state[:joint_modes] || {}).transform_keys(&:to_s).sort.to_h,
+          manual_joints: manual_sorted,
+          support_picks: canonical_picks_fingerprint(state[:support_picks]),
+          load_picks: canonical_picks_fingerprint(state[:load_picks], include_load_fields: true)
+        }
+        if state[:load_picks].empty?
+          payload[:force_text] = state[:force_text].to_s
+          payload[:load_direction] = state[:load_direction].to_s
+        end
+        JSON.generate(payload)
+      rescue StandardError
+        ''
+      end
+
+      def build_result_setup_snapshot(res = nil)
+        tot_n = effective_total_force_n.to_f
+        tot_kg = MaterialCatalog.n_to_kg(tot_n) || 0.0
+        dirs = Array(state[:load_picks]).filter_map { |p| (p[:load_direction] || p['load_direction']).to_s.strip }.reject(&:empty?).uniq
+        crit_mat_id = state[:material_id].to_s
+        if res.is_a?(Hash) && res['parts_summary'].is_a?(Array) && !res['parts_summary'].empty?
+          weak = res['parts_summary'].min_by { |p| (p['min_safety_factor'] || p[:min_safety_factor] || 9999.0).to_f }
+          weak_id = weak && (weak['id'] || weak[:id]).to_s
+          crit_mat_id = state[:part_materials][weak_id] || crit_mat_id unless weak_id.nil? || weak_id.empty?
+        end
+        mat = MaterialCatalog.find_material(crit_mat_id) || MaterialCatalog.find_material(state[:material_id]) || {}
+        {
+          total_force_n: tot_n.round(2),
+          total_force_kg: tot_kg.round(2),
+          load_direction: dirs.empty? ? (state[:load_direction] || '-Z') : dirs.join(' / '),
+          material_id: crit_mat_id,
+          material_name: (mat[:name] || crit_mat_id).to_s,
+          gravity_enabled: true
+        }
+      end
+      private_class_method :build_result_setup_snapshot
+
+      def invalidate_analysis_result!(model = nil)
+        state[:analysis_result] = nil
+        state[:analysis_result_id] = 0
+        state[:analysis_state] = 'idle'
+        state[:analysis_status_text] = nil
+        state[:analysis_error] = nil
+        state[:result_stale] = false
+        state[:result_stale_reason] = nil
+        state[:result_setup_fingerprint] = nil
+        state[:result_setup_snapshot] = nil
+        state[:analysis_launch_fingerprint] = nil
+        state[:analysis_launch_snapshot] = nil
+        StressOverlay.clear!(model) if model && defined?(StressOverlay)
+      end
+
+      def mark_result_stale_if_needed!(model = nil, reason: nil)
+        res = state[:analysis_result]
+        return unless res.is_a?(Hash) && res['summary']
+
+        fp_changed = !state[:result_setup_fingerprint].nil? && setup_fingerprint != state[:result_setup_fingerprint]
+        return unless reason || state[:studio_geometry_stale] || fp_changed
+
+        was_stale = state[:result_stale]
+        state[:result_stale] = true
+        state[:result_stale_reason] ||= reason ||
+          'Pengaturan beban, bahan, tumpuan, atau sambungan telah diubah sejak hitungan terakhir. Hitung ulang analisis agar hasil akurat.'
+        if !was_stale && model && defined?(StressOverlay)
+          StressOverlay.clear!(model)
+        end
+      end
+
+      def check_sketchup_model_consistency!(model)
+        studio = state[:studio_model]
+        return unless studio.is_a?(Hash) && studio[:source].to_s == 'sketchup'
+
+        cur_guid = model&.respond_to?(:guid) ? model.guid.to_s : nil
+        if state[:studio_model_guid] && cur_guid && state[:studio_model_guid] != cur_guid
+          state[:studio_model] = nil
+          state[:studio_source_entities] = nil
+          state[:studio_geometry_stale] = false
+          state[:studio_model_guid] = cur_guid
+          state[:support_picks] = []
+          state[:load_picks] = []
+          sync_legacy_single_picks!
+          invalidate_analysis_result!(model)
+          return
+        end
+
+        return unless state[:studio_source_entities] && studio[:geometry_signature]
+
+        cur_sig = SolidExporter.compute_entities_signature(state[:studio_source_entities], model: model)
+        if !cur_sig.empty? && cur_sig != studio[:geometry_signature].to_s
+          state[:studio_geometry_stale] = true
+          mark_result_stale_if_needed!(
+            model,
+            reason: 'Geometri model di SketchUp berubah setelah diimpor. Klik Impor Pilihan lalu hitung ulang analisis.'
+          )
+        end
+      end
+
+      def handle_model_geometry_changed
+        model = Sketchup.active_model if defined?(Sketchup) && Sketchup.respond_to?(:active_model)
+        return unless model
+
+        prev_stale = state[:result_stale]
+        prev_geom_stale = state[:studio_geometry_stale]
+        check_sketchup_model_consistency!(model)
+        if state[:studio_geometry_stale] != prev_geom_stale || state[:result_stale] != prev_stale
+          refresh(skip_model_scan: true)
+        end
       end
 
       def clear_studio_error!
@@ -144,15 +313,16 @@ module Luciansvon
         state[:analysis_result] = result
         state[:analysis_result_id] = state[:analysis_result_id].to_i + 1
         state[:analysis_target_pid] = target_pid
+        state[:result_setup_fingerprint] = setup_fingerprint
+        state[:result_setup_snapshot] = build_result_setup_snapshot(result)
+        state[:result_stale] = false
+        state[:result_stale_reason] = nil
         refresh
       end
 
       def sync_external_clear
-        state[:analysis_result] = nil
-        state[:analysis_result_id] = 0
-        state[:analysis_state] = 'idle'
-        state[:analysis_status_text] = nil
-        state[:analysis_error] = nil
+        model = defined?(Sketchup) && Sketchup.respond_to?(:active_model) ? Sketchup.active_model : nil
+        invalidate_analysis_result!(model)
         refresh
       end
 
@@ -181,6 +351,8 @@ module Luciansvon
 
         model = Sketchup.active_model
         attach_observer if model && @observed_model != model
+        check_sketchup_model_consistency!(model)
+        mark_result_stale_if_needed!(model)
         can_reuse_scan = skip_model_scan && @cached_scan_model == model && !@cached_selection_data.nil? && !@cached_naming_summary.nil?
         if can_reuse_scan
           selection_data = @cached_selection_data
@@ -258,6 +430,9 @@ module Luciansvon
             state: state[:analysis_state],
             status_text: state[:analysis_status_text],
             error: state[:analysis_error],
+            stale: !!state[:result_stale],
+            stale_reason: state[:result_stale_reason],
+            setup_snapshot: state[:result_setup_snapshot],
             result_id: state[:analysis_result] ? state[:analysis_result_id] : nil,
             result: summarize_result_for_ui(state[:analysis_result]),
             surface_mesh: include_surface_mesh ? state[:analysis_result]&.dig('surface_mesh') : nil,
@@ -407,6 +582,8 @@ module Luciansvon
           model_version: state[:studio_model_version],
           part_name: studio[:part_name],
           target_pid: studio[:target_pid],
+          geometry_stale: !!state[:studio_geometry_stale],
+          unit_hint: studio[:unit_hint],
           panjang_mm: dims[:panjang].to_f.round(2),
           lebar_mm: dims[:lebar].to_f.round(2),
           tebal_mm: dims[:tebal].to_f.round(2),
@@ -831,9 +1008,10 @@ module Luciansvon
             part_records: job[:part_records],
             joints: joints
           )
+          studio[:geometry_signature] = SolidExporter.compute_entities_signature(job[:containers], model: job[:model])
           @import_job = nil
           state[:import_state] = 'idle'
-          apply_imported_studio_model(studio, model: job[:model])
+          apply_imported_studio_model(studio, model: job[:model], source_entities: job[:containers])
           refresh
           push_import_progress(active: false, percent: 100)
         end
@@ -867,7 +1045,7 @@ module Luciansvon
         end
 
         studio = SolidExporter.extract_studio_assembly(model: model, entities: selected_containers)
-        apply_imported_studio_model(studio, model: model)
+        apply_imported_studio_model(studio, model: model, source_entities: selected_containers)
         true
       rescue SolidExporter::ExportError => e
         state[:studio_error] = e.message unless quiet
@@ -920,9 +1098,12 @@ module Luciansvon
       end
       private_class_method :handle_import_stl
 
-      def apply_imported_studio_model(studio, model:)
+      def apply_imported_studio_model(studio, model:, source_entities: nil)
         state[:studio_model] = studio
         state[:studio_model_version] = state[:studio_model_version].to_i + 1
+        state[:studio_source_entities] = source_entities
+        state[:studio_geometry_stale] = false
+        state[:studio_model_guid] = model&.respond_to?(:guid) ? model.guid.to_s : nil
         clear_studio_error!
         state[:support_picks] = []
         state[:load_picks] = []
@@ -941,12 +1122,7 @@ module Luciansvon
         end
         state[:active_pick_mode] = nil
         state[:validation] = nil
-        state[:analysis_result] = nil
-        state[:analysis_result_id] = 0
-        state[:analysis_state] = 'idle'
-        state[:analysis_status_text] = nil
-        state[:analysis_error] = nil
-        StressOverlay.clear!(model) if model
+        invalidate_analysis_result!(model)
       end
       private_class_method :apply_imported_studio_model
 
@@ -1323,6 +1499,8 @@ module Luciansvon
       private_class_method :handle_set_lifetime_options
 
       def recompute_lifetime_for_active_result
+        return nil if state[:result_stale]
+
         res = state[:analysis_result]
         return nil unless res.is_a?(Hash) && res['summary']
 
@@ -1456,6 +1634,14 @@ module Luciansvon
       private_class_method :handle_set_force_unit
 
       def handle_video_export_start(json_str)
+        if state[:result_stale]
+          notify_video_callback('onVideoExportSession', {
+            ok: false,
+            message: state[:result_stale_reason] || 'Pengaturan model telah diubah. Jalankan analisis ulang sebelum merekam video.'
+          })
+          return
+        end
+
         meta = JSON.parse(json_str.to_s)
         res = video_store.begin_export(meta: meta)
         notify_video_callback('onVideoExportSession', res)
@@ -1536,6 +1722,14 @@ module Luciansvon
 
       def handle_export_report(json_str)
         req = JSON.parse(json_str.to_s)
+        if state[:result_stale]
+          notify_video_callback('onReportExportDone', {
+            ok: false,
+            message: state[:result_stale_reason] || 'Pengaturan model telah diubah. Jalankan analisis ulang sebelum mengekspor laporan.'
+          })
+          return
+        end
+
         studio = state[:studio_model]
         res = state[:analysis_result]
         unless res && res['summary']
@@ -1543,14 +1737,30 @@ module Luciansvon
           return
         end
 
-        mat = MaterialCatalog.find_material(state[:material_id]) || {}
+        parts_summary = Array(res['parts_summary'])
+        crit_mat_id = state[:material_id]
+        if parts_summary.length > 1
+          weak = parts_summary.min_by { |p| (p['min_safety_factor'] || p[:min_safety_factor] || 9999.0).to_f }
+          weak_id = weak && (weak['id'] || weak[:id]).to_s
+          crit_mat_id = state[:part_materials][weak_id] || crit_mat_id unless weak_id.nil? || weak_id.empty?
+        end
+        mat = MaterialCatalog.find_material(crit_mat_id) || MaterialCatalog.find_material(state[:material_id]) || {}
+        snap = state[:result_setup_snapshot] || {}
+        report_force_n = snap[:total_force_n] || effective_total_force_n
+        report_dir = snap[:load_direction] || begin
+          dirs = state[:load_picks].filter_map { |p| (p[:load_direction] || p['load_direction']).to_s.strip }.reject(&:empty?).uniq
+          dirs.empty? ? (state[:load_direction] || '-Z') : dirs.join(' / ')
+        end
+
         payload = {
           'format' => req['format'] || 'pdf',
           'part_name' => (studio && studio[:part_name]) || req['part_name'] || 'Komponen',
           'source' => (studio && studio[:source]) || 'sketchup',
           'dimensions_mm' => (studio && studio[:dimensions_mm]) || {},
           'material' => {
-            'name' => mat[:name] || state[:material_id],
+            'name' => mat[:name] || crit_mat_id,
+            'category' => mat[:category],
+            'grain_direction' => state[:grain_direction],
             'model_type' => mat[:model_type] || 'isotropic',
             'safety_criterion' => mat[:safety_criterion] || 'bending_strength',
             'elastic_modulus_mpa' => mat[:elastic_modulus_mpa],
@@ -1565,17 +1775,17 @@ module Luciansvon
           },
           'support_label' => format_picks_summary(state[:support_picks], suffix: 'Jepit'),
           'load_label' => format_picks_summary(state[:load_picks], include_force: state[:load_picks].length > 1),
-          'force_n' => effective_total_force_n,
+          'force_n' => report_force_n,
           'force_unit' => state[:force_unit],
-          'load_direction' => begin
-            dirs = state[:load_picks].filter_map { |p| (p[:load_direction] || p['load_direction']).to_s.strip }.reject(&:empty?).uniq
-            dirs.empty? ? (state[:load_direction] || '-Z') : dirs.join(' / ')
-          end,
+          'load_direction' => report_dir,
+          'gravity_enabled' => snap.key?(:gravity_enabled) ? !!snap[:gravity_enabled] : true,
           'summary' => res['summary'],
           'equilibrium_error_percent' => res.dig('equilibrium_check', 'force_error_percent') || 0.0,
           'parts_summary' => res['parts_summary'],
           'fracture' => res['fracture'],
           'lifetime' => res['lifetime'],
+          'warnings' => res['warnings'],
+          'joint_warnings' => res['joint_warnings'],
           'image_jpeg_b64' => req['image_jpeg_b64'].to_s
         }
         out = ReportStore.export(payload: payload)
@@ -1597,12 +1807,22 @@ module Luciansvon
       def start_picker(mode)
         model = Sketchup.active_model
         selection_data, target_entity = inspect_active_model(model)
+        containers = selected_import_containers(model)
+        pick_targets = if !containers.empty?
+                         containers
+                       elsif target_entity
+                         [target_entity]
+                       elsif state[:studio_source_entities].is_a?(Array) && !state[:studio_source_entities].empty?
+                         state[:studio_source_entities].select { |e| !e.respond_to?(:valid?) || e.valid? }
+                       else
+                         []
+                       end
 
-        unless selection_data[:ok] && target_entity
+        if pick_targets.empty? || (!selection_data[:ok] && containers.empty?)
           state[:active_pick_mode] = nil
           state[:validation] = {
             valid: false,
-            errors: ['Pilih tepat satu Grup atau Komponen papan terlebih dahulu sebelum menandai sisi di layar 3D.'],
+            errors: ['Pilih Grup atau Komponen solid di SketchUp terlebih dahulu sebelum menandai sisi di layar 3D.'],
             summary: 'Belum bisa memilih sisi 3D.'
           }
           refresh
@@ -1615,12 +1835,16 @@ module Luciansvon
 
         tool = RegionPickerTool.new(
           mode: mode,
-          target_entity: target_entity,
+          target_entity: pick_targets,
           existing_support: state[:support_pick],
           existing_load: state[:load_pick],
           on_picked: lambda do |pick_data|
             clear_studio_error!
             list = mode == :support ? state[:support_picks] : state[:load_picks]
+            if state[:studio_model].is_a?(Hash) && (pick_data[:part_id].nil? || pick_data[:part_id].to_s.empty?)
+              inferred = SolidExporter.find_pick_part_id(pick_data, state[:studio_model][:parts] || [])
+              pick_data[:part_id] = inferred if inferred
+            end
             epid = (pick_data[:entity_pid] || pick_data['entity_pid']).to_s
             etype = (pick_data[:entity_type] || pick_data['entity_type']).to_s
             pid_part = (pick_data[:part_id] || pick_data['part_id']).to_s
@@ -1662,12 +1886,13 @@ module Luciansvon
         effective_force = (single_load_force && single_load_force.to_f.positive?) ? single_load_force.to_f : state[:force_text]
         state[:validation] = MaterialCatalog.validate_setup(
           entity_result: selection_data,
-          target_pid: target_entity&.persistent_id,
+          target_pid: target_entity&.persistent_id || state[:studio_model]&.dig(:target_pid),
           material_id: state[:material_id],
           support_type_id: state[:support_type_id],
           force_n: effective_force,
           support_pick: state[:support_pick],
-          load_pick: state[:load_pick]
+          load_pick: state[:load_pick],
+          studio_model: state[:studio_model]
         )
         refresh
       end
@@ -1769,6 +1994,7 @@ module Luciansvon
                   force_n: force_n,
                   load_direction: state[:load_direction],
                   part_materials: state[:part_materials],
+                  gravity: { 'enabled' => true },
                   solver_options: { 'timeout_seconds' => 210 },
                   lifetime_options: state[:lifetime_options],
                   grain_direction: state[:grain_direction]
@@ -1796,6 +2022,7 @@ module Luciansvon
                   material: state[:material_id],
                   force_n: force_n,
                   load_direction: single_dir,
+                  gravity: { 'enabled' => true },
                   solver_options: { 'timeout_seconds' => 120 },
                   lifetime_options: state[:lifetime_options],
                   grain_direction: state[:grain_direction]
@@ -1806,6 +2033,8 @@ module Luciansvon
         @analysis_started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         @last_analysis_tick_push = 0.0
         state[:validation] = nil
+        state[:analysis_launch_fingerprint] = setup_fingerprint
+        state[:analysis_launch_snapshot] = build_result_setup_snapshot
         state[:analysis_job_id] = started['job_id']
         state[:analysis_state] = 'running'
         state[:analysis_status_text] = assembly_mode ? 'Menghitung kekuatan rakitan...' : 'Menghitung kekuatan struktur...'
@@ -1889,7 +2118,11 @@ module Luciansvon
           state[:analysis_state] = 'succeeded'
           state[:analysis_status_text] = nil
           state[:analysis_error] = nil
-          show_su_overlay = StressOverlay.state_snapshot[:visible]
+          state[:result_setup_fingerprint] = state[:analysis_launch_fingerprint] || setup_fingerprint
+          state[:result_setup_snapshot] = state[:analysis_launch_snapshot] || build_result_setup_snapshot(result)
+          state[:result_stale] = (setup_fingerprint != state[:result_setup_fingerprint])
+          state[:result_stale_reason] = state[:result_stale] ? 'Pengaturan model berubah saat simulasi berjalan. Jalankan ulang untuk menyegarkan hasil.' : nil
+          show_su_overlay = !state[:result_stale] && StressOverlay.state_snapshot[:visible]
           StressOverlay.set_result(
             model: model,
             target_pid: state[:analysis_target_pid],
@@ -2191,12 +2424,7 @@ module Luciansvon
         end
         dialog.add_action_callback('clear_overlay') do |_ctx|
           clear_studio_error!
-          StressOverlay.clear!(Sketchup.active_model)
-          state[:analysis_result] = nil
-          state[:analysis_result_id] = 0
-          state[:analysis_state] = 'idle'
-          state[:analysis_error] = nil
-          state[:analysis_status_text] = nil
+          invalidate_analysis_result!(defined?(Sketchup) && Sketchup.respond_to?(:active_model) ? Sketchup.active_model : nil)
           refresh
         end
         dialog.add_action_callback('rename_selected') { |_ctx, value| handle_rename_selected(value) }
@@ -2227,18 +2455,26 @@ module Luciansvon
         detach_observer
         @observer = SelectionListener.new
         model.selection.add_observer(@observer)
+        if defined?(ModelChangeListener)
+          @model_observer = ModelChangeListener.new
+          model.add_observer(@model_observer)
+        end
         @observed_model = model
       end
       private_class_method :attach_observer
 
       def detach_observer
-        return unless @observer
-
-        @observed_model.selection.remove_observer(@observer) if @observed_model&.valid?
+        if @observer && @observed_model&.valid?
+          @observed_model.selection.remove_observer(@observer)
+        end
+        if @model_observer && @observed_model&.valid?
+          @observed_model.remove_observer(@model_observer)
+        end
       rescue StandardError
         nil
       ensure
         @observer = nil
+        @model_observer = nil
         @observed_model = nil
       end
       private_class_method :detach_observer

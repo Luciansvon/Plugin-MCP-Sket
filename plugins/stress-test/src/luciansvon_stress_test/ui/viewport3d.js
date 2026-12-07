@@ -428,7 +428,7 @@
         setPlaying: function () {},
         setLoadFactor: function () {},
         getLoadFactor: function () { return 1.0; },
-        getMetrics: function () { return { supported: false, fps: 0, triCount: 0, fractureSplitActive: false, fractureStyle: null }; },
+        getMetrics: function () { return { supported: false, fps: 0, triCount: 0, loadFactor: 1.0, fractureSplitActive: false, fractureStyle: null }; },
         renderNow: function () {},
         beginExportRender: function () {},
         endExportRender: function () {}
@@ -2824,6 +2824,7 @@
           fps: state.fps,
           cadTriCount: state.cadTriCount / 3,
           femTriCount: state.femTriCount / 3,
+          loadFactor: state.loadFactor,
           fractureSplitActive: effectiveBreakProgress() > 0.005,
           fractureStyle: state.fractureSplit.style || null
         };

@@ -1,5 +1,5 @@
 use crate::JobError;
-use crate::assembly::{PreparedAssembly, TiePair, build_tie_pairs};
+use crate::assembly::{JointMode, PreparedAssembly, TiePair, build_tie_pairs};
 use crate::contract::{
     AnalysisResult, AnalyzeStressInput, CrackSegment, EquilibriumCheck, FractureStatus,
     LegendMetricRange, LegendSpec, MarkerPositions, MaterialInput, PartResultSummary,
@@ -53,6 +53,56 @@ struct PartOrthotropic {
     axis_label: &'static str,
 }
 
+fn resolve_basis_from_local_axes(raw: [[f64; 3]; 3]) -> Option<([f64; 3], [f64; 3], [f64; 3])> {
+    let lx = normalize(raw[0])?;
+    let ly_proj = sub(raw[1], scale(lx, dot(raw[1], lx)));
+    let ly = normalize(ly_proj)?;
+    let lz_raw = normalize(cross(lx, ly))?;
+    let lz = if dot(lz_raw, raw[2]) < 0.0 {
+        scale(lz_raw, -1.0)
+    } else {
+        lz_raw
+    };
+    Some((lx, ly, lz))
+}
+
+fn is_world_aligned_basis(lx: [f64; 3], ly: [f64; 3], lz: [f64; 3]) -> bool {
+    lx[0].abs() > 0.99 && ly[1].abs() > 0.99 && lz[2].abs() > 0.99
+}
+
+fn part_projected_extents(
+    part: &PartContext,
+    part_idx: usize,
+    mesh: &TetMesh,
+) -> ([f64; 3], [f64; 3], [f64; 3], [f64; 3]) {
+    let custom_basis = part
+        .material
+        .local_axes
+        .and_then(resolve_basis_from_local_axes);
+    let (ax0, ax1, ax2) =
+        custom_basis.unwrap_or(([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]));
+    let axes = [ax0, ax1, ax2];
+    let mut bmin = [f64::INFINITY; 3];
+    let mut bmax = [f64::NEG_INFINITY; 3];
+    for (&nid, &p) in &mesh.node_part_indices {
+        if p == part_idx
+            && let Some(&c) = mesh.node_coords.get(&nid)
+        {
+            for ax in 0..3 {
+                let d = dot(c, axes[ax]);
+                bmin[ax] = bmin[ax].min(d);
+                bmax[ax] = bmax[ax].max(d);
+            }
+        }
+    }
+    let spans = [
+        (bmax[0] - bmin[0]).max(0.0),
+        (bmax[1] - bmin[1]).max(0.0),
+        (bmax[2] - bmin[2]).max(0.0),
+    ];
+    (ax0, ax1, ax2, spans)
+}
+
 fn resolve_part_orthotropic(
     part: &PartContext,
     part_idx: usize,
@@ -72,29 +122,16 @@ fn resolve_part_orthotropic(
         .grain_direction
         .as_deref()
         .map(|s| s.trim().to_ascii_lowercase())?;
+    let (lx, ly, lz, spans) = part_projected_extents(part, part_idx, mesh);
+    let aligned = is_world_aligned_basis(lx, ly, lz);
     let axis = match raw_grain.as_str() {
         "x" => "x",
         "y" => "y",
         "z" => "z",
         "auto" => {
-            let mut bmin = [f64::INFINITY; 3];
-            let mut bmax = [f64::NEG_INFINITY; 3];
-            for (&nid, &p) in &mesh.node_part_indices {
-                if p == part_idx
-                    && let Some(&c) = mesh.node_coords.get(&nid)
-                {
-                    for ax in 0..3 {
-                        bmin[ax] = bmin[ax].min(c[ax]);
-                        bmax[ax] = bmax[ax].max(c[ax]);
-                    }
-                }
-            }
-            let dx = (bmax[0] - bmin[0]).max(0.0);
-            let dy = (bmax[1] - bmin[1]).max(0.0);
-            let dz = (bmax[2] - bmin[2]).max(0.0);
-            if dx >= dy && dx >= dz {
+            if spans[0] >= spans[1] && spans[0] >= spans[2] {
                 "x"
-            } else if dy >= dz {
+            } else if spans[1] >= spans[2] {
                 "y"
             } else {
                 "z"
@@ -105,22 +142,22 @@ fn resolve_part_orthotropic(
 
     Some(match axis {
         "x" => PartOrthotropic {
-            g1: [1.0, 0.0, 0.0],
-            g2: [0.0, 1.0, 0.0],
-            g3: [0.0, 0.0, 1.0],
-            axis_label: "Sumbu X",
+            g1: lx,
+            g2: ly,
+            g3: lz,
+            axis_label: if aligned { "Sumbu X" } else { "Sumbu Lokal X" },
         },
         "y" => PartOrthotropic {
-            g1: [0.0, 1.0, 0.0],
-            g2: [0.0, 0.0, 1.0],
-            g3: [1.0, 0.0, 0.0],
-            axis_label: "Sumbu Y",
+            g1: ly,
+            g2: lz,
+            g3: lx,
+            axis_label: if aligned { "Sumbu Y" } else { "Sumbu Lokal Y" },
         },
         _ => PartOrthotropic {
-            g1: [0.0, 0.0, 1.0],
-            g2: [1.0, 0.0, 0.0],
-            g3: [0.0, 1.0, 0.0],
-            axis_label: "Sumbu Z",
+            g1: lz,
+            g2: lx,
+            g3: ly,
+            axis_label: if aligned { "Sumbu Z" } else { "Sumbu Lokal Z" },
         },
     })
 }
@@ -145,12 +182,14 @@ fn orthotropic_wood_sf(tensor: [f64; 6], ortho: PartOrthotropic, f_l: f64) -> f6
     let tau_13 = quad(ortho.g1, ortho.g3);
     let tau_23 = quad(ortho.g2, ortho.g3);
 
-    let f_t2 = if sig_t2 >= 0.0 { f_l * 0.10 } else { f_l * 0.22 };
-    let f_t3 = if sig_t3 >= 0.0 { f_l * 0.10 } else { f_l * 0.22 };
-    let f_v = f_l * 0.15;
-    let f_r = f_l * 0.10;
+    // EN 338 / Wood Handbook ratios relative to bending/tensile parallel strength f_l.
+    let f_l_eff = if sig_l >= 0.0 { f_l } else { f_l * 0.72 };
+    let f_t2 = if sig_t2 >= 0.0 { f_l * 0.04 } else { f_l * 0.12 };
+    let f_t3 = if sig_t3 >= 0.0 { f_l * 0.04 } else { f_l * 0.12 };
+    let f_v = f_l * 0.12;
+    let f_r = f_l * 0.04;
 
-    let fi = ((sig_l / f_l).powi(2)
+    let fi = ((sig_l / f_l_eff).powi(2)
         + (sig_t2 / f_t2).powi(2)
         + (sig_t3 / f_t3).powi(2)
         + (tau_12 / f_v).powi(2)
@@ -161,6 +200,49 @@ fn orthotropic_wood_sf(tensor: [f64; 6], ortho: PartOrthotropic, f_l: f64) -> f6
         999.0
     } else {
         (1.0 / fi).min(999.0)
+    }
+}
+
+fn material_point_sf(
+    material: &MaterialInput,
+    ortho: Option<PartOrthotropic>,
+    vm: f64,
+    tensor: Option<[f64; 6]>,
+    principals: Option<&[(f64, [f64; 3]); 3]>,
+) -> f64 {
+    let strength = material.bending_strength_mpa.max(1e-6);
+    if let (Some(o), Some(t)) = (ortho, tensor) {
+        return orthotropic_wood_sf(t, o, strength);
+    }
+    let cat = material
+        .category
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let sigma_max = principals
+        .map(|p| p[0].0)
+        .or_else(|| tensor.map(|t| principal_stresses_and_dirs(t[0], t[1], t[2], t[3], t[4], t[5])[0].0));
+    let sigma_min = principals
+        .map(|p| p[2].0)
+        .or_else(|| tensor.map(|t| principal_stresses_and_dirs(t[0], t[1], t[2], t[3], t[4], t[5])[2].0));
+    match cat.as_str() {
+        "brittle_glass_stone" | "brittle" | "glass_stone" => {
+            let s1_pos = sigma_max.unwrap_or(vm).max(0.0);
+            let comp_mag = (-sigma_min.unwrap_or(0.0)).max(0.0);
+            let fi = (s1_pos / strength)
+                .max(comp_mag / (strength * 5.0))
+                .max(vm / (strength * 5.0));
+            if !fi.is_finite() || fi <= 1e-9 {
+                999.0
+            } else {
+                (1.0 / fi).min(999.0)
+            }
+        }
+        "fibreboard" | "fiberboard" | "mdf_pb" | "particleboard" | "engineered_wood" | "plywood" => {
+            let eff = vm.max(sigma_max.unwrap_or(0.0).max(0.0));
+            (strength / eff.max(1e-4)).min(999.0)
+        }
+        _ => (strength / vm.max(1e-4)).min(999.0),
     }
 }
 
@@ -515,6 +597,7 @@ fn write_inp(
     ties: &[TiePair],
     is_assembly: bool,
     solver_override: Option<&str>,
+    buckle_scale: Option<f64>,
     inp_path: &Path,
 ) -> Result<(), JobError> {
     let mut s = String::with_capacity(mesh.tets.len() * 64 + mesh.node_ids_sorted.len() * 48);
@@ -678,37 +761,45 @@ fn write_inp(
         }
     }
 
+    let load_scale = buckle_scale.unwrap_or(1.0);
     let _ = writeln!(s, "*BOUNDARY");
     let _ = writeln!(s, "NFIX, 1, 3, 0.0");
     let _ = writeln!(s, "*STEP");
-    if let Some(sv) = solver_override {
+    if buckle_scale.is_some() {
+        let _ = writeln!(s, "*BUCKLE");
+        let _ = writeln!(s, "2");
+    } else if let Some(sv) = solver_override {
         let _ = writeln!(s, "*STATIC, SOLVER={sv}");
     } else {
         let _ = writeln!(s, "*STATIC");
     }
     let _ = writeln!(s, "*CLOAD");
     for (&nid, &[fx, fy, fz]) in nodal_loads {
-        if fx.abs() > 1e-12 {
-            let _ = writeln!(s, "{nid}, 1, {fx:.10}");
+        let sfx = fx * load_scale;
+        let sfy = fy * load_scale;
+        let sfz = fz * load_scale;
+        if sfx.abs() > 1e-12 {
+            let _ = writeln!(s, "{nid}, 1, {sfx:.10}");
         }
-        if fy.abs() > 1e-12 {
-            let _ = writeln!(s, "{nid}, 2, {fy:.10}");
+        if sfy.abs() > 1e-12 {
+            let _ = writeln!(s, "{nid}, 2, {sfy:.10}");
         }
-        if fz.abs() > 1e-12 {
-            let _ = writeln!(s, "{nid}, 3, {fz:.10}");
+        if sfz.abs() > 1e-12 {
+            let _ = writeln!(s, "{nid}, 3, {sfz:.10}");
         }
     }
 
     if input.gravity.enabled {
         let g = normalize(input.gravity.direction_vector).unwrap_or([0.0, 0.0, -1.0]);
+        let g_mag = input.gravity.magnitude_mm_s2 * load_scale;
         if !is_assembly {
             if let Some(rho) = parts[0].material.density_kg_m3
                 && rho > 0.0
             {
                 let _ = writeln!(
                     s,
-                    "*DLOAD\nEALL, GRAV, {:.6}, {:.6}, {:.6}, {:.6}",
-                    input.gravity.magnitude_mm_s2, g[0], g[1], g[2]
+                    "*DLOAD\nEALL, GRAV, {:.9}, {:.6}, {:.6}, {:.6}",
+                    g_mag, g[0], g[1], g[2]
                 );
             }
         } else {
@@ -723,20 +814,22 @@ fn write_inp(
                     }
                     let _ = writeln!(
                         s,
-                        "EPART_{part_idx}, GRAV, {:.6}, {:.6}, {:.6}, {:.6}",
-                        input.gravity.magnitude_mm_s2, g[0], g[1], g[2]
+                        "EPART_{part_idx}, GRAV, {:.9}, {:.6}, {:.6}, {:.6}",
+                        g_mag, g[0], g[1], g[2]
                     );
                 }
             }
         }
     }
 
-    let _ = writeln!(s, "*NODE FILE");
-    let _ = writeln!(s, "U");
-    let _ = writeln!(s, "*EL FILE");
-    let _ = writeln!(s, "S");
-    let _ = writeln!(s, "*NODE PRINT, NSET=NFIX");
-    let _ = writeln!(s, "RF");
+    if buckle_scale.is_none() {
+        let _ = writeln!(s, "*NODE FILE");
+        let _ = writeln!(s, "U");
+        let _ = writeln!(s, "*EL FILE");
+        let _ = writeln!(s, "S");
+        let _ = writeln!(s, "*NODE PRINT, NSET=NFIX");
+        let _ = writeln!(s, "RF");
+    }
     let _ = writeln!(s, "*END STEP");
 
     fs::write(inp_path, s).map_err(|e| JobError {
@@ -891,6 +984,136 @@ fn parse_dat_reactions(
         rm_nmm[2] / 1000.0,
     ];
     Ok((rf_sum, rm_nm, fixed_centroid))
+}
+
+fn parse_dat_buckling_factor(dat_path: &Path, load_scale: f64) -> Option<f64> {
+    let content = fs::read_to_string(dat_path).ok()?;
+    let mut in_buckle_table = false;
+    let mut min_pos_lambda = f64::INFINITY;
+    for line in content.lines() {
+        let upper = line.to_ascii_uppercase();
+        if upper.contains("B U C K L I N G") || upper.contains("BUCKLING FACTOR OUTPUT") {
+            in_buckle_table = true;
+            continue;
+        }
+        if !in_buckle_table {
+            continue;
+        }
+        let toks: Vec<&str> = line.split_whitespace().collect();
+        if toks.len() == 2
+            && let (Ok(mode_no), Ok(lambda)) = (toks[0].parse::<usize>(), toks[1].parse::<f64>())
+            && mode_no >= 1
+            && lambda.is_finite()
+        {
+            if lambda > 0.0 {
+                min_pos_lambda = min_pos_lambda.min(lambda);
+            }
+        } else if min_pos_lambda.is_finite()
+            && !toks.is_empty()
+            && !upper.contains("MODE")
+            && !upper.contains("FACTOR")
+        {
+            break;
+        }
+    }
+    if min_pos_lambda.is_finite() && min_pos_lambda > 0.0 {
+        Some((min_pos_lambda * load_scale).clamp(0.001, 999.0))
+    } else {
+        None
+    }
+}
+
+fn evaluate_joints_from_stress(
+    ties: &[TiePair],
+    parts: &[PartContext],
+    stress_tensors: &HashMap<usize, [f64; 6]>,
+) -> (Option<f64>, Vec<String>) {
+    let mut min_joint_sf = f64::INFINITY;
+    let mut warnings = Vec::new();
+    let mut evaluated_any = false;
+
+    for tie in ties {
+        let n = normalize(tie.contact_normal).unwrap_or([0.0, 0.0, 1.0]);
+        let mut sig_n_pos_sum = 0.0_f64;
+        let mut tau_sum = 0.0_f64;
+        let mut valid_count = 0usize;
+
+        for &nid in &tie.slave_nodes {
+            let Some(&st) = stress_tensors.get(&nid) else {
+                continue;
+            };
+            let t = [
+                st[0] * n[0] + st[3] * n[1] + st[5] * n[2],
+                st[3] * n[0] + st[1] * n[1] + st[4] * n[2],
+                st[5] * n[0] + st[4] * n[1] + st[2] * n[2],
+            ];
+            let sig_n = dot(t, n);
+            let tau = norm(sub(t, scale(n, sig_n)));
+            if sig_n > 0.0 {
+                sig_n_pos_sum += sig_n;
+            }
+            tau_sum += tau;
+            valid_count += 1;
+        }
+        if valid_count == 0 {
+            continue;
+        }
+        evaluated_any = true;
+        let eff_area = tie.area_mm2.max(10.0);
+        let da = eff_area / (valid_count as f64);
+        let f_pull_n = sig_n_pos_sum * da;
+        let f_shear_n = tau_sum * da;
+
+        let pa = &parts[tie.part_a_idx];
+        let pb = &parts[tie.part_b_idx];
+        let k_pts = tie.fastener_count.max(1) as f64;
+
+        let utilization = match tie.mode {
+            JointMode::Knockdown => {
+                let pull_cap = 500.0 * k_pts;
+                let shear_cap = 850.0 * k_pts;
+                ((f_pull_n / pull_cap).powi(2) + (f_shear_n / shear_cap).powi(2)).sqrt()
+            }
+            JointMode::Bracket => {
+                let pull_cap = 1200.0 * k_pts;
+                let shear_cap = 2000.0 * k_pts;
+                ((f_pull_n / pull_cap).powi(2) + (f_shear_n / shear_cap).powi(2)).sqrt()
+            }
+            JointMode::Bonded => {
+                let min_strength = pa
+                    .material
+                    .bending_strength_mpa
+                    .min(pb.material.bending_strength_mpa)
+                    .max(1.0);
+                let sig_cap = (min_strength * 0.60).clamp(4.0, 40.0);
+                let tau_cap = sig_cap * 0.75;
+                let mean_pull = f_pull_n / (eff_area * 0.5).max(10.0);
+                let mean_shear = f_shear_n / eff_area;
+                ((mean_pull / sig_cap).powi(2) + (mean_shear / tau_cap).powi(2)).sqrt()
+            }
+        };
+
+        let joint_sf = (1.0 / utilization.max(1e-9)).min(999.0);
+        min_joint_sf = min_joint_sf.min(joint_sf);
+
+        if joint_sf < 1.0 {
+            warnings.push(format!(
+                "Sambungan '{}' ({} <-> {}) berisiko tercabut/lepas pada pengikat (SF sambungan {:.2}x < 1.0; tarik {:.0} N, geser {:.0} N). Tambah pengikat atau gunakan siku penyangga.",
+                tie.joint_id, pa.name, pb.name, joint_sf, f_pull_n, f_shear_n
+            ));
+        } else if joint_sf < 1.5 {
+            warnings.push(format!(
+                "Cadangan kekuatan sambungan '{}' ({} <-> {}) tipis (SF sambungan {:.2}x; tarik {:.0} N, geser {:.0} N).",
+                tie.joint_id, pa.name, pb.name, joint_sf, f_pull_n, f_shear_n
+            ));
+        }
+    }
+
+    if evaluated_any && min_joint_sf.is_finite() {
+        (Some(min_joint_sf), warnings)
+    } else {
+        (None, warnings)
+    }
 }
 
 fn round_to(v: f64, decimals: i32) -> f64 {
@@ -1512,7 +1735,7 @@ fn run_calculix_core(
         direct_fixed_load_mag,
     } = build_boundary_sets(input, origin_mm, part_index_by_id, mesh)?;
 
-    let (ties, joint_warnings) = if let Some(asm) = assembly {
+    let (ties, mut joint_warnings) = if let Some(asm) = assembly {
         build_tie_pairs(asm, mesh, &input.joints, &fixed_nodes)?
     } else {
         (Vec::new(), Vec::new())
@@ -1582,6 +1805,7 @@ fn run_calculix_core(
             &ties,
             assembly.is_some(),
             solver_override,
+            None,
             &inp_path,
         )?;
 
@@ -1663,13 +1887,14 @@ fn run_calculix_core(
         total_reaction_moment_nm,
         force_err_pct,
         eq_valid,
+        used_solver_override,
     ) = match run_ccx_attempt("job", None, threads.as_str()) {
-        Ok(res) if res.4 => res,
+        Ok(res) if res.4 => (res.0, res.1, res.2, res.3, res.4, None),
         first_res => match run_ccx_attempt("job_spooles", Some("SPOOLES"), "1") {
-            Ok(res2) if res2.4 => res2,
-            Ok(res2) => res2,
+            Ok(res2) if res2.4 => (res2.0, res2.1, res2.2, res2.3, res2.4, Some("SPOOLES")),
+            Ok(res2) => (res2.0, res2.1, res2.2, res2.3, res2.4, Some("SPOOLES")),
             Err(err2) => match first_res {
-                Ok(res1) => res1,
+                Ok(res1) => (res1.0, res1.1, res1.2, res1.3, res1.4, None),
                 Err(err1) => {
                     let _ = err2;
                     return Err(err1);
@@ -1720,7 +1945,6 @@ fn run_calculix_core(
 
     for tri in &mesh.surface_tris6 {
         let p_idx = tri.part_index.min(parts.len() - 1);
-        let strength = parts[p_idx].material.bending_strength_mpa.max(1e-6);
         let mut idx_tri = [0usize; 3];
         for (k, &nid) in tri.corners.iter().enumerate() {
             let sidx = match node_to_surf_idx.get(&nid) {
@@ -1731,13 +1955,13 @@ fn run_calculix_core(
                     let u = displacements.get(&nid).copied().unwrap_or([0.0; 3]);
                     let vm = von_mises.get(&nid).copied().unwrap_or(0.0);
                     let umag = norm(u);
-                    let sf = if let Some(ortho) = part_orthos[p_idx]
-                        && let Some(&t) = stress_tensors.get(&nid)
-                    {
-                        orthotropic_wood_sf(t, ortho, strength)
-                    } else {
-                        (strength / vm.max(1e-4)).min(999.0)
-                    };
+                    let sf = material_point_sf(
+                        &parts[p_idx].material,
+                        part_orthos[p_idx],
+                        vm,
+                        stress_tensors.get(&nid).copied(),
+                        principals.get(&nid),
+                    );
                     part_min_sf[p_idx] = part_min_sf[p_idx].min(sf);
 
                     if vm >= max_vm {
@@ -1805,14 +2029,10 @@ fn run_calculix_core(
         let strength_p = part.material.bending_strength_mpa.max(1e-6);
         let vm_p = part_max_vm[p_idx];
         let disp_p = part_max_disp[p_idx];
-        let sf_p = if part_orthos[p_idx].is_some() {
-            if part_min_sf[p_idx].is_finite() {
-                part_min_sf[p_idx]
-            } else {
-                999.0
-            }
+        let sf_p = if part_min_sf[p_idx].is_finite() {
+            part_min_sf[p_idx]
         } else {
-            strength_p / vm_p.max(1e-6)
+            (strength_p / vm_p.max(1e-4)).min(999.0)
         };
         if sf_p < min_sf {
             min_sf = sf_p;
@@ -1832,6 +2052,76 @@ fn run_calculix_core(
     }
     if min_sf.is_infinite() {
         min_sf = 999.0;
+    }
+    let solid_min_sf = min_sf;
+
+    let (min_joint_sf_opt, stress_joint_warnings) =
+        evaluate_joints_from_stress(&ties, parts, &stress_tensors);
+    joint_warnings.extend(stress_joint_warnings.iter().cloned());
+    if let Some(j_sf) = min_joint_sf_opt {
+        min_sf = min_sf.min(j_sf);
+    }
+
+    let mut buckling_factor_opt: Option<f64> = None;
+    let any_slender = (0..parts.len()).any(|p_idx| {
+        let (_, _, _, mut spans) = part_projected_extents(&parts[p_idx], p_idx, mesh);
+        spans.sort_by(|a, b| a.total_cmp(b));
+        spans[2] / spans[0].max(0.5) >= 12.0
+    });
+    let buckle_tet_limit = if parts.len() <= 4 { 45_000 } else { 16_000 };
+    let remaining_for_buckle = config.timeout.saturating_sub(config.started.elapsed());
+    if solid_min_sf >= 0.85
+        && any_slender
+        && mesh.tets.len() <= buckle_tet_limit
+        && remaining_for_buckle >= Duration::from_secs(12)
+    {
+        const BUCKLE_SCALE: f64 = 1e-3;
+        let buckle_stem = "job_buckle";
+        let buckle_inp = config.workdir.join(format!("{buckle_stem}.inp"));
+        let buckle_threads = if used_solver_override.is_some() {
+            "1"
+        } else {
+            threads.as_str()
+        };
+        if write_inp(
+            input,
+            parts,
+            &part_orthos,
+            mesh,
+            &fixed_nodes,
+            &nodal_loads,
+            &ties,
+            assembly.is_some(),
+            used_solver_override,
+            Some(BUCKLE_SCALE),
+            &buckle_inp,
+        )
+        .is_ok()
+        {
+            let buckle_timeout = remaining_for_buckle
+                .saturating_sub(Duration::from_secs(2))
+                .min(Duration::from_secs(25));
+            if let Ok(out) = run_with_timeout(
+                config.ccx_exe,
+                &["-i", buckle_stem],
+                config.workdir,
+                &[
+                    ("OMP_NUM_THREADS", buckle_threads),
+                    ("OPENBLAS_NUM_THREADS", "1"),
+                    ("PASTIX_MIXED_PRECISION", "0"),
+                ],
+                buckle_timeout,
+            ) && out.success
+            {
+                let dat_path = config.workdir.join(format!("{buckle_stem}.dat"));
+                if let Some(b_sf) = parse_dat_buckling_factor(&dat_path, BUCKLE_SCALE) {
+                    buckling_factor_opt = Some(round_to(b_sf, 3));
+                    if b_sf < min_sf {
+                        min_sf = b_sf;
+                    }
+                }
+            }
+        }
     }
 
     let mut t_vm = Vec::with_capacity(triangles.len());
@@ -1853,7 +2143,7 @@ fn run_calculix_core(
         t_sf.push(round_to(mean_sf, 4));
     }
 
-    if min_sf < 1.0 && failure_zone.is_empty() {
+    if solid_min_sf < 1.0 && failure_zone.is_empty() {
         for (ti, &[a, b, c]) in triangles.iter().enumerate() {
             let corner_min_sf = v_sf[a].min(v_sf[b]).min(v_sf[c]);
             if corner_min_sf < 1.0 {
@@ -1867,7 +2157,7 @@ fn run_calculix_core(
         .map(|ax| (part_bbox_max[critical_part_idx][ax] - part_bbox_min[critical_part_idx][ax]).max(0.0))
         .fold(1.0_f64, f64::max);
 
-    let fracture_available = !failure_candidates.is_empty() || min_sf < 1.0;
+    let fracture_available = !failure_candidates.is_empty() || solid_min_sf < 1.0;
     let fracture_geom = if fracture_available {
         let disp_vec = if norm(part_max_disp_vec[critical_part_idx]) > 1e-9 {
             part_max_disp_vec[critical_part_idx]
@@ -1876,7 +2166,7 @@ fn run_calculix_core(
         };
         Some(compute_fracture_geometry(
             critical_part_idx,
-            min_sf,
+            solid_min_sf,
             part_max_disp_pos[critical_part_idx],
             disp_vec,
             part_max_stress_pos[critical_part_idx],
@@ -1919,6 +2209,7 @@ fn run_calculix_core(
         .max(1e-6);
 
     let mut tri_area_vms: Vec<(f64, f64)> = Vec::new();
+    let mut tri_area_sfs: Vec<(f64, f64)> = Vec::new();
     let mut total_crit_area = 0.0_f64;
     for (ti, &[a, b, c]) in triangles.iter().enumerate() {
         if tri_part_indices[ti] != critical_part_idx {
@@ -1932,9 +2223,11 @@ fn run_calculix_core(
         if area > 1e-10 {
             total_crit_area += area;
             tri_area_vms.push((area, t_vm[ti]));
+            tri_area_sfs.push((area, t_sf[ti]));
         }
     }
     tri_area_vms.sort_by(|x, y| x.1.total_cmp(&y.1));
+    tri_area_sfs.sort_by(|x, y| x.1.total_cmp(&y.1));
     let mut p98_vm = part_max_vm[critical_part_idx];
     if total_crit_area > 1e-10 && !tri_area_vms.is_empty() {
         let target_area = 0.98 * total_crit_area;
@@ -1947,12 +2240,24 @@ fn run_calculix_core(
             }
         }
     }
+    let mut p02_sf = solid_min_sf;
+    if total_crit_area > 1e-10 && !tri_area_sfs.is_empty() {
+        let target_area = 0.02 * total_crit_area;
+        let mut acc_area = 0.0_f64;
+        for &(area, sf_val) in &tri_area_sfs {
+            acc_area += area;
+            p02_sf = sf_val;
+            if acc_area >= target_area {
+                break;
+            }
+        }
+    }
     let crit_peak_vm = part_max_vm[critical_part_idx];
-    let nominal_sf = (critical_strength / p98_vm.max(1e-6)).min(999.0);
+    let nominal_sf = p02_sf.min(999.0);
     let sharp_corner_concentration = crit_peak_vm > 1.0
         && p98_vm > 1e-4
         && (crit_peak_vm / p98_vm) >= 1.85
-        && nominal_sf > min_sf * 1.6;
+        && nominal_sf > solid_min_sf * 1.6;
     let status_aman = if min_sf >= 1.0 { "AMAN" } else { "KRITIS" };
     let max_dim = global_size_mm.iter().copied().fold(1.0_f64, f64::max);
     let cap_vis_disp = (max_dim * 0.15).max(5.0);
@@ -2014,6 +2319,28 @@ fn run_calculix_core(
         warnings.push(
             "Sebagian zona mengalami tegangan melebihi batas lentur acuan (SF < 1).".to_string(),
         );
+    }
+    if let Some(b_sf) = buckling_factor_opt {
+        if b_sf < 1.0 {
+            warnings.push(format!(
+                "Risiko tekuk elastis (buckling): struktur ramping berpotensi tertekuk mendadak sebelum mencapai batas patah material (faktor tekuk {:.2}x < 1.0).",
+                b_sf
+            ));
+        } else if b_sf < 2.0 {
+            warnings.push(format!(
+                "Cadangan terhadap tekuk elastis (buckling) cukup tipis ({:.2}x). Pertimbangkan pengaku/bracing pada bentang ramping.",
+                b_sf
+            ));
+        }
+    }
+    if let Some(j_sf) = min_joint_sf_opt
+        && j_sf < 1.0
+    {
+        for w in &stress_joint_warnings {
+            if w.contains("< 1.0") {
+                warnings.push(w.clone());
+            }
+        }
     }
     if sharp_corner_concentration {
         warnings.push(format!(
@@ -2110,6 +2437,8 @@ fn run_calculix_core(
             nominal_p98_von_mises_mpa: Some(round_to(p98_vm, 4)),
             nominal_safety_factor: Some(round_to(nominal_sf, 3)),
             sharp_corner_concentration,
+            buckling_factor: buckling_factor_opt,
+            min_joint_safety_factor: min_joint_sf_opt.map(|v| round_to(v, 3)),
             markers: MarkerPositions {
                 max_stress_mm: [
                     round_to(max_stress_pos[0], 2),

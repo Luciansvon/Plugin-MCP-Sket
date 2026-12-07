@@ -127,6 +127,8 @@
   var overlapNotice = document.getElementById('overlap-notice');
 
   var resultEmptyCard = document.getElementById('result-empty-card');
+  var resultStaleBanner = document.getElementById('result-stale-banner');
+  var studioUnitBanner = document.getElementById('studio-unit-banner');
   var resultVerdictCard = document.getElementById('result-verdict-card');
   var resultVerdictBadge = document.getElementById('result-verdict-badge');
   var resultVerdictText = document.getElementById('result-verdict-text');
@@ -145,6 +147,10 @@
   var rowP98Vm = document.getElementById('row-p98-vm');
   var resP98Vm = document.getElementById('res-p98-vm');
   var resVmPill = document.getElementById('res-vm-pill');
+  var rowBucklingSf = document.getElementById('row-buckling-sf');
+  var resBucklingSf = document.getElementById('res-buckling-sf');
+  var rowJointSf = document.getElementById('row-joint-sf');
+  var resJointSf = document.getElementById('res-joint-sf');
   var resEqErr = document.getElementById('res-eq-err');
   var resSolverMeta = document.getElementById('res-solver-meta');
 
@@ -204,6 +210,7 @@
   var matlibBtnImport = document.getElementById('matlib-btn-import');
   var matlibBtnExport = document.getElementById('matlib-btn-export');
   var matlibDetailBadge = document.getElementById('matlib-detail-badge');
+  var matlibModelBadge = document.getElementById('matlib-model-badge');
   var matlibLockBanner = document.getElementById('matlib-lock-banner');
   var matlibAiBox = document.getElementById('matlib-ai-box');
   var matlibBtnCopyPrompt = document.getElementById('matlib-btn-copy-prompt');
@@ -271,6 +278,10 @@
   var lastStudioError = '';
   var dismissedErrorText = null;
   var activeResultData = null;
+  var activeResultStale = false;
+  var resultSnapshotForceN = null;
+  var resultSnapshotForceKg = null;
+  var resultSnapshotMaterialName = null;
   var activeStudioName = 'Model Studio';
   var activeMaterialId = 'multipleks_20';
   var activeMaterialName = 'Multipleks Meranti / Standar';
@@ -963,7 +974,8 @@
         hudStatusPill.textContent = (isAman ? '✓ AMAN' : '⚠ TIDAK KUAT') + ' · SF ' + sfTxt;
 
         var dCur = (Number(s.max_displacement_mm || 0) * clamped).toFixed(2);
-        var curKg = formatCleanNumber(activeTotalForceKg * clamped);
+        var baseKg = (resultSnapshotForceKg != null && resultSnapshotForceKg > 0) ? resultSnapshotForceKg : activeTotalForceKg;
+        var curKg = formatCleanNumber(baseKg * clamped);
         hudMetricsPill.classList.remove('is-hidden');
         hudMetricsPill.textContent = curKg + ' kg · Lentur ' + dCur + ' mm (' + pct + '%)';
       }
@@ -1159,6 +1171,13 @@
     if (videoExporting || !activeResultData || !viewport || !window.StressTestVideoExporter) {
       return Promise.resolve(null);
     }
+    if (activeResultStale) {
+      if (videoNotice) {
+        videoNotice.className = 'notice-box is-warn';
+        videoNotice.textContent = 'Pengaturan telah diubah. Hitung ulang analisis sebelum ekspor video.';
+      }
+      return Promise.resolve(null);
+    }
     var durationSec = overrideOpts.durationSec != null ? Number(overrideOpts.durationSec) : Number(selVideoDuration.value || 6);
     var resVal = overrideOpts.res || selVideoRes.value || '1080p';
     var width = resVal === '1080p' ? 1920 : 1280;
@@ -1172,10 +1191,22 @@
       return (p && (p.load_direction || p.direction)) ? String(p.load_direction || p.direction) : activeLoadDir;
     }).filter(function (v, idx, arr) { return v && arr.indexOf(v) === idx; });
     var dirSummary = loadDirs.length > 0 ? loadDirs.join(' / ') : activeLoadDir;
+    var expForceN = (resultSnapshotForceN != null && resultSnapshotForceN > 0) ? resultSnapshotForceN : activeTotalForceN;
+    var expForceKg = (resultSnapshotForceKg != null && resultSnapshotForceKg > 0) ? resultSnapshotForceKg : activeTotalForceKg;
+    var partsSum = Array.isArray(activeResultData.parts_summary) ? activeResultData.parts_summary : [];
+    var expMatName = resultSnapshotMaterialName || activeMaterialName;
+    if (partsSum.length > 1) {
+      var weakest = partsSum.slice().sort(function (a, b) {
+        return Number(a.min_safety_factor || 9999) - Number(b.min_safety_factor || 9999);
+      })[0];
+      if (weakest && weakest.material_name) {
+        expMatName = 'Multi-Material (' + weakest.material_name + ')';
+      }
+    }
     var meta = {
       dark: ROOT_DOC.getAttribute('data-theme') === 'dark',
       partName: activeStudioName,
-      subline: activeMaterialName + ' · Beban ' + formatCleanNumber(activeForceKg) + ' kg (' + formatCleanNumber(activeForceN) + ' N · ' + dirSummary + ')',
+      subline: expMatName + ' · Beban ' + formatCleanNumber(expForceKg) + ' kg (' + formatCleanNumber(expForceN) + ' N · ' + dirSummary + ')',
       statusAman: s.status_aman || 'AMAN',
       safetyFactor: s.min_safety_factor || 0,
       maxVm: s.max_von_mises_mpa || 0,
@@ -1227,12 +1258,20 @@
 
   function startReportExport(overrideFormat) {
     if (!activeResultData) return;
+    if (activeResultStale) {
+      if (videoNotice) {
+        videoNotice.className = 'notice-box is-warn';
+        videoNotice.textContent = 'Pengaturan telah diubah. Hitung ulang analisis sebelum menyimpan laporan.';
+      }
+      return;
+    }
     var fmt = overrideFormat || selReportFormat.value || 'pdf';
     var mRange = ((activeResultData.legend || {}).metrics || {})[activeMetric] || {};
     var timelinePts = getTimelinePoints();
     var activePt = simMode === 'timeline' ? timelinePts[timelineIndex] : null;
     var imgB64 = '';
     if (fmt !== 'csv' && window.StressTestReportExporter && viewport) {
+      var prevFactor = viewport.getLoadFactor ? viewport.getLoadFactor() : 1.0;
       imgB64 = window.StressTestReportExporter.captureJpegSnapshot({
         canvas: canvas,
         viewport: viewport,
@@ -1246,9 +1285,14 @@
         syncViewport: function () {
           if (viewport.setSimMode) viewport.setSimMode(simMode);
           if (simMode === 'timeline' && activePt && viewport.setTimeState) viewport.setTimeState(activePt);
+          else if (viewport.setLoadFactor) viewport.setLoadFactor(1.0);
           viewport.setGhostVisible(ghostVisible);
         }
       });
+      if (simMode !== 'timeline' && viewport.setLoadFactor && prevFactor < 0.999) {
+        viewport.setLoadFactor(prevFactor);
+        updatePlayFactorDom(prevFactor, gpuPlaying);
+      }
     }
     videoNotice.className = 'notice-box';
     videoNotice.textContent = 'Menyusun laporan ' + fmt.toUpperCase() + '...';
@@ -1976,7 +2020,22 @@
 
     if (hasResult) {
       var isFreshResult = (resId !== loadedResultId);
+      var isStale = Boolean(analysis.stale);
       activeResultData = result;
+      activeResultStale = isStale;
+      var snap = analysis.setup_snapshot || null;
+      resultSnapshotForceN = snap && snap.total_force_n != null ? Number(snap.total_force_n) : null;
+      resultSnapshotForceKg = snap && snap.total_force_kg != null ? Number(snap.total_force_kg) : null;
+      resultSnapshotMaterialName = snap && snap.material_name ? String(snap.material_name) : null;
+      if (resultStaleBanner) {
+        if (isStale) {
+          resultStaleBanner.textContent = analysis.stale_reason || 'Pengaturan telah berubah sejak simulasi terakhir. Hitung ulang analisis agar hasil akurat dan ekspor aktif kembali.';
+          resultStaleBanner.classList.remove('is-hidden');
+        } else {
+          resultStaleBanner.textContent = '';
+          resultStaleBanner.classList.add('is-hidden');
+        }
+      }
       var s = result.summary;
       var frac = result.fracture || {};
       var sfVal = Number(s.min_safety_factor || 0);
@@ -2022,32 +2081,51 @@
         }
       }
       resVmPill.textContent = Number(s.safety_factor_limit_mpa || 0).toFixed(1) + ' MPa';
+      if (rowBucklingSf && resBucklingSf) {
+        if (s.buckling_factor != null) {
+          rowBucklingSf.classList.remove('is-hidden');
+          resBucklingSf.textContent = Number(s.buckling_factor).toFixed(2) + ' ×';
+        } else {
+          rowBucklingSf.classList.add('is-hidden');
+        }
+      }
+      if (rowJointSf && resJointSf) {
+        if (s.min_joint_safety_factor != null) {
+          rowJointSf.classList.remove('is-hidden');
+          resJointSf.textContent = Number(s.min_joint_safety_factor).toFixed(2) + ' ×';
+        } else {
+          rowJointSf.classList.add('is-hidden');
+        }
+      }
       var eqCheck = result.equilibrium_check || {};
       resEqErr.textContent = formatCleanNumber(eqCheck.force_error_percent || 0) + ' %';
       var si = result.solver_info || {};
       resSolverMeta.textContent = (si.mesher || 'Gmsh') + ' + ' + (si.engine || 'CalculiX') + (si.runtime_ms ? (' (' + (si.runtime_ms / 1000).toFixed(1) + ' dtk)') : '');
 
-      var capKg = activeTotalForceKg * sfVal;
+      var verdictKg = (resultSnapshotForceKg != null && resultSnapshotForceKg > 0) ? resultSnapshotForceKg : activeTotalForceKg;
+      var capKg = verdictKg * sfVal;
+      var extraWarns = [].concat(Array.isArray(result.warnings) ? result.warnings : [], Array.isArray(result.joint_warnings) ? result.joint_warnings : []);
+      var mechWarn = extraWarns.find(function (w) { return String(w || '').toLowerCase().indexOf('tekuk') >= 0 || String(w || '').toLowerCase().indexOf('tercabut') >= 0; });
       if (sfVal < 1.0 || s.status_aman === 'KRITIS') {
         resultVerdictCard.className = 'verdict-card is-kritis';
         resultVerdictBadge.textContent = '⚠ TIDAK KUAT — AKAN PATAH';
         resultVerdictText.textContent =
-          'Beban uji (' + formatCleanNumber(activeTotalForceKg) + ' kg) melampaui kekuatan bahan. Mulai patah saat baru mencapai ~' +
+          'Beban uji (' + formatCleanNumber(verdictKg) + ' kg) melampaui kekuatan bahan/struktur. Mulai kritis saat baru mencapai ~' +
           formatCleanNumber(capKg) + ' kg (' + formatCleanNumber(critPct) + '% beban).';
-        resCriticalBanner.textContent = 'Mulai kritis pada ' + formatCleanNumber(critPct) + '% beban (~' + formatCleanNumber(capKg) + ' kg). Gambar 3D menampilkan ilustrasi retak & patah agar mudah diperiksa.';
+        resCriticalBanner.textContent = mechWarn || ('Mulai kritis pada ' + formatCleanNumber(critPct) + '% beban (~' + formatCleanNumber(capKg) + ' kg). Gambar 3D menampilkan ilustrasi zona lemah agar mudah diperiksa.');
         resCriticalBanner.classList.remove('is-hidden');
       } else if (sfVal < 1.5) {
         resultVerdictCard.className = 'verdict-card is-warn';
         resultVerdictBadge.textContent = '⚠ HATI-HATI — MENDEKATI BATAS';
         resultVerdictText.textContent =
-          'Masih mampu menahan ' + formatCleanNumber(activeTotalForceKg) + ' kg, tetapi cadangan kekuatannya tipis (' + sfVal.toFixed(2) + '×). Disarankan menebalkan papan.';
-        resCriticalBanner.textContent = '';
-        resCriticalBanner.classList.add('is-hidden');
+          'Masih mampu menahan ' + formatCleanNumber(verdictKg) + ' kg, tetapi cadangan kekuatannya tipis (' + sfVal.toFixed(2) + '×). Disarankan menebalkan papan.';
+        resCriticalBanner.textContent = mechWarn || '';
+        resCriticalBanner.classList.toggle('is-hidden', !mechWarn);
       } else {
         resultVerdictCard.className = 'verdict-card';
         resultVerdictBadge.textContent = '✓ AMAN DIPAKAI';
         resultVerdictText.textContent =
-          'Struktur kuat menahan ' + formatCleanNumber(activeTotalForceKg) + ' kg dengan perkiraan daya tahan hingga ~' + formatCleanNumber(capKg) + ' kg (' + sfVal.toFixed(2) + '× batas aman).';
+          'Struktur kuat menahan ' + formatCleanNumber(verdictKg) + ' kg dengan perkiraan daya tahan hingga ~' + formatCleanNumber(capKg) + ' kg (' + sfVal.toFixed(2) + '× batas aman).';
         resCriticalBanner.textContent = '';
         resCriticalBanner.classList.add('is-hidden');
       }
@@ -2071,8 +2149,11 @@
       simSlider.disabled = false;
       btnSimPlay.disabled = false;
       btnSimReset.disabled = false;
-      btnExportVideo.disabled = videoExporting;
-      btnExportReport.disabled = videoExporting;
+      btnExportVideo.disabled = videoExporting || isStale;
+      btnExportReport.disabled = videoExporting || isStale;
+      [selLifetimeUsage, selLifetimeIntensity, selLifetimeEnv].forEach(function (el) {
+        if (el) el.disabled = isStale;
+      });
 
       syncLifetimeOptionSelectors(setup.lifetime_options || (result.lifetime && (result.lifetime.options || result.lifetime)));
 
@@ -2127,6 +2208,14 @@
       }
     } else {
       activeResultData = null;
+      activeResultStale = false;
+      resultSnapshotForceN = null;
+      resultSnapshotForceKg = null;
+      resultSnapshotMaterialName = null;
+      if (resultStaleBanner) {
+        resultStaleBanner.textContent = '';
+        resultStaleBanner.classList.add('is-hidden');
+      }
       loadedResultId = null;
       gpuPlaying = false;
       if (viewport) {
@@ -2320,6 +2409,21 @@
     btnImportStl.classList.toggle('is-hidden', !hasStudioModel);
     sourcePill.classList.toggle('is-hidden', !hasStudioModel);
     renderStudioErrorBanner(studio.error);
+    if (studioUnitBanner) {
+      var bannerMsg = '';
+      if (studio.geometry_stale) {
+        bannerMsg = 'Geometri model di SketchUp telah diubah sejak terakhir diimpor. Klik Impor Pilihan untuk menyegarkan model 3D.';
+      } else if (studio.unit_hint) {
+        bannerMsg = String(studio.unit_hint);
+      }
+      if (bannerMsg) {
+        studioUnitBanner.textContent = bannerMsg;
+        studioUnitBanner.classList.remove('is-hidden');
+      } else {
+        studioUnitBanner.textContent = '';
+        studioUnitBanner.classList.add('is-hidden');
+      }
+    }
 
     if (hasStudioModel) {
       viewportEmpty.classList.add('is-hidden');
@@ -2476,6 +2580,20 @@
     matlibBtnApply.classList.toggle('is-hidden', matlibEditMode === 'new');
   }
 
+  function updateMatlibModelBadge(category) {
+    if (!matlibModelBadge) return;
+    var cat = String(category || '').toLowerCase();
+    if (cat === 'solid_wood' || cat === 'kayu_solid') {
+      matlibModelBadge.textContent = 'Model: Ortotropik Serat Kayu';
+    } else if (cat === 'brittle_glass_stone' || cat === 'brittle' || cat === 'glass_stone') {
+      matlibModelBadge.textContent = 'Model: Getas (Rankine Tarik)';
+    } else if (cat === 'fibreboard' || cat === 'engineered_wood') {
+      matlibModelBadge.textContent = 'Model: Panel (VM + Batas Tarik)';
+    } else {
+      matlibModelBadge.textContent = 'Model: Isotropik Linear';
+    }
+  }
+
   function populateMatlibForm(mat, mode) {
     matlibEditMode = mode;
     var isView = (mode === 'view');
@@ -2512,6 +2630,7 @@
       matlibDetailBadge.textContent = 'Pustaka Pribadi ★ (Bisa Disunting)';
     }
     setMatlibInputsReadonly(isView);
+    updateMatlibModelBadge(matFCategory.value);
     validateMatlibForm();
   }
 
@@ -2647,6 +2766,7 @@
       matFK1.value = String(d.k1);
       matFK2.value = String(d.k2);
     }
+    updateMatlibModelBadge(matFCategory.value);
     validateMatlibForm();
   });
 
@@ -2710,6 +2830,7 @@
       if (parsed.name) matFName.value = String(parsed.name);
       if (parsed.category && CATEGORY_DEFAULTS[parsed.category]) {
         matFCategory.value = parsed.category;
+        updateMatlibModelBadge(parsed.category);
         var def = CATEGORY_DEFAULTS[parsed.category];
         matFCriterion.value = def.crit;
         matFK1.value = String(def.k1);

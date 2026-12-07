@@ -113,13 +113,22 @@ module Luciansvon
           }
         end
 
+        bbox = SolidExporter.compute_bbox_mm(global_vertices_mm)
+        max_span = bbox ? [bbox[:max][0] - bbox[:min][0], bbox[:max][1] - bbox[:min][1], bbox[:max][2] - bbox[:min][2]].max : 0.0
+        unit_hint = if max_span.positive? && max_span < 5.0
+                      "Ukuran model STL sangat kecil (bentang maks #{max_span.round(2)} mm). Kemungkinan STL diekspor dalam meter/inci — periksa skala agar hasil dan beban akurat."
+                    else
+                      nil
+                    end
+
         {
           source: 'stl',
           is_assembly: multi_part,
           part_name: base_name,
           target_pid: "stl:#{base_name}",
           dimensions_mm: SolidExporter.compute_dimensions_mm(global_vertices_mm),
-          bbox_mm: SolidExporter.compute_bbox_mm(global_vertices_mm),
+          bbox_mm: bbox,
+          unit_hint: unit_hint,
           vertices_mm: global_vertices_mm,
           triangles: global_triangles,
           vertex_part_indices: vertex_part_indices,
@@ -322,8 +331,10 @@ module Luciansvon
           members.each { |t_idx| reordered_tris << triangles[t_idx] }
           tri_count = members.length
           normal = tri_normals[members.first]
-          polygon_mm = extract_cluster_boundary_polygon(vertices_mm, triangles, members, normal)
-          centroid_mm, area_mm2 = SolidExporter.polygon_centroid_and_area(polygon_mm)
+          polygon_mm, holes_mm = extract_cluster_boundary_loops(vertices_mm, triangles, members, normal)
+          centroid_mm, outer_area = SolidExporter.polygon_centroid_and_area(polygon_mm)
+          hole_area = holes_mm.sum { |hp| SolidExporter.polygon_centroid_and_area(hp)[1].to_f }
+          area_mm2 = [outer_area - hole_area, outer_area * 0.05].max.round(2)
           pid = "stl-face-#{r_idx + 1}"
           face_id = prefix_ids ? "#{part_id}-#{pid}" : pid
 
@@ -339,7 +350,7 @@ module Luciansvon
             plane_normal: normal.map { |v| v.round(6) },
             centroid_mm: centroid_mm,
             polygon_mm: polygon_mm,
-            holes_mm: [],
+            holes_mm: holes_mm,
             world_points_mm: polygon_mm,
             area_mm2: area_mm2
           }
@@ -357,8 +368,7 @@ module Luciansvon
         [reordered_tris, pickable_faces, pickable_edges]
       end
 
-      def extract_cluster_boundary_polygon(vertices_mm, triangles, members, normal)
-        directed_edges = []
+      def extract_cluster_boundary_loops(vertices_mm, triangles, members, normal)
         edge_set = {}
         members.each do |t_idx|
           a, b, c = triangles[t_idx]
@@ -367,27 +377,59 @@ module Luciansvon
           end
         end
 
+        directed_edges = []
         edge_set.each_key do |u, v|
           directed_edges << [u, v] unless edge_set[[v, u]]
         end
 
-        return members.flat_map { |t_idx| triangles[t_idx] }.uniq.map { |vi| vertices_mm[vi] } if directed_edges.empty?
-
-        next_map = {}
-        directed_edges.each { |u, v| next_map[u] ||= v }
-
-        start_v = directed_edges.first[0]
-        ordered = []
-        cur = start_v
-        guard = directed_edges.length + 2
-        while cur && guard.positive?
-          guard -= 1
-          ordered << vertices_mm[cur]
-          cur = next_map[cur]
-          break if cur == start_v
+        if directed_edges.empty?
+          fallback = members.flat_map { |t_idx| triangles[t_idx] }.uniq.map { |vi| vertices_mm[vi] }
+          return [fallback, []]
         end
 
-        simplify_collinear_loop(ordered, normal)
+        outgoing = Hash.new { |h, k| h[k] = [] }
+        edge_used = {}
+        directed_edges.each_with_index do |(u, v), idx|
+          outgoing[u] << [v, idx]
+          edge_used[idx] = false
+        end
+
+        loops = []
+        directed_edges.each_with_index do |(start_u, _v), seed_idx|
+          next if edge_used[seed_idx]
+
+          ordered_idx = []
+          cur_u = start_u
+          guard = directed_edges.length + 2
+          while guard.positive?
+            guard -= 1
+            nxt_entry = (outgoing[cur_u] || []).find { |_v, e_idx| !edge_used[e_idx] }
+            break unless nxt_entry
+
+            nxt_v, e_idx = nxt_entry
+            edge_used[e_idx] = true
+            ordered_idx << cur_u
+            cur_u = nxt_v
+            break if cur_u == start_u
+          end
+          next if ordered_idx.length < 3
+
+          simplified = simplify_collinear_loop(ordered_idx.map { |vi| vertices_mm[vi] }, normal)
+          next if simplified.length < 3
+
+          _cent, area = SolidExporter.polygon_centroid_and_area(simplified)
+          loops << [area.to_f, simplified]
+        end
+
+        if loops.empty?
+          fallback = members.flat_map { |t_idx| triangles[t_idx] }.uniq.map { |vi| vertices_mm[vi] }
+          return [fallback, []]
+        end
+
+        sorted = loops.sort_by { |area, _pts| -area }
+        outer_poly = sorted[0][1]
+        holes = sorted[1..].map { |_area, pts| pts }
+        [outer_poly, holes]
       end
 
       def simplify_collinear_loop(pts, _normal)

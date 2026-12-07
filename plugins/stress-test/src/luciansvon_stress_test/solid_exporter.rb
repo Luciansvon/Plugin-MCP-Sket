@@ -122,14 +122,17 @@ module Luciansvon
         target_pid = entity.respond_to?(:persistent_id) ? entity.persistent_id : nil
         stamp_pickables_with_part!(pickable_faces, pickable_edges, part_id: part_id, part_name: part_name)
 
-        dims = compute_dimensions_mm(vertices_mm)
+        dims = compute_dimensions_mm(vertices_mm, local_axes: extract_local_axes(base_tx))
         bbox = compute_bbox_mm(vertices_mm)
+        local_axes = extract_local_axes(base_tx)
+        sig = compute_entities_signature([entity], model: model)
         single_part = {
           id: part_id,
           pid: target_pid,
           name: part_name,
           dimensions_mm: dims,
           bbox_mm: bbox,
+          local_axes: local_axes,
           vertex_start: 0,
           vertex_count: vertices_mm.length,
           tri_start: 0,
@@ -145,6 +148,8 @@ module Luciansvon
           is_assembly: false,
           part_name: part_name,
           target_pid: target_pid,
+          geometry_signature: sig,
+          local_axes: local_axes,
           dimensions_mm: dims,
           bbox_mm: bbox,
           vertices_mm: vertices_mm,
@@ -173,12 +178,14 @@ module Luciansvon
           )
         end
         joints = detect_joints && multi_part ? detect_assembly_joints(parts: part_records.map { |r| r[:part] }) : []
-        finalize_studio_assembly(
+        studio = finalize_studio_assembly(
           part_records: part_records,
           assembly_name: assembly_name,
           target_pid: target_pid,
           joints: joints
         )
+        studio[:geometry_signature] = compute_entities_signature(entities, model: model)
+        studio
       end
 
       def prepare_studio_assembly_leaves(model:, entities:)
@@ -247,14 +254,16 @@ module Luciansvon
           prefix_ids: multi_part
         )
 
+        local_axes = extract_local_axes(leaf_tx)
         {
           part_index: part_index,
           part: {
             id: part_id,
             pid: part_pid,
             name: part_name,
-            dimensions_mm: compute_dimensions_mm(p_verts),
+            dimensions_mm: compute_dimensions_mm(p_verts, local_axes: local_axes),
             bbox_mm: compute_bbox_mm(p_verts),
+            local_axes: local_axes,
             vertex_start: 0,
             vertex_count: p_verts.length,
             tri_start: 0,
@@ -319,12 +328,14 @@ module Luciansvon
           resolved_pid = multi_part ? "assembly:#{parts.map { |p| p[:pid] || p[:id] }.join(',')}" : parts[0][:pid]
         end
 
+        single_axes = (!multi_part && parts[0]) ? parts[0][:local_axes] : nil
         {
           source: 'sketchup',
           is_assembly: multi_part,
           part_name: resolved_name,
           target_pid: resolved_pid,
-          dimensions_mm: compute_dimensions_mm(global_vertices_mm),
+          local_axes: single_axes,
+          dimensions_mm: compute_dimensions_mm(global_vertices_mm, local_axes: single_axes),
           bbox_mm: compute_bbox_mm(global_vertices_mm),
           vertices_mm: global_vertices_mm,
           triangles: global_triangles,
@@ -781,13 +792,55 @@ module Luciansvon
         }
       end
 
-      def compute_dimensions_mm(vertices_mm)
+      def extract_local_axes(tx)
+        default_axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+        return default_axes unless tx && tx.respond_to?(:xaxis) && tx.respond_to?(:yaxis) && tx.respond_to?(:zaxis)
+
+        axes = [tx.xaxis, tx.yaxis, tx.zaxis].map do |vec|
+          normalize_vector([vec.x.to_f, vec.y.to_f, vec.z.to_f])
+        end
+        return default_axes if axes.any? { |a| (a[0]**2 + a[1]**2 + a[2]**2) < 1e-8 }
+
+        axes
+      rescue StandardError
+        default_axes
+      end
+
+      def compute_entities_signature(entities, model: nil)
+        items = Array(entities).compact
+        model_ref = model&.respond_to?(:guid) ? model.guid.to_s : (model&.respond_to?(:path) ? model.path.to_s : '')
+        sigs = items.map do |ent|
+          next 'invalid' if ent.respond_to?(:valid?) && !ent.valid?
+
+          pid = ent.respond_to?(:persistent_id) ? ent.persistent_id.to_s : ent.object_id.to_s
+          tx_arr = ent.respond_to?(:transformation) ? ent.transformation.to_a.map { |v| v.to_f.round(4) }.join(',') : ''
+          bounds_str = if ent.respond_to?(:definition) && ent.definition.respond_to?(:bounds)
+                         b = ent.definition.bounds
+                         "#{b.min.x.to_f.round(4)},#{b.min.y.to_f.round(4)},#{b.min.z.to_f.round(4)}|" \
+                           "#{b.max.x.to_f.round(4)},#{b.max.y.to_f.round(4)},#{b.max.z.to_f.round(4)}|" \
+                           "#{ent.definition.entities.length}"
+                       else
+                         ''
+                       end
+          "#{pid}[#{tx_arr}|#{bounds_str}]"
+        end
+        "#{model_ref}::#{sigs.join(';')}"
+      rescue StandardError
+        ''
+      end
+
+      def compute_dimensions_mm(vertices_mm, local_axes: nil)
         return { panjang: 0.0, lebar: 0.0, tebal: 0.0 } if vertices_mm.nil? || vertices_mm.empty?
 
-        xs = vertices_mm.map { |v| v[0].to_f }
-        ys = vertices_mm.map { |v| v[1].to_f }
-        zs = vertices_mm.map { |v| v[2].to_f }
-        spans = [xs.max - xs.min, ys.max - ys.min, zs.max - zs.min].sort.reverse
+        axes = if local_axes.is_a?(Array) && local_axes.length == 3
+                 local_axes
+               else
+                 [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+               end
+        spans = axes.map do |ax|
+          vals = vertices_mm.map { |v| v[0].to_f * ax[0].to_f + v[1].to_f * ax[1].to_f + v[2].to_f * ax[2].to_f }
+          vals.max - vals.min
+        end.sort.reverse
         {
           panjang: spans[0].round(2),
           lebar: spans[1].round(2),
@@ -1641,8 +1694,9 @@ module Luciansvon
               id: (p[:id] || p['id'] || "part-#{idx + 1}").to_s,
               pid: p[:pid] || p['pid'],
               name: (p[:name] || p['name'] || "Bagian #{idx + 1}").to_s,
-              dimensions_mm: p[:dimensions_mm] || p['dimensions_mm'] || compute_dimensions_mm(verts),
+              dimensions_mm: p[:dimensions_mm] || p['dimensions_mm'] || compute_dimensions_mm(verts, local_axes: p[:local_axes] || p['local_axes']),
               bbox_mm: normalize_bbox(p[:bbox_mm] || p['bbox_mm']) || compute_bbox_mm(verts),
+              local_axes: p[:local_axes] || p['local_axes'],
               vertices_mm: verts,
               triangles: tris,
               pickable_faces: p[:pickable_faces] || p['pickable_faces'] || [],
@@ -1698,32 +1752,110 @@ module Luciansvon
       private_class_method :resolve_assembly_pick
 
       def find_pick_part_id(pick, parts)
-        return nil unless pick.is_a?(Hash)
+        return nil unless pick.is_a?(Hash) && !parts.empty?
 
         explicit = (pick[:part_id] || pick['part_id']).to_s.strip
-        return explicit unless explicit.empty?
+        if !explicit.empty? && parts.any? { |p| p[:id].to_s == explicit }
+          return explicit
+        end
 
-        owner_pid = pick[:owner_pid] || pick['owner_pid']
-        if !owner_pid.nil? && !owner_pid.to_s.strip.empty?
-          by_pid = parts.find { |p| p[:pid].to_s == owner_pid.to_s }
-          return by_pid[:id] if by_pid
+        pick_id = (pick[:id] || pick['id']).to_s.strip
+        unless pick_id.empty?
+          exact_id_match = parts.find do |p|
+            faces = p[:pickable_faces] || []
+            edges = p[:pickable_edges] || []
+            faces.any? { |f| (f[:id] || f['id']).to_s == pick_id } ||
+              edges.any? { |e| (e[:id] || e['id']).to_s == pick_id }
+          end
+          return exact_id_match[:id] if exact_id_match
+        end
+
+        part_pid = (pick[:part_pid] || pick['part_pid']).to_s.strip
+        unless part_pid.empty?
+          by_part_pid = parts.find { |p| p[:pid].to_s == part_pid }
+          return by_part_pid[:id] if by_part_pid
+        end
+
+        path_pids = Array(pick[:path_pids] || pick['path_pids']).map(&:to_s).reject(&:empty?)
+        unless path_pids.empty?
+          by_path = parts.find { |p| !p[:pid].to_s.empty? && path_pids.include?(p[:pid].to_s) }
+          return by_path[:id] if by_path
+        end
+
+        candidates = []
+        owner_pid = (pick[:owner_pid] || pick['owner_pid']).to_s.strip
+        unless owner_pid.empty?
+          pid_matches = parts.select { |p| p[:pid].to_s == owner_pid }
+          candidates = pid_matches unless pid_matches.empty?
         end
 
         entity_pid = (pick[:entity_pid] || pick['entity_pid']).to_s.strip
-        pick_id = (pick[:id] || pick['id']).to_s.strip
-        unless entity_pid.empty? && pick_id.empty?
-          matched = parts.find do |p|
+        if candidates.empty? && !entity_pid.empty?
+          ent_matches = parts.select do |p|
             faces = p[:pickable_faces] || []
             edges = p[:pickable_edges] || []
-            faces.any? { |f| (!pick_id.empty? && (f[:id] || f['id']).to_s == pick_id) || (!entity_pid.empty? && (f[:entity_pid] || f['entity_pid']).to_s == entity_pid) } ||
-              edges.any? { |e| (!pick_id.empty? && (e[:id] || e['id']).to_s == pick_id) || (!entity_pid.empty? && (e[:entity_pid] || e['entity_pid']).to_s == entity_pid) }
+            faces.any? { |f| (f[:entity_pid] || f['entity_pid']).to_s == entity_pid } ||
+              edges.any? { |e| (e[:entity_pid] || e['entity_pid']).to_s == entity_pid }
           end
-          return matched[:id] if matched
+          candidates = ent_matches unless ent_matches.empty?
         end
 
-        parts.length == 1 ? parts[0][:id] : nil
+        return candidates[0][:id] if candidates.length == 1
+
+        pool = candidates.empty? ? parts : candidates
+        centroid = pick_centroid_mm(pick)
+        if centroid
+          best = pool.min_by { |p| point_to_part_bbox_dist_sq(centroid, p) }
+          return best[:id] if best
+        end
+
+        !explicit.empty? ? explicit : (parts.length == 1 ? parts[0][:id] : nil)
       end
-      private_class_method :find_pick_part_id
+
+      def pick_centroid_mm(pick)
+        pts = pick[:polygon_mm] || pick['polygon_mm'] ||
+              pick[:segment_mm] || pick['segment_mm'] ||
+              pick[:world_points_mm] || pick['world_points_mm']
+        scale = 1.0
+        if !pts.is_a?(Array) || pts.empty?
+          pts = pick[:world_points] || pick['world_points']
+          scale = INCH_TO_MM
+        end
+        return nil unless pts.is_a?(Array) && !pts.empty?
+
+        sum = [0.0, 0.0, 0.0]
+        cnt = 0
+        pts.each do |pt|
+          coords = pt.respond_to?(:to_a) ? pt.to_a : pt
+          next unless coords.is_a?(Array) && coords.length >= 3
+
+          sum[0] += coords[0].to_f * scale
+          sum[1] += coords[1].to_f * scale
+          sum[2] += coords[2].to_f * scale
+          cnt += 1
+        end
+        return nil if cnt.zero?
+
+        [sum[0] / cnt, sum[1] / cnt, sum[2] / cnt]
+      end
+      private_class_method :pick_centroid_mm
+
+      def point_to_part_bbox_dist_sq(pt, part)
+        bbox = normalize_bbox(part[:bbox_mm] || part['bbox_mm']) || compute_bbox_mm(part[:vertices_mm] || part['vertices_mm'] || [])
+        min_b = bbox[:min]
+        max_b = bbox[:max]
+        d2 = 0.0
+        3.times do |k|
+          v = pt[k]
+          if v < min_b[k]
+            d2 += (min_b[k] - v)**2
+          elsif v > max_b[k]
+            d2 += (v - max_b[k])**2
+          end
+        end
+        d2
+      end
+      private_class_method :point_to_part_bbox_dist_sq
 
       def normalize_pick_array(raw)
         if raw.is_a?(Array)
@@ -1937,7 +2069,7 @@ module Luciansvon
 
         return nil if hits.empty?
 
-        core_cutoff = expand_for_manual ? (min_dist + 2.0) : [min_dist + 0.25, tol + 1e-4].min
+        core_cutoff = expand_for_manual ? (min_dist + 2.0) : [min_dist + 0.6, tol + 1e-4].min
         core_hits = hits.select { |h| h[:dist] <= core_cutoff }
         core_hits = hits if core_hits.length < 3 && hits.length >= 3
         core_hits = hits.sort_by { |h| h[:dist] }.first([hits.length, 3].min) if core_hits.empty?

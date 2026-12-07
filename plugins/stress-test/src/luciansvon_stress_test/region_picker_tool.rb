@@ -16,7 +16,8 @@ module Luciansvon
 
       def initialize(mode:, target_entity:, existing_support: nil, existing_load: nil, on_picked: nil, on_cancelled: nil)
         @mode = mode
-        @target_entity = target_entity
+        @target_entities = Array(target_entity).compact
+        @target_entity = @target_entities.first
         @existing_support = existing_support
         @existing_load = existing_load
         @on_picked = on_picked
@@ -43,17 +44,17 @@ module Luciansvon
       end
 
       def onMouseMove(_flags, x, y, view)
-        leaf, transform = pick_target_leaf(x, y, view)
+        leaf, transform, _path = pick_target_leaf(x, y, view)
         @hover_leaf = leaf
         @hover_transform = transform || IDENTITY
         view.invalidate
       end
 
       def onLButtonDown(_flags, x, y, view)
-        leaf, transform = pick_target_leaf(x, y, view)
+        leaf, transform, path = pick_target_leaf(x, y, view)
         return if leaf.nil?
 
-        pick_data = build_pick_data(leaf, transform || IDENTITY)
+        pick_data = build_pick_data(leaf, transform || IDENTITY, path)
         @picked = true
         @on_picked&.call(pick_data)
         view.model.select_tool(nil)
@@ -66,7 +67,7 @@ module Luciansvon
 
       def getExtents
         bb = Geom::BoundingBox.new
-        bb.add(@target_entity.bounds) if @target_entity&.valid?
+        @target_entities.each { |ent| bb.add(ent.bounds) if ent&.valid? }
         add_points_to_bounds(bb, @existing_support)
         add_points_to_bounds(bb, @existing_load)
         bb
@@ -85,30 +86,31 @@ module Luciansvon
       private
 
       def pick_target_leaf(x, y, view)
-        return [nil, nil] unless @target_entity&.valid?
+        valid_targets = @target_entities.select { |ent| !ent.respond_to?(:valid?) || ent.valid? }
+        return [nil, nil, nil] if valid_targets.empty?
 
         ph = view.pick_helper
         ph.do_pick(x, y)
 
         if @mode == :support
-          find_matching_pick(ph, Sketchup::Face)
+          find_matching_pick(ph, Sketchup::Face, valid_targets)
         else
-          edge_match = find_matching_pick(ph, Sketchup::Edge)
+          edge_match = find_matching_pick(ph, Sketchup::Edge, valid_targets)
           return edge_match unless edge_match.first.nil?
 
-          find_matching_pick(ph, Sketchup::Face)
+          find_matching_pick(ph, Sketchup::Face, valid_targets)
         end
       end
 
-      def find_matching_pick(ph, klass)
+      def find_matching_pick(ph, klass, valid_targets = @target_entities)
         ph.count.times do |i|
           path = ph.path_at(i)
           leaf = ph.leaf_at(i)
-          next unless path&.include?(@target_entity) && leaf.is_a?(klass)
+          next unless path && leaf.is_a?(klass) && valid_targets.any? { |ent| path.include?(ent) }
 
-          return [leaf, ph.transformation_at(i)]
+          return [leaf, ph.transformation_at(i), path]
         end
-        [nil, nil]
+        [nil, nil, nil]
       end
 
       def extract_world_points(leaf, transform)
@@ -121,15 +123,24 @@ module Luciansvon
         end
       end
 
-      def build_pick_data(leaf, transform)
+      def build_pick_data(leaf, transform, path = nil)
         points = extract_world_points(leaf, transform)
         entity_type = leaf.is_a?(Sketchup::Face) ? 'Face' : 'Edge'
         label = format_pick_label(leaf, transform, points)
         world_points_mm = points.map { |pt| [pt[0].to_f * 25.4, pt[1].to_f * 25.4, pt[2].to_f * 25.4] }
 
+        container_pids = Array(path).filter_map do |node|
+          next unless node.is_a?(Sketchup::Group) || node.is_a?(Sketchup::ComponentInstance)
+          next unless node.respond_to?(:persistent_id)
+
+          node.persistent_id
+        end
+
         data = {
           mode: @mode,
-          owner_pid: @target_entity.persistent_id,
+          owner_pid: container_pids.first || @target_entity&.persistent_id,
+          part_pid: container_pids.last,
+          path_pids: container_pids,
           entity_type: entity_type,
           entity_pid: leaf.persistent_id,
           world_points: points,

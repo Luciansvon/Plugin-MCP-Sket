@@ -817,7 +817,11 @@ module Luciansvon
             'triangles' => exported[:triangles],
             'part_name' => exported[:part_name]
           },
-          'material' => serialize_material_payload(mat, grain_direction: grain_direction),
+          'material' => serialize_material_payload(
+            mat,
+            grain_direction: grain_direction,
+            local_axes: exported[:local_axes] || exported['local_axes']
+          ),
           'constraints' => [build_constraint_entry(support, fallback_suffix: '1', include_part_id: false)],
           'loads' => [
             build_load_entry(
@@ -909,7 +913,11 @@ module Luciansvon
               'triangles' => p_tris,
               'part_name' => p_name
             },
-            'material' => serialize_material_payload(p_mat, grain_direction: grain_direction)
+            'material' => serialize_material_payload(
+              p_mat,
+              grain_direction: grain_direction,
+              local_axes: part[:local_axes] || part['local_axes']
+            )
           }
         end
 
@@ -1000,7 +1008,7 @@ module Luciansvon
         cmd
       end
 
-      def serialize_material_payload(mat, grain_direction: nil)
+      def serialize_material_payload(mat, grain_direction: nil, local_axes: nil)
         eff_strength = CustomMaterialStore.effective_strength_mpa(mat)
         ult_val = (mat[:ultimate_strength_mpa] || mat['ultimate_strength_mpa'])
         cat_val = (mat[:category] || mat['category'])&.to_s
@@ -1022,6 +1030,10 @@ module Luciansvon
         grain_str = grain_direction.to_s.strip.downcase
         if %w[solid_wood kayu_solid].include?(cat_val.to_s.downcase) && %w[auto x y z].include?(grain_str)
           payload['grain_direction'] = grain_str
+          if local_axes.is_a?(Array) && local_axes.length == 3
+            axes_clean = local_axes.map { |ax| ax.is_a?(Array) && ax.length >= 3 ? [ax[0].to_f, ax[1].to_f, ax[2].to_f] : nil }.compact
+            payload['local_axes'] = axes_clean if axes_clean.length == 3
+          end
         end
         payload
       end
@@ -1154,6 +1166,7 @@ module Luciansvon
               vertices_mm: p[:vertices_mm] || p['vertices_mm'] || [],
               triangles: p[:triangles] || p['triangles'] || [],
               bbox_mm: p[:bbox_mm] || p['bbox_mm'],
+              local_axes: p[:local_axes] || p['local_axes'],
               pickable_faces: p[:pickable_faces] || p['pickable_faces'] || [],
               pickable_edges: p[:pickable_edges] || p['pickable_edges'] || []
             }
@@ -1171,6 +1184,7 @@ module Luciansvon
             vertices_mm: verts,
             triangles: studio_model[:triangles] || studio_model['triangles'] || [],
             bbox_mm: studio_model[:bbox_mm] || studio_model['bbox_mm'],
+            local_axes: studio_model[:local_axes] || studio_model['local_axes'],
             pickable_faces: studio_model[:pickable_faces] || studio_model['pickable_faces'] || [],
             pickable_edges: studio_model[:pickable_edges] || studio_model['pickable_edges'] || []
           }
@@ -1198,30 +1212,7 @@ module Luciansvon
       private_class_method :pick_has_identity_or_coords?
 
       def resolve_pick_part_id(pick, parts)
-        return nil unless pick.is_a?(Hash)
-
-        explicit = (pick[:part_id] || pick['part_id']).to_s.strip
-        return explicit unless explicit.empty?
-
-        owner_pid = pick[:owner_pid] || pick['owner_pid']
-        if !owner_pid.nil? && !owner_pid.to_s.strip.empty?
-          by_pid = parts.find { |p| p[:pid].to_s == owner_pid.to_s }
-          return by_pid[:id] if by_pid
-        end
-
-        entity_pid = (pick[:entity_pid] || pick['entity_pid']).to_s.strip
-        pick_id = (pick[:id] || pick['id']).to_s.strip
-        unless entity_pid.empty? && pick_id.empty?
-          matched = parts.find do |p|
-            faces = p[:pickable_faces] || []
-            edges = p[:pickable_edges] || []
-            faces.any? { |f| (!pick_id.empty? && (f[:id] || f['id']).to_s == pick_id) || (!entity_pid.empty? && (f[:entity_pid] || f['entity_pid']).to_s == entity_pid) } ||
-              edges.any? { |e| (!pick_id.empty? && (e[:id] || e['id']).to_s == pick_id) || (!entity_pid.empty? && (e[:entity_pid] || e['entity_pid']).to_s == entity_pid) }
-          end
-          return matched[:id] if matched
-        end
-
-        parts.length == 1 ? parts[0][:id] : nil
+        SolidExporter.find_pick_part_id(pick, parts)
       end
       private_class_method :resolve_pick_part_id
 

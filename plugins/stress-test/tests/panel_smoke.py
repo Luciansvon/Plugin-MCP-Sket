@@ -1473,6 +1473,124 @@ def run_center_vfold_plate_flow(browser) -> None:
     ctx.close()
 
 
+def run_stale_invalidation_unit_hint_and_exports_flow(browser) -> None:
+    """Verify P0-P3 UI guards: stale banner & export lock, HUD snapshot freeze, matlib badge, STL unit warning, video total force, and PDF 1.0 load factor."""
+    ctx = browser.new_context(viewport={"width": 1220, "height": 780})
+    page = ctx.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
+
+    page.add_init_script(HOST_SCRIPT)
+    page.goto(PANEL.as_uri())
+    page.wait_for_function("() => Boolean(window.StressTestPanel && window.StressTestPanel.render)")
+
+    payload = json.loads(json.dumps(BASE_PAYLOAD))
+    payload["solver"] = {"available": True, "gmsh_version": "4.15.2", "ccx_version": "2.24", "installing": False}
+    payload["studio"] = {
+        "has_model": True,
+        "source": "stl",
+        "model_version": 21,
+        "part_name": "meja-uji",
+        "target_pid": "stl:meja",
+        "panjang_mm": 1200.0,
+        "lebar_mm": 600.0,
+        "tebal_mm": 20.0,
+        "unit_hint": "Ukuran model STL sangat kecil (bentang maks 2.0 mm).",
+        "mesh": build_box_mesh_fixture(),
+    }
+    payload["setup"]["total_force_n"] = 2941.995
+    payload["setup"]["total_force_kg"] = 300.0
+    payload["setup"]["load_picks"] = [
+        {"id": "ld-a", "entity_type": "Face", "label": "Sisi A", "force_n": 1961.33, "load_direction": "-Z"},
+        {"id": "ld-b", "entity_type": "Face", "label": "Sisi B", "force_n": 980.665, "load_direction": "-Z"},
+    ]
+    payload["analysis"] = {
+        "state": "succeeded",
+        "status_text": None,
+        "error": None,
+        "stale": False,
+        "stale_reason": None,
+        "setup_snapshot": {"total_force_n": 2941.995, "total_force_kg": 300.0, "load_direction": "-Z", "material_name": "Kayu Jati"},
+        "result_id": 10,
+        "overlay": {"has_result": True, "visible": False, "metric": "von_mises_mpa", "scale_mode": "auto", "load_factor": 1.0, "playing": False},
+        "surface_mesh": build_subdivided_plate_surface_mesh(max_disp_z=-6.5, max_vm=24.0, min_sf=1.22),
+        "result": {
+            "summary": {
+                "max_von_mises_mpa": 24.0,
+                "max_displacement_mm": 6.5,
+                "min_displacement_z_mm": -6.5,
+                "min_safety_factor": 1.22,
+                "safety_factor_limit_mpa": 90.0,
+                "status_aman": "AMAN",
+                "buckling_factor": 3.15,
+                "min_joint_safety_factor": 1.48,
+            },
+            "parts_summary": [
+                {"id": "part-1", "name": "Daun", "material_name": "Kayu Jati", "max_von_mises_mpa": 24.0, "max_displacement_mm": 6.5, "min_safety_factor": 1.22, "status_aman": "AMAN"},
+                {"id": "part-2", "name": "Kaki", "material_name": "Besi Hollow", "max_von_mises_mpa": 12.0, "max_displacement_mm": 0.5, "min_safety_factor": 15.0, "status_aman": "AMAN"},
+            ],
+            "solver_info": {"element_type": "C3D10", "runtime_ms": 1200},
+            "equilibrium_check": {"force_error_percent": 0.01, "valid": True},
+            "legend": {"metrics": {"von_mises_mpa": {"title": "Tegangan", "unit": "MPa", "min": 0.5, "max": 24.0}}},
+        },
+    }
+    page.evaluate(f"window.StressTestPanel.render({json.dumps(payload)})")
+    page.wait_for_timeout(120)
+
+    # 1. Dynamic #matlib-model-badge updates with category
+    page.locator("#tab-step-1").click()
+    expect(page.locator("#studio-unit-banner")).to_be_visible()
+    expect(page.locator("#studio-unit-banner")).to_contain_text("2.0 mm")
+    page.locator("#btn-open-material-lib").click()
+    page.locator("#matlib-btn-new").click()
+    expect(page.locator("#matlib-model-badge")).to_contain_text("Ortotropik Serat Kayu")
+    page.locator("#mat-f-category").select_option("brittle_glass_stone")
+    expect(page.locator("#matlib-model-badge")).to_contain_text("Rankine")
+    page.locator("#matlib-close").click()
+
+    # 2. Tech details rows & HUD snapshot freeze at 300 kg + slider lowered then exportReport restores 1.0 capture
+    page.locator("#tab-step-3").click()
+    expect(page.locator("#result-stale-banner")).to_be_hidden()
+    expect(page.locator("#btn-export-video")).to_be_enabled()
+    expect(page.locator("#btn-export-report")).to_be_enabled()
+    expect(page.locator("#hud-metrics-pill")).to_contain_text("300 kg")
+    page.locator("#tech-details-drawer summary").click()
+    expect(page.locator("#row-buckling-sf")).to_be_visible()
+    expect(page.locator("#row-joint-sf")).to_be_visible()
+
+    # Check startReportExport captures at 1.0 factor even if slider was moved to 20%
+    page.locator("#sim-slider").fill("20")
+    page.locator("#sim-slider").dispatch_event("input")
+    captured_factor = page.evaluate("""() => {
+        let seenFactor = null;
+        const origCap = window.StressTestReportExporter.captureJpegSnapshot;
+        window.StressTestReportExporter.captureJpegSnapshot = function (opts) {
+            if (opts && opts.syncViewport) opts.syncViewport();
+            seenFactor = window.StressTestPanel.getViewportMetrics().loadFactor;
+            return "";
+        };
+        window.StressTestPanel.exportReport('pdf');
+        window.StressTestReportExporter.captureJpegSnapshot = origCap;
+        return seenFactor;
+    }""")
+    assert captured_factor == 1.0, f"Expected report capture at 1.0 loadFactor, got {captured_factor}"
+
+    # 3. Stale invalidation disables export + lifetime controls and displays banner
+    stale_payload = json.loads(json.dumps(payload))
+    stale_payload["analysis"]["stale"] = True
+    stale_payload["analysis"]["stale_reason"] = "Beban diubah setelah simulasi. Hitung ulang."
+    page.evaluate(f"window.StressTestPanel.render({json.dumps(stale_payload)})")
+    expect(page.locator("#result-stale-banner")).to_be_visible()
+    expect(page.locator("#result-stale-banner")).to_contain_text("Hitung ulang")
+    expect(page.locator("#btn-export-video")).to_be_disabled()
+    expect(page.locator("#btn-export-report")).to_be_disabled()
+    expect(page.locator("#sel-lifetime-usage")).to_be_disabled()
+
+    assert not errors, f"Console/page errors in stale/export flow: {errors}"
+    ctx.close()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--browser", help="Path to Chromium or Edge executable")
@@ -1490,6 +1608,7 @@ def main() -> None:
             run_solved_contour_and_video_export_flow(browser)
             run_assembly_overload_fracture_and_timeline_flow(browser)
             run_center_vfold_plate_flow(browser)
+            run_stale_invalidation_unit_hint_and_exports_flow(browser)
         finally:
             browser.close()
     print("STRESSTEST_PANEL_SMOKE_OK")

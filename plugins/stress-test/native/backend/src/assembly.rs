@@ -51,12 +51,17 @@ pub struct PreparedAssembly {
 #[derive(Debug, Clone)]
 pub struct TiePair {
     pub name: String,
+    pub joint_id: String,
     pub slave_nodes: Vec<usize>,
     /// `(eid, face_id)` where `face_id` in `1..=4` maps to `S1..S4`.
     pub master_faces: Vec<(usize, u8)>,
     pub position_tolerance_mm: f64,
     pub part_a_idx: usize,
     pub part_b_idx: usize,
+    pub mode: JointMode,
+    pub area_mm2: f64,
+    pub contact_normal: [f64; 3],
+    pub fastener_count: usize,
 }
 
 pub fn validate_material_spec(m: &MaterialInput, context_label: &str) -> Result<(), JobError> {
@@ -1394,9 +1399,9 @@ pub fn build_tie_pairs(
             continue;
         }
 
-        let (elig_a, _area_a, cent_a, mmin_a, mmax_a) =
+        let (elig_a, area_a, cent_a, mmin_a, mmax_a) =
             contact_patch_nodes(tris_a, &mating_a, mesh, &fixed_set, &used_slaves);
-        let (elig_b, _area_b, cent_b, mmin_b, mmax_b) =
+        let (elig_b, area_b, cent_b, mmin_b, mmax_b) =
             contact_patch_nodes(tris_b, &mating_b, mesh, &fixed_set, &used_slaves);
 
         if elig_a.is_empty() && elig_b.is_empty() {
@@ -1525,13 +1530,33 @@ pub fn build_tie_pairs(
         active_adj[pb_idx].push(pa_idx);
         dir_adj[slave_part].push(master_part);
 
+        let eff_area_mm2 = joint
+            .area_mm2
+            .filter(|&a| a.is_finite() && a > 1.0)
+            .unwrap_or_else(|| area_a.min(area_b).max(area_a).max(area_b).max(100.0));
+        let eff_normal = joint
+            .contact_normal
+            .and_then(normalize)
+            .or_else(|| {
+                mating_a
+                    .first()
+                    .and_then(|&ti| normalize(tris_a[ti].normal))
+            })
+            .unwrap_or([0.0, 0.0, 1.0]);
+        let fastener_count = joint.contact_points_mm.len().max(1);
+
         ties.push(TiePair {
             name: format!("TIE_{j_idx}"),
+            joint_id: joint.id.clone(),
             slave_nodes: matched_slaves,
             master_faces,
             position_tolerance_mm: tie_tol,
             part_a_idx: pa_idx,
             part_b_idx: pb_idx,
+            mode,
+            area_mm2: eff_area_mm2,
+            contact_normal: eff_normal,
+            fastener_count,
         });
     }
 

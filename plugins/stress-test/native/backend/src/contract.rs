@@ -57,6 +57,8 @@ pub struct MaterialInput {
     pub ultimate_strength_mpa: Option<f64>,
     #[serde(default)]
     pub grain_direction: Option<String>,
+    #[serde(default)]
+    pub local_axes: Option<[[f64; 3]; 3]>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -334,6 +336,10 @@ pub struct SummaryMetrics {
     pub nominal_safety_factor: Option<f64>,
     #[serde(default)]
     pub sharp_corner_concentration: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub buckling_factor: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_joint_safety_factor: Option<f64>,
     pub markers: MarkerPositions,
 }
 

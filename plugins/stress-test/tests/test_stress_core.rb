@@ -1837,4 +1837,254 @@ class StressCoreTests < Minitest::Test
       Luciansvon::StressTest::PanelDialog.send(:sync_legacy_single_picks!)
     end
   end
+
+  def test_result_stale_invalidation_blocks_export_and_keeps_next_pick_isolated
+    st = Luciansvon::StressTest::PanelDialog.state
+    prev = st.transform_values { |v| v.is_a?(Array) || v.is_a?(Hash) ? Marshal.load(Marshal.dump(v)) : v }
+    begin
+      st[:studio_model] = {
+        source: 'sketchup',
+        is_assembly: false,
+        part_name: 'Papan Rak',
+        target_pid: 901,
+        dimensions_mm: { panjang: 600.0, lebar: 300.0, tebal: 18.0 },
+        parts: [
+          {
+            id: 'part-1',
+            pid: 901,
+            name: 'Papan Rak',
+            dimensions_mm: { panjang: 600.0, lebar: 300.0, tebal: 18.0 },
+            bbox_mm: { min: [0.0, 0.0, 0.0], max: [600.0, 300.0, 18.0] },
+            vertices_mm: [[0, 0, 0], [600, 0, 0], [600, 300, 0], [0, 300, 0]],
+            triangles: [[0, 1, 2]]
+          }
+        ],
+        joints: []
+      }
+      st[:studio_model_version] = 42
+      st[:material_id] = 'multipleks_20'
+      st[:force_unit] = 'kg'
+      st[:force_text] = '196.13'
+      st[:force_display_text] = '20'
+      st[:support_picks] = [
+        { id: 'sup-1', part_id: 'part-1', entity_pid: 'sf-1', entity_type: 'Face', label: 'Tumpuan Kiri', polygon_mm: [[0, 0, 0], [0, 300, 0], [0, 300, 18]], plane_normal: [-1, 0, 0] }
+      ]
+      st[:load_picks] = [
+        { id: 'ld-1', part_id: 'part-1', entity_pid: 'lf-1', entity_type: 'Face', label: 'Dudukan', force_n: 980.665, load_direction: '-Z', polygon_mm: [[100, 0, 18], [500, 0, 18], [500, 300, 18]], plane_normal: [0, 0, 1] }
+      ]
+      Luciansvon::StressTest::PanelDialog.send(:sync_legacy_single_picks!)
+
+      fake_res = {
+        'summary' => {
+          'max_von_mises_mpa' => 14.0,
+          'max_displacement_mm' => 3.5,
+          'min_displacement_z_mm' => -3.5,
+          'min_safety_factor' => 1.32,
+          'safety_factor_limit_mpa' => 35.0,
+          'status_aman' => 'AMAN'
+        },
+        'parts_summary' => [
+          { 'id' => 'part-1', 'name' => 'Papan Rak', 'material_name' => 'Multipleks', 'max_von_mises_mpa' => 14.0, 'max_displacement_mm' => 3.5, 'min_safety_factor' => 1.32, 'status_aman' => 'AMAN' }
+        ],
+        'equilibrium_check' => { 'force_error_percent' => 0.01, 'valid' => true }
+      }
+      Luciansvon::StressTest::PanelDialog.sync_external_result(fake_res, 901)
+      refute st[:result_stale], 'Fresh result must not be stale'
+      assert_in_delta 980.665, st[:result_setup_snapshot][:total_force_n], 0.1
+
+      # Typing next-pick force when load_picks is non-empty must NOT make existing result stale
+      Luciansvon::StressTest::PanelDialog.send(:apply_force_input, '50')
+      Luciansvon::StressTest::PanelDialog.send(:mark_result_stale_if_needed!, nil)
+      refute st[:result_stale], 'Editing next-pick force field must not stale active multi/single pick result'
+
+      # Changing active material MUST mark result stale and block lifetime recompute
+      st[:material_id] = 'mdf_18'
+      Luciansvon::StressTest::PanelDialog.send(:mark_result_stale_if_needed!, nil)
+      assert st[:result_stale], 'Material change must invalidate previous result'
+      assert_nil Luciansvon::StressTest::PanelDialog.send(:recompute_lifetime_for_active_result)
+    ensure
+      prev.each { |k, v| st[k] = v }
+      Luciansvon::StressTest::PanelDialog.send(:sync_legacy_single_picks!)
+    end
+  end
+
+  def test_report_yellow_caution_and_constitutive_model_labels
+    Dir.mktmpdir do |dir|
+      pdf_path = File.join(dir, 'caution_wood.pdf')
+      html_path = File.join(dir, 'caution_wood.html')
+      payload = {
+        'part_name' => 'Ambalan Jati',
+        'source' => 'sketchup',
+        'dimensions_mm' => { 'panjang' => 800, 'lebar' => 250, 'tebal' => 20 },
+        'material' => {
+          'name' => 'Kayu Jati (Kering Udara)',
+          'category' => 'solid_wood',
+          'grain_direction' => 'x',
+          'elastic_modulus_mpa' => 12_000.0,
+          'bending_strength_mpa' => 90.0,
+          'source' => 'Wood Handbook',
+          'builtin' => true
+        },
+        'support_label' => 'Kanan-Kiri',
+        'load_label' => 'Tengah',
+        'force_n' => 980.67,
+        'gravity_enabled' => true,
+        'summary' => {
+          'max_von_mises_mpa' => 22.5,
+          'max_displacement_mm' => 4.2,
+          'min_displacement_z_mm' => -4.2,
+          'min_safety_factor' => 1.25,
+          'safety_factor_limit_mpa' => 90.0,
+          'status_aman' => 'AMAN',
+          'buckling_factor' => 2.40,
+          'min_joint_safety_factor' => 1.45
+        },
+        'parts_summary' => [
+          {
+            'id' => 'part-1',
+            'name' => 'Ambalan Jati',
+            'material_name' => 'Kayu Jati',
+            'grain_axis_used' => 'Sumbu Lokal X',
+            'max_von_mises_mpa' => 22.5,
+            'max_displacement_mm' => 4.2,
+            'min_safety_factor' => 1.25,
+            'status_aman' => 'AMAN'
+          },
+          {
+            'id' => 'part-2',
+            'name' => 'Kaki Baja',
+            'material_name' => 'Besi Kotak',
+            'max_von_mises_mpa' => 12.0,
+            'max_displacement_mm' => 0.4,
+            'min_safety_factor' => 19.5,
+            'status_aman' => 'AMAN'
+          }
+        ],
+        'equilibrium_error_percent' => 0.02
+      }
+
+      pdf_res = Luciansvon::StressTest::ReportStore.export(payload: payload.merge('format' => 'pdf'), path: pdf_path)
+      html_res = Luciansvon::StressTest::ReportStore.export(payload: payload.merge('format' => 'html'), path: html_path)
+      assert pdf_res[:ok], pdf_res[:message]
+      assert html_res[:ok], html_res[:message]
+
+      pdf_txt = File.binread(pdf_path)
+      html_txt = File.read(html_path, encoding: 'UTF-8')
+      assert_includes pdf_txt, 'STATUS: HATI-HATI'
+      assert_includes pdf_txt, 'Ortotropik Serat Kayu'
+      assert_includes html_txt, 'class="status caution"'
+      assert_includes html_txt, 'HATI-HATI'
+      assert_includes html_txt, 'Ortotropik Serat Kayu'
+      assert_includes html_txt, 'Sumbu Lokal X'
+      assert_includes html_txt, 'Faktor Tekuk Elastis'
+    end
+  end
+
+  def test_stl_extracts_outer_polygon_plus_holes_and_tiny_unit_hint
+    Dir.mktmpdir do |dir|
+      # Watertight frame 2x2x0.5 m exported in meters (tiny < 5 mm in STL units) + hollow cutout box check
+      # First test tiny unit hint via simple 2x2x0.5 box STL
+      stl_path = File.join(dir, 'tiny_meter_box.stl')
+      v = [
+        [0, 0, 0], [2, 0, 0], [2, 2, 0], [0, 2, 0],
+        [0, 0, 0.5], [2, 0, 0.5], [2, 2, 0.5], [0, 2, 0.5]
+      ]
+      tris = [
+        [0, 2, 1], [0, 3, 2],
+        [4, 5, 6], [4, 6, 7],
+        [0, 1, 5], [0, 5, 4],
+        [1, 2, 6], [1, 6, 5],
+        [2, 3, 7], [2, 7, 6],
+        [3, 0, 4], [3, 4, 7]
+      ]
+      stl_lines = ["solid tiny"]
+      tris.each do |a, b, c|
+        stl_lines << "facet normal 0 0 0"
+        stl_lines << "  outer loop"
+        [v[a], v[b], v[c]].each { |px, py, pz| stl_lines << "    vertex #{px} #{py} #{pz}" }
+        stl_lines << "  endloop"
+        stl_lines << "endfacet"
+      end
+      stl_lines << "endsolid tiny"
+      File.write(stl_path, stl_lines.join("\n"))
+
+      loaded = Luciansvon::StressTest::StlReader.load(stl_path)
+      refute_nil loaded[:unit_hint], 'Expected STL < 5mm warning hint'
+      assert_includes loaded[:unit_hint], 'kecil'
+
+      # Verify multi-loop hole extraction directly on an annular top face triangulated ring
+      verts_ring = [
+        [0.0, 0.0, 10.0], [100.0, 0.0, 10.0], [100.0, 100.0, 10.0], [0.0, 100.0, 10.0],
+        [25.0, 25.0, 10.0], [75.0, 25.0, 10.0], [75.0, 75.0, 10.0], [25.0, 75.0, 10.0]
+      ]
+      tris_ring = [
+        [0, 1, 5], [0, 5, 4],
+        [1, 2, 6], [1, 6, 5],
+        [2, 3, 7], [2, 7, 6],
+        [3, 0, 4], [3, 4, 7]
+      ]
+      outer, holes = Luciansvon::StressTest::StlReader.send(
+        :extract_cluster_boundary_loops,
+        verts_ring,
+        tris_ring,
+        (0...tris_ring.length).to_a,
+        [0.0, 0.0, 1.0]
+      )
+      assert_equal 4, outer.length
+      assert_equal 1, holes.length
+      _c, outer_a = Luciansvon::StressTest::SolidExporter.polygon_centroid_and_area(outer)
+      _hc, hole_a = Luciansvon::StressTest::SolidExporter.polygon_centroid_and_area(holes[0])
+      assert_in_delta 10_000.0, outer_a, 1.0
+      assert_in_delta 2_500.0, hole_a, 1.0
+    end
+  end
+
+  def test_rotated_local_axes_dimensions_and_twin_part_spatial_pick_resolution
+    # 45-degree rotated 400 x 80 x 20 mm bar in XY plane
+    ang = Math::PI / 4.0
+    c = Math.cos(ang)
+    s = Math.sin(ang)
+    local_axes = [[c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0]]
+    verts = []
+    [0.0, 400.0].each do |lx|
+      [0.0, 80.0].each do |ly|
+        [0.0, 20.0].each do |lz|
+          verts << [lx * c - ly * s, lx * s + ly * c, lz]
+        end
+      end
+    end
+    dims = Luciansvon::StressTest::SolidExporter.compute_dimensions_mm(verts, local_axes: local_axes)
+    assert_in_delta 400.0, dims[:panjang], 0.1
+    assert_in_delta 80.0, dims[:lebar], 0.1
+    assert_in_delta 20.0, dims[:tebal], 0.1
+
+    # Two identical component instances sharing inner face entity_pid 'twin-face'
+    parts = [
+      {
+        id: 'part-1',
+        pid: 1001,
+        name: 'Kaki Kiri',
+        bbox_mm: { min: [0.0, 0.0, 0.0], max: [40.0, 40.0, 700.0] },
+        pickable_faces: [{ id: 'part-1-f1', entity_pid: 'twin-face' }],
+        pickable_edges: []
+      },
+      {
+        id: 'part-2',
+        pid: 1002,
+        name: 'Kaki Kanan',
+        bbox_mm: { min: [560.0, 0.0, 0.0], max: [600.0, 40.0, 700.0] },
+        pickable_faces: [{ id: 'part-2-f1', entity_pid: 'twin-face' }],
+        pickable_edges: []
+      }
+    ]
+    pick_right = {
+      owner_pid: 9000,
+      entity_type: 'Face',
+      entity_pid: 'twin-face',
+      polygon_mm: [[560.0, 0.0, 0.0], [600.0, 0.0, 0.0], [600.0, 40.0, 0.0], [560.0, 40.0, 0.0]],
+      plane_normal: [0.0, 0.0, -1.0]
+    }
+    resolved = Luciansvon::StressTest::SolidExporter.find_pick_part_id(pick_right, parts)
+    assert_equal 'part-2', resolved, 'Twin component instances must resolve spatially by centroid to part-2'
+  end
 end

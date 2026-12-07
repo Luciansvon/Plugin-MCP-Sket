@@ -857,6 +857,7 @@ fn recomputes_lifetime_instantly_without_fea_solver() {
         k_def_sc2: Some(0.75),
         ultimate_strength_mpa: Some(72.0),
         grain_direction: None,
+        local_axes: None,
     };
     let dry_req = RecomputeLifetimeInput {
         material: custom_mat.clone(),
@@ -2162,5 +2163,320 @@ fn verifies_sliver_beveled_curved_frame_meshes_fast_without_timeout() {
         res.solver_info.runtime_ms < 20_000,
         "Expected sliver-beveled frame solve < 20s, took {} ms",
         res.solver_info.runtime_ms
+    );
+}
+
+#[test]
+fn detects_buckling_on_slender_mdf_column_even_when_static_sf_appears_safe() {
+    let mdf = MaterialInput {
+        id: "mdf_18".to_string(),
+        name: "MDF 18 mm".to_string(),
+        elastic_modulus_mpa: 2400.0,
+        poisson_ratio: 0.25,
+        bending_strength_mpa: 20.0,
+        density_kg_m3: Some(720.0),
+        category: Some("fibreboard".to_string()),
+        ..Default::default()
+    };
+
+    let input = AnalyzeStressInput {
+        case_id: Some("BUCKLING-SLENDER-MDF".to_string()),
+        solver_dir: None,
+        geometry: make_box_geometry(500.0, 12.0, 1800.0, [0.0, 0.0, 0.0]),
+        material: mdf,
+        constraints: vec![ConstraintInput {
+            id: "fix_base".to_string(),
+            constraint_type: "fixed".to_string(),
+            label: Some("Dasar Kolom".to_string()),
+            part_id: None,
+            polygon_mm: vec![[0.0, 0.0, 0.0], [500.0, 0.0, 0.0], [500.0, 12.0, 0.0], [0.0, 12.0, 0.0]],
+            holes_mm: vec![],
+            plane_normal: [0.0, 0.0, -1.0],
+            selection_tolerance_mm: 0.5,
+        }],
+        loads: vec![LoadInput {
+            id: "top_axial".to_string(),
+            entity_type: "Face".to_string(),
+            label: Some("Tekanan Atas".to_string()),
+            part_id: None,
+            force_n: 500.0,
+            direction_vector: [0.0, 0.0, -1.0],
+            segment_mm: None,
+            polygon_mm: Some(vec![
+                [0.0, 0.0, 1800.0],
+                [500.0, 0.0, 1800.0],
+                [500.0, 12.0, 1800.0],
+                [0.0, 12.0, 1800.0],
+            ]),
+            holes_mm: vec![],
+            plane_normal: Some([0.0, 0.0, 1.0]),
+            selection_tolerance_mm: 0.5,
+        }],
+        gravity: Default::default(),
+        mesh_options: MeshOptionsInput::default(),
+        solver_options: SolverOptionsInput::default(),
+        parts: vec![],
+        joints: vec![],
+        lifetime_options: None,
+    };
+
+    let res = match solve(&dummy_request(Command::AnalyzeStress(Box::new(input)))) {
+        Outcome::Succeeded {
+            result: JobResult::StressAnalysis(r),
+        } => r,
+        other => panic!("Expected slender MDF column buckling solve to succeed, got {other:?}"),
+    };
+    let b_sf = res
+        .summary
+        .buckling_factor
+        .expect("Expected buckling_factor for 500x12x1800 column");
+    assert!(
+        b_sf > 0.10 && b_sf < 0.65,
+        "Expected Euler buckling factor ~0.28 for 500x12x1800 MDF under 500N, got {b_sf}"
+    );
+    assert_eq!(res.summary.status_aman, "KRITIS");
+    assert!(res.summary.min_safety_factor < 1.0);
+    assert!(
+        res.warnings.iter().any(|w| w.to_lowercase().contains("tekuk")),
+        "Expected buckling warning in {:?}",
+        res.warnings
+    );
+}
+
+#[test]
+fn detects_knockdown_joint_pullout_on_cantilever_shelf_and_flags_critical() {
+    let mut parts = vec![
+        AssemblyPartInput {
+            id: "wall".to_string(),
+            name: "Dinding Samping".to_string(),
+            geometry: make_box_geometry(24.0, 380.0, 300.0, [0.0, 0.0, 0.0]),
+            material: wood_material(),
+        },
+        AssemblyPartInput {
+            id: "shelf".to_string(),
+            name: "Rak Kantilever".to_string(),
+            geometry: make_box_geometry(250.0, 380.0, 18.0, [24.0, 0.0, 180.0]),
+            material: wood_material(),
+        },
+    ];
+    for p in &mut parts {
+        p.material.category = Some("engineered_wood".to_string());
+    }
+
+    let input = AnalyzeStressInput {
+        case_id: Some("LJOINT-KNOCKDOWN-PULLOUT".to_string()),
+        solver_dir: None,
+        geometry: SurfaceGeometryInput::default(),
+        material: MaterialInput::default(),
+        constraints: vec![ConstraintInput {
+            id: "fix_wall_bot".to_string(),
+            constraint_type: "fixed".to_string(),
+            label: None,
+            part_id: Some("wall".to_string()),
+            polygon_mm: vec![[0.0, 0.0, 0.0], [24.0, 0.0, 0.0], [24.0, 380.0, 0.0], [0.0, 380.0, 0.0]],
+            holes_mm: vec![],
+            plane_normal: [0.0, 0.0, -1.0],
+            selection_tolerance_mm: 0.5,
+        }],
+        loads: vec![LoadInput {
+            id: "shelf_tip".to_string(),
+            entity_type: "Edge".to_string(),
+            label: None,
+            part_id: Some("shelf".to_string()),
+            force_n: 300.0,
+            direction_vector: [0.0, 0.0, -1.0],
+            segment_mm: Some([[274.0, 0.0, 198.0], [274.0, 380.0, 198.0]]),
+            polygon_mm: None,
+            holes_mm: vec![],
+            plane_normal: None,
+            selection_tolerance_mm: 0.5,
+        }],
+        gravity: Default::default(),
+        mesh_options: MeshOptionsInput::default(),
+        solver_options: SolverOptionsInput::default(),
+        parts,
+        joints: vec![JointInput {
+            id: "joint_kd_l".to_string(),
+            part_a_id: "shelf".to_string(),
+            part_b_id: "wall".to_string(),
+            mode: "knockdown".to_string(),
+            contact_points_mm: vec![[24.0, 100.0, 189.0], [24.0, 280.0, 189.0]],
+            contact_normal: Some([-1.0, 0.0, 0.0]),
+            area_mm2: Some(380.0 * 18.0),
+            gap_mm: Some(0.0),
+            tolerance_mm: 1.5,
+        }],
+        lifetime_options: None,
+    };
+
+    let res = match solve(&dummy_request(Command::AnalyzeStress(Box::new(input)))) {
+        Outcome::Succeeded {
+            result: JobResult::StressAnalysis(r),
+        } => r,
+        other => panic!("Expected knockdown cantilever joint solve to succeed, got {other:?}"),
+    };
+    let j_sf = res
+        .summary
+        .min_joint_safety_factor
+        .expect("Expected min_joint_safety_factor on assembly");
+    assert!(
+        j_sf < 1.0,
+        "Expected knockdown cantilever pry to flag joint pullout SF < 1.0, got {j_sf}"
+    );
+    assert!(res.summary.min_safety_factor < 1.0);
+    assert_eq!(res.summary.status_aman, "KRITIS");
+    assert!(
+        res.joint_warnings.iter().any(|w| w.to_lowercase().contains("tercabut")),
+        "Expected joint pullout warning in {:?}",
+        res.joint_warnings
+    );
+}
+
+#[test]
+fn applies_local_axes_for_tilted_solid_wood_and_matches_nominal_sf() {
+    let angle = std::f64::consts::FRAC_PI_4;
+    let c = angle.cos();
+    let s = angle.sin();
+    let mut base_geom = make_box_geometry(400.0, 80.0, 20.0, [0.0, 0.0, 0.0]);
+    for v in &mut base_geom.vertices_mm {
+        let [x, y, z] = *v;
+        *v = [x * c - y * s, x * s + y * c, z];
+    }
+
+    let make_input = |grain: &str| {
+        let mut mat = MaterialInput {
+            id: "kayu_jati".to_string(),
+            name: "Kayu Jati".to_string(),
+            elastic_modulus_mpa: 12000.0,
+            poisson_ratio: 0.35,
+            bending_strength_mpa: 90.0,
+            density_kg_m3: Some(650.0),
+            category: Some("solid_wood".to_string()),
+            grain_direction: Some(grain.to_string()),
+            local_axes: Some([[c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0]]),
+            ..Default::default()
+        };
+        mat.grain_direction = Some(grain.to_string());
+        let p0 = [0.0, 0.0, 0.0];
+        let p1 = [-80.0 * s, 80.0 * c, 0.0];
+        let p2 = [-80.0 * s, 80.0 * c, 20.0];
+        let p3 = [0.0, 0.0, 20.0];
+        let tip0 = [400.0 * c, 400.0 * s, 20.0];
+        let tip1 = [400.0 * c - 80.0 * s, 400.0 * s + 80.0 * c, 20.0];
+
+        AnalyzeStressInput {
+            case_id: Some(format!("TILTED-WOOD-{grain}")),
+            solver_dir: None,
+            geometry: base_geom.clone(),
+            material: mat,
+            constraints: vec![ConstraintInput {
+                id: "fix_root".to_string(),
+                constraint_type: "fixed".to_string(),
+                label: None,
+                part_id: None,
+                polygon_mm: vec![p0, p1, p2, p3],
+                holes_mm: vec![],
+                plane_normal: [-c, -s, 0.0],
+                selection_tolerance_mm: 0.5,
+            }],
+            loads: vec![LoadInput {
+                id: "tip".to_string(),
+                entity_type: "Edge".to_string(),
+                label: None,
+                part_id: None,
+                force_n: 300.0,
+                direction_vector: [0.0, 0.0, -1.0],
+                segment_mm: Some([tip0, tip1]),
+                polygon_mm: None,
+                holes_mm: vec![],
+                plane_normal: None,
+                selection_tolerance_mm: 0.5,
+            }],
+            gravity: Default::default(),
+            mesh_options: MeshOptionsInput::default(),
+            solver_options: SolverOptionsInput::default(),
+            parts: vec![],
+            joints: vec![],
+            lifetime_options: None,
+        }
+    };
+
+    let parallel = match solve(&dummy_request(Command::AnalyzeStress(Box::new(make_input("x"))))) {
+        Outcome::Succeeded { result: JobResult::StressAnalysis(r) } => r,
+        other => panic!("Expected tilted parallel wood solve, got {other:?}"),
+    };
+    let cross = match solve(&dummy_request(Command::AnalyzeStress(Box::new(make_input("y"))))) {
+        Outcome::Succeeded { result: JobResult::StressAnalysis(r) } => r,
+        other => panic!("Expected tilted cross-grain wood solve, got {other:?}"),
+    };
+
+    assert_eq!(parallel.parts_summary[0].grain_axis_used.as_deref(), Some("Sumbu Lokal X"));
+    assert_eq!(cross.parts_summary[0].grain_axis_used.as_deref(), Some("Sumbu Lokal Y"));
+    assert!(
+        cross.summary.min_safety_factor < parallel.summary.min_safety_factor * 0.35,
+        "Expected local cross-grain SF ({}) << parallel SF ({})",
+        cross.summary.min_safety_factor,
+        parallel.summary.min_safety_factor
+    );
+    let cross_nom = cross.summary.nominal_safety_factor.unwrap_or(999.0);
+    assert!(
+        cross_nom < parallel.summary.min_safety_factor * 0.5,
+        "Expected cross-grain nominal SF ({cross_nom}) to also reflect orthotropic weakness, vs parallel ({})",
+        parallel.summary.min_safety_factor
+    );
+}
+
+#[test]
+fn evaluates_tempered_glass_using_rankine_tensile_criterion_and_matches_nominal_sf() {
+    let glass = MaterialInput {
+        id: "kaca_tempered".to_string(),
+        name: "Kaca Tempered".to_string(),
+        elastic_modulus_mpa: 70_000.0,
+        poisson_ratio: 0.22,
+        bending_strength_mpa: 120.0,
+        density_kg_m3: Some(2500.0),
+        category: Some("brittle_glass_stone".to_string()),
+        ..Default::default()
+    };
+
+    let input = AnalyzeStressInput {
+        case_id: Some("GLASS-RANKINE-TEST".to_string()),
+        solver_dir: None,
+        geometry: make_box_geometry(400.0, 200.0, 10.0, [0.0, 0.0, 0.0]),
+        material: glass,
+        constraints: vec![make_board_edge_constraint("fix_left", "left", 400.0, 200.0, 10.0)],
+        loads: vec![LoadInput {
+            id: "tip_glass".to_string(),
+            entity_type: "Edge".to_string(),
+            label: None,
+            part_id: None,
+            force_n: 2000.0,
+            direction_vector: [0.0, 0.0, -1.0],
+            segment_mm: Some([[400.0, 0.0, 10.0], [400.0, 200.0, 10.0]]),
+            polygon_mm: None,
+            holes_mm: vec![],
+            plane_normal: None,
+            selection_tolerance_mm: 0.5,
+        }],
+        gravity: Default::default(),
+        mesh_options: MeshOptionsInput::default(),
+        solver_options: SolverOptionsInput::default(),
+        parts: vec![],
+        joints: vec![],
+        lifetime_options: None,
+    };
+
+    let res = match solve(&dummy_request(Command::AnalyzeStress(Box::new(input)))) {
+        Outcome::Succeeded {
+            result: JobResult::StressAnalysis(r),
+        } => r,
+        other => panic!("Expected glass brittle test solve, got {other:?}"),
+    };
+    assert_eq!(res.summary.status_aman, "KRITIS");
+    assert!(res.summary.min_safety_factor < 1.0);
+    let nom = res.summary.nominal_safety_factor.expect("nominal SF present");
+    assert!(
+        nom < 1.0,
+        "Expected nominal_safety_factor ({nom}) to also flag < 1.0 on overloaded glass"
     );
 }
