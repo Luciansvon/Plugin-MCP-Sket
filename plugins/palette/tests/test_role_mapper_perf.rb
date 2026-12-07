@@ -71,7 +71,32 @@ class RoleMapperPerfTest < Minitest::Test
     assert_equal ['family_1'] * 4, assigned.first(4).map { |item| item.fetch('family_id') }
   end
 
+  def test_geometric_twins_within_three_percent_on_large_dims_stay_grouped
+    items = [large_panel('Panel Utama', 1200.0), large_panel('Panel Samping', 1230.0)]
+
+    assert_equal [[0, 1]], Mapper.group_similar_targets(items)
+  end
+
+  def test_geometric_twins_beyond_tolerance_stay_separate
+    items = [large_panel('Panel Utama', 1200.0), large_panel('Panel Samping', 1300.0)]
+
+    assert_equal [[0], [1]], Mapper.group_similar_targets(items)
+  end
+
   private
+
+  def large_panel(name, length)
+    {
+      'name' => name,
+      'definition_name' => '',
+      'tag_name' => '',
+      'definition_id' => '',
+      'dims_mm' => [18.0, 600.0, length],
+      'thickness_mm' => 18.0,
+      'area_sq_m' => 2.0,
+      'face_count' => 6
+    }
+  end
 
   # Referensi O(n²) sebelum indeks bucket, dipakai hanya sebagai oracle uji.
   def legacy_group(items)

@@ -207,25 +207,32 @@ module Luciansvon
           dims = sorted_dims(item)
           next unless dims.length == 3
 
-          # shortcut: tetangga ±1 pada 2 mm hanya menjangkau selisih ~4 mm; naikkan ke bucket bertingkat bila toleransi 3% perlu dipertahankan pada dimensi besar.
-          keys = dims.map { |value| (value / 2.0).round }
-          (-1..1).each do |da|
-            (-1..1).each do |db|
-              (-1..1).each do |dc|
-                buckets[[:dims, [keys[0] + da, keys[1] + db, keys[2] + dc]]] << idx
+          # Grid 16 mm; rentang per sumbu mengikuti toleransi dims_match? (±maks(2 mm, 3%)).
+          # Dua dimensi yang cocok selalu berbagi bucket tanpa menyatukan semua grup.
+          step = 16.0
+          ranges = dims.map do |value|
+            tol = [2.0, 0.03 * value].max
+            ((value - tol) / step).floor..((value + tol) / step).floor
+          end
+          ranges[0].each do |da|
+            ranges[1].each do |db|
+              ranges[2].each do |dc|
+                buckets[[:dims, [da, db, dc]]] << idx
               end
             end
           end
         end
 
         compared = {}
-        buckets.each_value do |indices|
+        buckets.each do |key, indices|
           next if indices.length < 2
 
+          dims_bucket = key.first == :dims
           indices.each_with_index do |i, pos|
             ((pos + 1)...indices.length).each do |other|
               j = indices[other]
               next if find_root.call(i) == find_root.call(j)
+              next if dims_bucket && !dims_match?(sorted_dims(items[i]), sorted_dims(items[j]))
 
               pair_key = i * n + j
               next if compared.key?(pair_key)
