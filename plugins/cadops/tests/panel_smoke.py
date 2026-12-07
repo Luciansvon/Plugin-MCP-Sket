@@ -1,7 +1,8 @@
-"""Check the visual-first CadOps Studio v0.2.0 panel in Chromium/Edge."""
+"""Check the CadOps Studio panel and Ribbon in Chromium/Edge."""
 
 import argparse
 import json
+from copy import deepcopy
 from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
@@ -16,6 +17,7 @@ window.sketchup = {
   panel_ready() { window.cadopsCalls.push(['panel_ready']); },
   set_theme(t) { window.cadopsCalls.push(['set_theme', t]); },
   set_layout_mode(m) { window.cadopsCalls.push(['set_layout_mode', m]); },
+  set_ribbon_height(h) { window.cadopsCalls.push(['set_ribbon_height', h]); },
   set_tab(tab) { window.cadopsCalls.push(['set_tab', tab]); },
   set_component_mode(mode) { window.cadopsCalls.push(['set_component_mode', mode]); },
   update_bevel(json) { window.cadopsCalls.push(['update_bevel', JSON.parse(json)]); },
@@ -39,6 +41,14 @@ PROFILES = [
     {"id": "double_step", "name": "2-Step", "supports_segments": False},
     {"id": "bead", "name": "Bead", "supports_segments": True},
 ]
+
+RIBBON_CHOICES = {
+    "bevel": ("Bevel profile", [profile["name"] for profile in PROFILES], "update_bevel", "profile_id", "bead"),
+    "create": ("Create operation", ["Shell", "Thicken", "Loft"], "update_create", "mode", "loft"),
+    "deform": ("Deform operation", ["Taper", "Bend", "Twist", "Shear", "Stretch"], "update_deform", "mode", "stretch"),
+    "boolean": ("Boolean operation", ["Subtract", "Union", "Intersect", "Split", "Slice"], "update_boolean", "operation", "slice"),
+    "tools": ("Tool", ["Close Hole", "Clean", "Mirror", "Lock BOM"], "update_tools", "action", "lock_bom"),
+}
 
 SAMPLE_STATE = {
     "version": "0.3.0",
@@ -164,6 +174,99 @@ def run_check(browser, width: int, height: int, theme: str, shot_name: str) -> N
     context.close()
 
 
+def ribbon_heights(page):
+    return page.evaluate("window.cadopsCalls.filter(([name]) => name === 'set_ribbon_height').map(([, value]) => value)")
+
+
+def run_ribbon_check(browser, width: int) -> None:
+    context = browser.new_context(viewport={"width": width, "height": 86}, color_scheme="light")
+    page = context.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.add_init_script(HOST_SCRIPT)
+    page.goto(PANEL.as_uri())
+
+    state = deepcopy(SAMPLE_STATE)
+    state.update(theme="light", layout_mode="ribbon", tool_active=False, preflight=None)
+    state["bevel"].update(width_mm=3, height_mm=3)
+    state["inspection"]["target"].update(shared_definition=False, instance_count=1)
+    page.evaluate("state => window.cadopsStudio.render(state)", state)
+    [normal_height] = ribbon_heights(page)
+    assert 46 <= normal_height <= 52, (width, normal_height)
+    page.set_viewport_size({"width": width, "height": normal_height})
+    expect(page.locator("#ribbonContext")).to_be_hidden()
+    expect(page.locator("#ribbonStatusText")).to_have_text("4 edges selected")
+    assert page.locator("#ribbonStatusText").evaluate("node => node.scrollWidth === node.clientWidth")
+    controls = page.locator("#ribbonMode, #ribBevelW, #ribBevelSeg, #ribbonPickBtn, #ribbonStatusText, #ribbonApplyBtn, #ribbonToPanelBtn")
+    for control in controls.all():
+        expect(control).to_be_in_viewport(ratio=1)
+    row_centers = controls.evaluate_all("nodes => nodes.map(node => { const box = node.getBoundingClientRect(); return box.y + box.height / 2; })")
+    assert max(row_centers) - min(row_centers) <= 2, row_centers
+    expect(page.locator("#ribbonProfileGlyph")).to_have_attribute("points", "18.0,2.0 13.9,2.5 10.0,4.1 6.7,6.7 4.1,10.0 2.5,13.9 2.0,18.0")
+    expect(page.locator(".ribbon-value .ribbon-unit")).to_have_text("mm")
+    page.evaluate("state => { window.cadopsStudio.render(state); window.dispatchEvent(new Event('resize')); }", state)
+    assert ribbon_heights(page) == [normal_height]
+    page.screenshot(path=ARTIFACTS / f"ribbon-light-{width}x{normal_height}.png")
+    page.locator("#ribbonPickBtn").click()
+    page.locator("#ribbonApplyBtn").click()
+    page.locator("#ribbonToPanelBtn").click()
+    assert page.evaluate("window.cadopsCalls.slice(-3)") == [["pick_viewport"], ["apply_active"], ["set_layout_mode", "panel"]]
+
+    guarded = deepcopy(SAMPLE_STATE)
+    guarded.update(theme="light", layout_mode="ribbon")
+    page.evaluate("state => window.cadopsStudio.render(state)", guarded)
+    [_, guard_height] = ribbon_heights(page)
+    assert normal_height < guard_height <= 86, (width, guard_height)
+    page.set_viewport_size({"width": width, "height": guard_height})
+    expect(page.locator("#ribbonSharedLabel")).to_have_text("Shared (4x)")
+    expect(page.locator("#ribbonWarningText")).to_have_text("Max safe: 8.1 mm")
+    expect(page.locator("#ribbonFitSafeBtn")).to_be_in_viewport(ratio=1)
+    page.screenshot(path=ARTIFACTS / f"ribbon-guard-light-{width}x{guard_height}.png")
+    page.locator("#ribbonSharedGuard [data-cmode=unique]").click()
+    page.locator("#ribbonFitSafeBtn").click()
+    assert page.evaluate("window.cadopsCalls.slice(-2)") == [
+        ["set_component_mode", "unique"], ["update_bevel", {"width_mm": 8.1, "height_mm": 8.1}]
+    ]
+    page.evaluate("state => window.cadopsStudio.render(state)", state)
+    assert ribbon_heights(page) == [normal_height, guard_height, normal_height]
+
+    page.set_viewport_size({"width": width, "height": 86})
+    guarded["theme"] = "dark"
+    for tab, (name, labels, callback, param, last_choice) in RIBBON_CHOICES.items():
+        guarded["active_tab"] = tab
+        page.evaluate("state => window.cadopsStudio.render(state)", guarded)
+        picker = page.get_by_role("combobox", name=name, exact=True)
+        expect(picker).to_be_in_viewport(ratio=1)
+        expect(page.locator("#ribbonApplyBtn")).to_be_in_viewport(ratio=1)
+        expect(page.locator("#ribbonToPanelBtn")).to_be_in_viewport(ratio=1)
+        assert page.evaluate("document.documentElement.scrollWidth === innerWidth"), (tab, width)
+        actual = picker.locator("option").all_text_contents()
+        assert actual == labels, f"Ribbon {tab} at {width}px: expected {labels!r}, got {actual!r}"
+        if tab == "create":
+            page.screenshot(path=ARTIFACTS / f"ribbon-create-dark-{width}x86.png")
+        if tab == "bevel":
+            page.screenshot(path=ARTIFACTS / f"ribbon-dark-{width}x86.png")
+        picker.press("End")
+        expect(picker).to_have_value(last_choice)
+        assert page.evaluate("window.cadopsCalls.at(-1)") == [callback, {param: last_choice}]
+
+    for tab, settings, control in (
+        ("create", {"mode": "thicken"}, "#ribThickDir"),
+        ("deform", {"mode": "stretch"}, "#ribDefAmt"),
+        ("boolean", {"operation": "slice"}, "#ribSlPos"),
+        ("tools", {"action": "mirror"}, "#ribMirAx"),
+    ):
+        guarded["active_tab"] = tab
+        guarded[tab].update(settings)
+        page.evaluate("state => window.cadopsStudio.render(state)", guarded)
+        expect(page.locator(control)).to_be_in_viewport(ratio=1)
+        expect(page.locator("#ribbonApplyBtn")).to_be_in_viewport(ratio=1)
+        expect(page.locator("#ribbonToPanelBtn")).to_be_in_viewport(ratio=1)
+        assert page.evaluate("document.documentElement.scrollWidth === innerWidth"), (tab, width)
+    assert not errors, errors
+    context.close()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--browser", help="Path to Chromium or Edge executable")
@@ -178,21 +281,11 @@ def main() -> None:
         try:
             run_check(browser, 364, 678, "dark", "panel-dark-364x678.png")
             run_check(browser, 364, 678, "light", "panel-light-364x678.png")
-            # Ribbon horizontal layout check
-            ctx = browser.new_context(viewport={"width": 980, "height": 86}, color_scheme="dark")
-            page = ctx.new_page()
-            page.add_init_script(HOST_SCRIPT)
-            page.goto(PANEL.as_uri())
-            s_rib = json.loads(json.dumps(SAMPLE_STATE))
-            s_rib["layout_mode"] = "ribbon"
-            s_rib["active_tab"] = "create"
-            page.evaluate(f"window.cadopsStudio.render({json.dumps(s_rib)})")
-            expect(page.locator("#ribbonBar")).to_be_visible()
-            page.screenshot(path=str(ARTIFACTS / "ribbon-dark-980x86.png"))
-            ctx.close()
+            for width in (980, 760):
+                run_ribbon_check(browser, width)
         finally:
             browser.close()
-    print("CADOPS_PANEL_SMOKE_OK")
+    print("CADOPS_PANEL_SMOKE_OK single-row light Ribbon, dynamic guard height, and all 5 tabs at 760 and 980 px")
 
 
 if __name__ == "__main__":

@@ -29,8 +29,10 @@
   const DIMENSIONS = new Set(["DLI","DAL","DCO","DBA","DOR","DAN","DRA","DDI","DAR"]);
   const RADIAL = new Set(["DRA","DDI","DAR"]);
   const LINEAR = new Set(["DLI","DAL","DCO","DBA"]);
-  const EDIT_TOOLS = new Set(["CO","RO","SC","MI","TR","EX","O","F","CHA","AR","S","X","J","H","BLOCK","DELETE"]);
+  const EDIT_TOOLS = new Set(["CO","RO","SC","MI","EX","O","F","CHA","AR","S","X","J","H","BLOCK","DELETE"]);
   const MIN_TWO = new Set(["F","CHA","J"]);
+  const TEXT_TOOLS = new Set(["T","MT"]);
+  const TRIM_TARGETS = new Set(["line","path"]);
 
   function argument(value, fallback) {
     return value === undefined || value === "" ? fallback : G.calculate(value);
@@ -55,7 +57,11 @@
       if (!this.active) return "Ketik L, DLI, atau perintah lain";
       const { id, items, count, selecting } = this.active;
       const label=COMMON[id][0];
-      if (selecting) return label+" · pilih "+(MIN_TWO.has(id)?"≥2 objek":"objek")+" · Enter untuk lanjut";
+      if (selecting) return label+" · pilih "+(MIN_TWO.has(id)?"≥2 objek":"objek 2D")+" · Lanjut atau Enter";
+      if (this.waitsForText()) return id==="MT" ? "Tulis paragraf · pisahkan baris dengan | · Enter" : "Tulis teks · Enter untuk menaruh";
+      if (TEXT_TOOLS.has(id)) return label+" · klik posisi teks";
+      if (id==="TR" || id==="EX") return label+(this.context.selection().length
+        ? " · klik garis batas" : " · klik bagian garis atau polyline yang dibuang");
       if (this.isDimensionPlacement()) return label+" · klik posisi dimensi";
       if (RADIAL.has(id)) return label+" · klik tepi lingkaran atau busur";
       if (id==="DAN") return label+" · "+["pilih titik sudut","pilih lengan pertama","pilih lengan kedua"][items.length];
@@ -84,6 +90,23 @@
       return Boolean(active && DIMENSIONS.has(active.id) && active.items.length === active.count - 1);
     }
 
+    waitsForText() {
+      const command=this.active;
+      return Boolean(command && TEXT_TOOLS.has(command.id) && command.items.length===1
+        && !command.argumentText && !(this.context.params().note || "").trim());
+    }
+
+    distanceReading(items) {
+      const refs=items.map(item=>D.anchor(item.point,item.hit));
+      const {space,points:[start,end]}=D.measurement(refs,this.context.sheet());
+      const units=this.context.doc().units;
+      const value=D.dimValue(D.lengthBetween(start,end),units)+(units.unit==="in" ? "" : " "+units.unit);
+      const source=space==="model" ? "Model 3D" : space==="projected" ? "Proyeksi model" : "Kertas";
+      const axes=["ΔX","ΔY","ΔZ"];
+      const delta=end.map((n,i)=>axes[i]+" "+D.dimValue(n-start[i],units)).join(" · ");
+      return {value,source,delta};
+    }
+
     dimensionPreview(point) {
       if (!this.isDimensionPlacement()) return [];
       const doc=this.context.doc(), sheet=this.context.sheet();
@@ -97,12 +120,20 @@
 
     preview(point, hit) {
       const command=this.active;
-      if (!command || command.selecting || command.count===0) return [];
+      if (!command || command.selecting || command.count===0 || this.waitsForText()) return [];
       if (command.id==="M") return this.movePreview(point);
       if (this.isDimensionPlacement()) return this.dimensionPreview(point);
       const previous=command.items.at(-1)?.point;
       const items=[...command.items,{point,hit}];
       try {
+        if (command.id==="TR" && !this.context.selection().length) {
+          const cut=this.quickTrim(command,point);
+          return cut ? [{...line(cut.start,cut.end,"06_DIM"),guide:true}] : [];
+        }
+        if (command.id==="DI" && previous) {
+          const {value}=this.distanceReading(items);
+          return [{...line(previous,point,"06_DIM"),guide:true},text(add(G.mix(previous,point,.5),[1,2]),value,2.8,"06_DIM")];
+        }
         if (items.length>=command.count || (command.count===Infinity && items.length>=2)) {
           const marks=this.drawingGeometry(command,items) || this.transformed(command,this.context.selection().slice(0,250),items.map(item=>item.point));
           if (marks) return marks;
@@ -174,7 +205,7 @@
         case "REVCLOUD": return this.cloud(a,b,args[0]);
         case "MT":
         case "T": {
-          const value = argumentText || param.note;
+          const value = argumentText || command.enteredText || param.note;
           if (!value) throw Error("Isi teks setelah perintah atau di kolom Catatan.");
           return value.split(id === "MT" ? "|" : "\n").map((part,i)=>text([a[0],a[1]-i*3.6],part.trim(),2.8,"07_ANNO"));
         }
@@ -265,6 +296,10 @@
     }
     run(raw) {
       const value = raw.trim();
+      if (this.waitsForText()) {
+        if (!value) throw Error("Tulis teks, lalu tekan Enter.");
+        return this.finish(false,{...this.active,enteredText:value});
+      }
       if (!value) return this.active ? this.finish() : this.repeat();
       if (this.active && value.toUpperCase() === "C" && this.active.id === "PL") return this.finish(true);
       if (this.active && (/^[\d@.+\-(]/.test(value))) {
@@ -317,7 +352,7 @@
     }
     pick(point, hit) {
       const command = this.active;
-      if (!command || command.selecting || command.count===0) return;
+      if (!command || command.selecting || command.count===0 || this.waitsForText()) return;
       if (!point.every(Number.isFinite)) throw Error("Titik harus berupa koordinat yang valid.");
       const previous = command.items.at(-1);
       if (previous && dist(previous.point,point) > EPS) this.heading = angle(previous.point,point);
@@ -325,7 +360,7 @@
       const next={point,hit};
       this.validateDimensionPoint(command,next);
       command.items.push(next);
-      if (command.items.length>=command.count) return this.finish();
+      if (command.items.length>=command.count && !this.waitsForText()) return this.finish();
       this.context.refresh();
     }
     canFinishPath() {
@@ -334,6 +369,7 @@
     }
     finish(closed = false, command = this.active) {
       if (!command) return;
+      if (this.waitsForText() && !command.enteredText) throw Error("Tulis teks, lalu tekan Enter.");
       const {id,items,count}=command;
       if (command.selecting) {
         const selection=this.context.selection();
@@ -388,6 +424,8 @@
       switch (id) {
         case "M": return this.moveSelection(sub(b,a));
         case "TR":
+          if (!selected.length) return this.applyQuickTrim(command,sheet,a,write);
+          return this.trim(selected,sheet,items[0],id,write,this.context.pick);
         case "EX": return this.trim(selected,sheet,items[0],id,write,this.context.pick);
         case "O": return this.offset(selected,sheet,a,argument(args[0],param.distance || 5),write);
         case "F":
@@ -407,13 +445,11 @@
         case "X": return this.explode(selected,sheet,write);
         case "J": return this.join(selected,sheet,write);
         case "DI": {
-          const refs=items.map(item=>D.anchor(item.point,item.hit));
-          const {space,points:[start,end]}=D.measurement(refs,sheet);
-          const axes=["ΔX","ΔY","ΔZ"];
-          const delta=end.map((n,i)=>axes[i]+" "+D.dimValue(n-start[i],doc.units)).join(" · ");
-          const suffix=doc.units.unit==="in" ? "" : " "+doc.units.unit;
-          const source=space==="model" ? "Model 3D" : space==="projected" ? "Proyeksi model" : "Kertas";
-          return this.context.note("Jarak "+D.dimValue(D.lengthBetween(start,end),doc.units)+suffix+" · "+source+" · "+delta);
+          const {value,source,delta}=this.distanceReading(items);
+          const headline="Jarak "+value+" · "+source;
+          this.context.note(headline+" · "+delta);
+          this.context.reportDistance?.(headline);
+          return;
         }
         case "AA": {
           const sum=selected.length ? G.area(selected)
@@ -533,6 +569,55 @@
       heading.split("|").slice(0,cols).forEach((word,i)=>marks.push(text([x0+(x1-x0)*i/cols+1,y1-3],word.trim(),2.1)));
       return marks;
     }
+    quickTrim(command, point) {
+      const sheet=this.context.sheet();
+      const hit=this.context.pick?.(point,item=>item.editId && !item.fill && TRIM_TARGETS.has(item.kind)
+        && !sheet.layers[item.layer]?.locked);
+      const target=hit && sheet.marks.find(mark=>mark.id===hit.item.editId);
+      if (!target) return null;
+      const points=G.shapePoints(target);
+      const location=G.pathLocation(points,point);
+      if (!location) return null;
+      const {segment,t}=location, [a,b]=points.slice(segment,segment+2);
+      const index=this.context.drawingIndex?.();
+      if (command.cut?.target!==target || command.cut.segment!==segment || command.cut.index!==index) {
+        const bounds=G.bounds(line(a,b,target.layer));
+        const edges=index?.search(bounds) ?? sheet.marks;
+        const cuts=[0,1];
+        for (const edge of edges) {
+          if (edge===target || edge.editId===target.id || edge.fill || edge.dimensionId || !TRIM_TARGETS.has(edge.kind)) continue;
+          const edgePoints=G.shapePoints(edge);
+          for (let i=1;i<edgePoints.length;i++) {
+            const intersection=G.intersection(a,b,edgePoints[i-1],edgePoints[i]);
+            if (intersection && intersection.t>EPS && intersection.t<1-EPS) cuts.push(intersection.t);
+          }
+        }
+        cuts.sort((x,y)=>x-y);
+        command.cut={target,segment,index,cuts};
+      }
+      const {cuts}=command.cut;
+      if (cuts.length===2) return null;
+      const endIndex=cuts.findIndex((cut,i)=>i>0 && cut>=t);
+      const high=cuts[endIndex<0 ? cuts.length-1 : endIndex];
+      const low=cuts[endIndex<0 ? cuts.length-2 : endIndex-1];
+      return {target,points,segment,low,high,start:G.mix(a,b,low),end:G.mix(a,b,high)};
+    }
+
+    applyQuickTrim(command,sheet,point,write) {
+      const cut=this.quickTrim(command,point);
+      if (!cut) throw Error("Klik bagian garis atau polyline 2D yang dipotong garis lain.");
+      const {target,points,segment,low,high,start,end}=cut;
+      const before=points.slice(0,segment+1), after=points.slice(segment+1);
+      if (low>EPS) before.push(start);
+      if (high<1-EPS) after.unshift(end);
+      const pieces=target.closed ? [after.concat(before.slice(1))] : [before,after];
+      const result=pieces.filter(piece=>piece.length>1).map((piece,i)=>{
+        const shape=target.kind==="line" ? {a:piece[0],b:piece[1]} : {points:piece,closed:false};
+        return {...target,...shape,id:i===0 ? target.id : D.uid()};
+      });
+      return this.edit([target],sheet,()=>result,"TR",write);
+    }
+
     trim(selected,sheet,pick,id,write,pickAt) {
       this.requireSelection(selected);
       const target = selected[0];

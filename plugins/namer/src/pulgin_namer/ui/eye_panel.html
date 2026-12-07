@@ -60,10 +60,7 @@
           </div>
 
           <div class="quick-actions">
-            <button id="hover-card-btn" class="action-pill" type="button" aria-pressed="true">Sembunyikan Kartu</button>
             <button id="isolate-btn" class="action-pill" type="button" aria-pressed="false">Isolasi Pilihan</button>
-            <button id="unnamed-hl-btn" class="action-pill" type="button" aria-pressed="false">Sorot Tanpa Nama</button>
-            <button id="heatmap-btn" class="action-pill" type="button" aria-pressed="false">Peta Tebal Papan</button>
             <button id="unhide-deep-btn" class="action-pill action-accent" type="button">Tampilkan Semua</button>
           </div>
 
@@ -92,21 +89,29 @@
             </div>
           </div>
 
-          <div class="slots-bar" aria-label="Simpanan setelan tampilan">
-            <span class="slots-label">Setelan:</span>
-            <div id="preset-slots" class="slots-grid"></div>
-          </div>
-
-          <form id="preset-rename-form" class="preset-rename-form" hidden>
-            <input id="preset-rename-input" type="text" maxlength="32" placeholder="Nama setelan baru" aria-label="Nama setelan baru">
-            <button class="inline-save-btn" type="submit">Simpan</button>
-            <button id="preset-rename-cancel" class="inline-cancel-btn" type="button">Batal</button>
-          </form>
-
-          <div id="ab-section" class="ab-section" hidden>
-            <span class="slots-label">Opsi Desain A/B:</span>
-            <div id="ab-list" class="ab-list"></div>
-          </div>
+          <details id="display-settings" class="disclosure">
+            <summary>Setelan tampilan</summary>
+            <div class="disclosure-body">
+              <div class="quick-actions">
+                <button id="hover-card-btn" class="action-pill" type="button" aria-pressed="true">Sembunyikan Kartu</button>
+                <button id="unnamed-hl-btn" class="action-pill" type="button" aria-pressed="false">Sorot Tanpa Nama</button>
+                <button id="heatmap-btn" class="action-pill" type="button" aria-pressed="false">Peta Tebal Papan</button>
+              </div>
+              <div class="slots-bar" aria-label="Simpanan setelan tampilan">
+                <span class="slots-label">Setelan:</span>
+                <div id="preset-slots" class="slots-grid"></div>
+              </div>
+              <form id="preset-rename-form" class="preset-rename-form" hidden>
+                <input id="preset-rename-input" type="text" maxlength="32" placeholder="Nama setelan baru" aria-label="Nama setelan baru">
+                <button class="inline-save-btn" type="submit">Simpan</button>
+                <button id="preset-rename-cancel" class="inline-cancel-btn" type="button">Batal</button>
+              </form>
+              <div id="ab-section" class="ab-section" hidden>
+                <span class="slots-label">Opsi Desain A/B:</span>
+                <div id="ab-list" class="ab-list"></div>
+              </div>
+            </div>
+          </details>
         </div>
 
         <div class="list-meta">
@@ -126,7 +131,6 @@
             <h2>Klik Urut di Layar 3D</h2>
             <span id="seq-badge" class="mini-badge" data-active="false">Siaga</span>
           </div>
-          <p class="card-desc">Tentukan awalan lalu klik objek satu per satu di SketchUp untuk menamai otomatis secara berurutan.</p>
           <div class="form-grid">
             <label class="field">
               <span>Awalan</span>
@@ -142,7 +146,7 @@
             </label>
           </div>
           <div class="card-actions">
-            <button id="seq-start-btn" class="primary-btn" type="button">Mulai Klik Urut di Layar</button>
+            <button id="seq-start-btn" class="primary-btn" type="button">Mulai klik urut</button>
             <button id="seq-stop-btn" class="secondary-btn" type="button" hidden>Hentikan Mode</button>
           </div>
         </div>
@@ -151,7 +155,6 @@
           <div class="card-head">
             <h2>Penamaan Massal Berpola</h2>
           </div>
-          <p class="card-desc">Pilih beberapa grup di SketchUp (bisa di dalam grup yang sedang diedit), lalu ganti nama sekaligus memakai pola otomatis. Token tersedia: [Kategori], [PxLxT], [Urut], [Bahan].</p>
           <div class="form-grid-2">
             <label class="field">
               <span>Kategori</span>
@@ -166,6 +169,10 @@
             <span>Pola Nama</span>
             <input id="batch-pattern" type="text" value="[Kategori]_[PxLxT]_[Urut]" maxlength="80" autocomplete="off">
           </label>
+          <details class="disclosure">
+            <summary>Token pola nama</summary>
+            <p class="card-desc">[Kategori], [PxLxT], [Urut], [Bahan]</p>
+          </details>
           <div class="card-actions">
             <button id="batch-preview-btn" class="secondary-btn" type="button">Pratinjau Pilihan</button>
             <button id="batch-apply-btn" class="primary-btn" type="button">Terapkan ke Pilihan</button>
@@ -175,26 +182,25 @@
           </div>
         </div>
 
-        <div class="card">
-          <div class="card-head">
-            <h2>Sinkron Awalan Nama ke Tag</h2>
+        <details id="tag-sync" class="card disclosure">
+          <summary>Atur Tag dari awalan nama</summary>
+          <div class="disclosure-body">
+            <p class="card-desc">Pintu_01 dipindah ke Tag Pintu.</p>
+            <div class="card-actions">
+              <button id="sync-tags-selection-btn" class="secondary-btn" type="button">Sinkron pilihan</button>
+              <button id="sync-tags-all-btn" class="secondary-btn" type="button">Sinkron seluruh model</button>
+            </div>
           </div>
-          <p class="card-desc">Kelompokkan objek ke Tag SketchUp secara otomatis sesuai awalan nama (contoh: Pintu_01 &rarr; Tag Pintu).</p>
-          <div class="card-actions">
-            <button id="sync-tags-selection-btn" class="secondary-btn" type="button">Sinkron Pilihan</button>
-            <button id="sync-tags-all-btn" class="primary-btn" type="button">Sinkron Semua Model</button>
-          </div>
-        </div>
+        </details>
       </section>
 
       <section id="tab-health" class="tab-page" role="tabpanel" hidden>
         <div class="card">
           <div class="card-head">
-            <h2>Pemeriksa Kerapian Model</h2>
-            <button id="scan-health-btn" class="primary-btn" type="button">Pindai Model</button>
+            <h2>Kerapian model</h2>
+            <button id="scan-health-btn" class="primary-btn" type="button">Pindai model</button>
           </div>
-          <p class="card-desc">Mendeteksi garis/bidang lepas, indikasi bidang terbalik, grup tanpa nama, benda terlalu jauh dari titik pusat, dan skala miring.</p>
-          <div id="health-metrics" class="metrics-grid">
+          <div id="health-metrics" class="metrics-grid" hidden>
             <div class="metric-tile">
               <span class="metric-label">Geometri Lepas</span>
               <strong id="m-loose">-</strong>
@@ -216,28 +222,30 @@
               <strong id="m-scale">-</strong>
             </div>
           </div>
-          <div class="loose-tools">
-            <button id="loose-radar-btn" class="action-pill" type="button" aria-pressed="false">Radar Geometri Lepas</button>
-            <button id="select-loose-btn" class="secondary-btn" type="button">Pilih Lepas</button>
-            <button id="group-loose-btn" class="secondary-btn" type="button">Bungkus Jadi Grup</button>
-          </div>
+          <details id="loose-tools" class="disclosure">
+            <summary>Geometri lepas</summary>
+            <div class="disclosure-body loose-tools">
+              <button id="loose-radar-btn" class="action-pill" type="button" aria-pressed="false">Radar</button>
+              <button id="select-loose-btn" class="secondary-btn" type="button">Pilih lepas</button>
+              <button id="group-loose-btn" class="secondary-btn" type="button">Bungkus jadi grup</button>
+            </div>
+          </details>
         </div>
-        <div class="card">
-          <div class="card-head">
-            <h2>Pencari &amp; Penggabung Grup Kembar</h2>
+        <details id="identical-tools" class="card disclosure">
+          <summary>Grup kembar</summary>
+          <div class="disclosure-body">
+            <p class="card-desc">Pilih satu grup acuan di SketchUp.</p>
+            <div class="card-actions">
+              <button id="find-identical-btn" class="secondary-btn" type="button">Cari grup kembar</button>
+              <button id="merge-identical-btn" class="secondary-btn" type="button">Gabung jadi komponen</button>
+            </div>
+            <p id="identical-status" class="card-desc" role="status" hidden></p>
           </div>
-          <p class="card-desc">Pilih satu grup papan/kaki meja di SketchUp, cari semua salinan kembarnya, lalu gabungkan jadi satu komponen agar file ringan dan daftar potong rapi.</p>
-          <div class="card-actions">
-            <button id="find-identical-btn" class="secondary-btn" type="button">Cari Grup Kembar</button>
-            <button id="merge-identical-btn" class="primary-btn" type="button">Gabung Jadi Komponen</button>
-          </div>
-          <p id="identical-status" class="card-desc" hidden></p>
-        </div>
+        </details>
 
         <div id="health-findings-wrap" class="card" hidden>
           <div class="card-head">
-            <h2>Temuan Masalah</h2>
-            <span id="health-status-pill" class="mini-badge">Perlu Rapikan</span>
+            <h2 id="health-heading" role="status">Temuan</h2>
           </div>
           <ul id="health-findings" class="findings-list"></ul>
         </div>

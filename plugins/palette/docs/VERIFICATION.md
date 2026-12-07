@@ -1,5 +1,9 @@
 # Verifikasi plugin-palleteGen 1.0.0
 
+## Katalog pada ukuran minimum
+
+Uji Chromium menampilkan tombol Muat preset pertama pada 340 × 460 dan 390 × 640 di tema terang dan gelap. Opsi penyimpanan serta pemetaan tetap dapat dibuka dengan keyboard. Uji Ruby 31 kasus dan 498 asersi mencakup penerapan nol perubahan saat slot terkunci. Bukti ada di `.artifacts/ui-fix-2026-12-06/palette/` dari root monorepo.
+
 Verifikasi terbaru (pemetaan luas berimbang, kontrol mode & peran per kelompok, putar slot, pembuat tekstur prosedural `TextureGenerator`, serta pelestarian perbaikan katalog Codex) dijalankan pada 4 Desember 2026. Bukti perbaikan katalog sebelumnya juga tersedia di `.artifacts/catalog-fix/`.
 
 ## Pengujian Terbaru

@@ -4,7 +4,7 @@ Extension untuk SketchUp Desktop 2023+ (Windows) yang menghubungkan asisten AI m
 
 ## Kelola ekosistem dari satu repo
 
-Hub ada di `extension/` dan `server/`. Keenam pengaya ada di `plugins/`. Buat plugin baru langsung di folder itu dengan [template Rust](templates/sketchup-rust-plugin/README.md). [Peta folder dan perintah](docs/Project_Folders_Structure_Blueprint.md)
+Hub ada di `extension/` dan `server/`. Pengaya ada di `plugins/`. Buat plugin baru langsung di folder itu dengan [template Rust](templates/sketchup-rust-plugin/README.md). [Peta folder dan perintah](docs/Project_Folders_Structure_Blueprint.md)
 
 ```powershell
 python scripts/install_ecosystem.py --list
@@ -22,7 +22,7 @@ Untuk sinkronisasi pengaya tertentu, tambahkan `--plugin <nama-folder>` pada ins
    ```
 
 2. Di SketchUp Desktop, buka **Extension Manager → Install Extension** dan pilih paket `SketchUp-MCP-0.7.0.rbz` di folder **dist**.
-3. Buka **Extensions → SketchUp MCP → Open Panel**. Pilih **Balok**, **Silinder**, atau tulis perintah di kolom bawah, lalu klik **Jalankan**.
+3. Buka **Extensions → SketchUp MCP → Buka panel**. Pilih **Balok**, **Silinder**, atau tulis perintah di kolom bawah, lalu klik **Jalankan**.
 
 Target produk adalah SketchUp Desktop 2023+ di Windows. Lihat status uji dan syarat distribusi di [Verifikasi](docs/VERIFICATION.md).
 
@@ -42,10 +42,10 @@ Target produk adalah SketchUp Desktop 2023+ di Windows. Lihat status uji dan sya
 
    Host MCP lain bisa menjalankan perintah yang sama mulai dari `uv`. Gunakan path absolut ke folder `server` di konfigurasi host.
 
-3. Buka model dan klik **MCP nonaktif** di panel untuk menyalakan bridge (atau gunakan **Extensions → SketchUp MCP → Start Bridge**).
+3. Buka model dan klik **MCP nonaktif** di panel untuk mengaktifkan MCP. Menu **Extensions → SketchUp MCP → Aktifkan MCP** membuka koneksi yang sama.
 4. Panggil `get_model_info`, kemudian gunakan `model_id` yang dikembalikan. Saat Anda perlu mengunci model agar AI hanya bisa menilai dan memotret tanpa mengubah geometri, aktifkan tombol **Mode ubah → Hanya lihat** di kanan atas panel.
 
-SketchUp harus terbuka dan bridge aktif selama agent bekerja. PNG viewport tersimpan di **%LOCALAPPDATA%\BimaSketchUpMCP\renders** (maksimal 20 berkas terbaru disimpan otomatis). Gunakan **Undo** SketchUp atau tombol **Batal** di panel untuk membatalkan langkah terakhir. Klik **Contoh** di panel untuk melihat seluruh format perintah cepat.
+SketchUp harus terbuka dan bridge aktif selama agent bekerja. PNG viewport tersimpan di **%LOCALAPPDATA%\BimaSketchUpMCP\renders** (maksimal 20 berkas terbaru disimpan otomatis). Gunakan **Undo** SketchUp atau **Urungkan** di panel untuk mengembalikan langkah terakhir. Klik **Contoh** untuk melihat format perintah.
 
 ## Catatan project
 
@@ -53,6 +53,8 @@ SketchUp harus terbuka dan bridge aktif selama agent bekerja. PNG viewport tersi
 - [Desain panel dan kaca cair biru](DESIGN.md)
 - [Riset arsitektur](docs/RESEARCH.md)
 - [Hasil review Anti-Slop](docs/UI-REVIEW.md)
+- [Standar UI seluruh pengaya](docs/UI-STANDARD.md)
+- [Audit UI seluruh pengaya · 6 Desember 2026](docs/UI-AUDIT-2026-12-06.md)
 - [Kontrak Pengaya Ekosistem Plug-and-Play](docs/ECOSYSTEM-PLUGIN-CONTRACT.md)
 - [Verifikasi](docs/VERIFICATION.md)
 - [Handoff agent](HANDOFF.md)

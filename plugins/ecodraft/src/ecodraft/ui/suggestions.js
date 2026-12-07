@@ -16,7 +16,7 @@
 
     update() {
       const value = this.input.value.trim().toUpperCase();
-      if (!/^[A-Z]+$/.test(value)) { this.hide(); return; }
+      if (this.input.dataset.literal==="true" || !/^[A-Z]+$/.test(value)) { this.hide(); return; }
       this.rows = this.commands
         .map(([code, [label]], order) => {
           const alias = Object.keys(this.aliases).find(word => this.aliases[word] === code && word.startsWith(value));

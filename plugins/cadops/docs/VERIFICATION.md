@@ -1,5 +1,23 @@
 # Bukti Verifikasi CadOps Studio (`plugin-CadOps` v0.3.0)
 
+## Ribbon ringkas dan Profile Preview pada viewport
+
+CadOps dibuka dalam Ribbon terang. Pada uji browser, kontrol kelima tab muat di 760 dan 980 px. Tinggi konten saat normal 46 px dan bertambah sampai 75 px pada skenario pengaman yang diuji. Panel lengkap tetap tersedia lewat `Panel`.
+
+Pada SketchUp `27.0.277`, 13 pemeriksaan UI lulus. `Profile Preview` tampil di kanan bawah viewport saat `Bevel` aktif di Ribbon. Uji mengganti Fillet 3 × 3 mm ke Chamfer 5 × 5 mm, berpindah ke Create dan Panel, lalu membuka dan menutup Ribbon. Semua 46 berkas pemasangan cocok dengan paket uji. Bukti ada di `.artifacts/cadops-ribbon-2026-12-07/desktop-062708-034566/` dari root monorepo. [SketchUp Overlay](https://ruby.sketchup.com/Sketchup/Overlay.html)
+
+### Pratinjau Create, Deform, Boolean, dan Tools
+
+Kartu kanan bawah Ribbon menampilkan diagram skematis dan parameter atau status target dari operasi aktif. Uji langsung di SketchUp `27.0.277` mencakup 17 operasi di empat tab, profil Bevel, dan hilangnya kartu saat beralih ke Panel. Di sesi uji, perubahan parameter tampak pada Shell 8 mm dengan bukaan depan, Twist X −25°, Slice Y 65%, dan Mirror Z. Semua 47 berkas CadOps yang terpasang cocok dengan paket yang diuji. Bukti UI dan log ada di `.artifacts/cadops-tool-previews-2026-12-07/desktop-064214-756610/`.
+
+## Riwayat ukuran jendela Ribbon
+
+Controller membuat jendela tersendiri untuk batas ukuran Ribbon 76–86 px. Uji Ruby memverifikasi pergantian Panel → Ribbon → Panel, batas maksimum, dan pemulihan tab, tema, serta parameter. Uji Chromium membuka pemilih 7 profil, cakupan komponen bersama, dan Fit Safe pada 760 × 86 serta 980 × 86. Dua proses SketchUp 2027 terpisah belum menghasilkan laporan RubyStartup. Bukti Ruby dan Chromium ada di `.artifacts/ui-fix-2026-12-06/cadops/` dari root monorepo.
+
+## Teks opsi Ribbon di SketchUp 2027
+
+Uji browser mereproduksi tiga label Create yang kosong. Pemilih sekarang membaca label katalog operasi serta nama profil Bevel. Uji langsung di SketchUp `27.0.277` merekam masalah pada paket sebelum perubahan dan meluluskan 13 pemeriksaan native di dua ukuran. Shell, Thicken, dan Loft tersedia, dan pemilihan Thicken serta Loft menampilkan kolom yang sesuai. CadOps dimuat ulang setelah semua 45 berkas pemasangan dicocokkan dengan RBZ yang diuji. Lihat `ribbon-options/desktop-115839-264938/` di folder bukti untuk `create-native.png`, `result.json`, dan `install.json`.
+
 Dokumen ini mencatat bukti pengujian nyata untuk **rilis `0.3.0`** (Layout **Opsi C** `Ribbon ⇄ Panel` + Toolbar permanen atas + 5 fitur wajib Gelombang 1: `Close Hole`, `Slice`, `Shell`, `Thicken`, `Loft`).
 
 ## 1. Ringkasan Hasil Uji Otomatis (Offline & Browser)

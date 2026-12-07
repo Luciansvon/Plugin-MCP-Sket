@@ -57,6 +57,8 @@ SOURCE_MEMBERS = (LOADER,) + tuple(
         "tools/boolean_pick_tool.rb",
         "tools/preview_renderer.rb",
         "ui/dialog_controller.rb",
+        "ui/profile_preview_overlay.rb",
+        "ui/tool_preview_content.rb",
         "ui/web/app.js",
         "ui/web/index.html",
         "ui/web/style.css",

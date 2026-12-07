@@ -41,6 +41,7 @@ const panels = {
 
 const catalogHint = document.getElementById('catalog-hint');
 const presetGrid = document.getElementById('preset-grid');
+const paletteOptions = document.getElementById('palette-options');
 const customPresetName = document.getElementById('custom-preset-name');
 const saveCustomBtn = document.getElementById('save-custom-btn');
 
@@ -69,6 +70,12 @@ const snapshotList = document.getElementById('snapshot-list');
 const optAutoGrain = document.getElementById('opt-auto-grain');
 const optUvJitter = document.getElementById('opt-uv-jitter');
 const optContinuousGrain = document.getElementById('opt-continuous-grain');
+const textureHeading = document.getElementById('texture-heading');
+const pickSlotTexture = document.getElementById('pick-slot-texture');
+const slotTextureMeta = document.getElementById('slot-texture-meta');
+const slotTextureName = document.getElementById('slot-texture-name');
+const slotAutoTint = document.getElementById('slot-auto-tint');
+const clearSlotTexture = document.getElementById('clear-slot-texture');
 const genTexPattern = document.getElementById('gen-tex-pattern');
 const btnGenTexture = document.getElementById('btn-gen-texture');
 const prodFilterBar = document.getElementById('prod-filter-bar');
@@ -167,6 +174,7 @@ function changeView(next) {
     button.setAttribute('aria-selected', String(active));
   });
   editor.scrollTop = 0;
+  paletteOptions.open = false;
   resultEl.hidden = true;
   updateButtons();
 }
@@ -230,15 +238,30 @@ function swapSlotWithNext(roleKey) {
   renderMoodboardMatches();
 }
 
+function renderActiveSlot() {
+  const role = ROLES.find((item) => item.key === activeRole);
+  const slot = slots[activeRole];
+  activeSlotLabel.textContent = role.label;
+  textureHeading.textContent = 'Tekstur slot ' + role.label;
+  pickSlotTexture.textContent = slot.texturePath ? 'Ganti file' : 'Pilih file';
+  slotTextureMeta.hidden = !slot.texturePath;
+  slotTextureName.textContent = slot.filename || slot.texturePath;
+  slotTextureName.title = slot.texturePath;
+  slotAutoTint.checked = slot.autoTint;
+  slotStrip.querySelectorAll('.slot-card').forEach((card) => {
+    const active = card.dataset.role === activeRole;
+    card.classList.toggle('is-active', active);
+    card.querySelector('.slot-role-btn').setAttribute('aria-pressed', String(active));
+  });
+}
+
 function renderSlotStrip() {
   slotStrip.textContent = '';
-  const activeDef = ROLES.find((r) => r.key === activeRole) || ROLES[0];
-  activeSlotLabel.textContent = activeDef.short;
-
   ROLES.forEach((role) => {
     const data = slots[role.key];
     const card = document.createElement('div');
-    card.className = 'slot-card' + (activeRole === role.key ? ' is-active' : '');
+    card.className = 'slot-card';
+    card.dataset.role = role.key;
 
     const roleBtn = document.createElement('button');
     roleBtn.type = 'button';
@@ -249,7 +272,7 @@ function renderSlotStrip() {
       activeRole = role.key;
       singleHex = data.hex;
       syncBaseColor(data.hex);
-      renderSlotStrip();
+      renderActiveSlot();
       renderMoodboardMatches();
       updateButtons();
     });
@@ -266,6 +289,7 @@ function renderSlotStrip() {
       syncBaseColor(data.hex);
       hexEl.textContent = data.hex;
       nuanceAnchorColors = null;
+      renderActiveSlot();
       updatePreview();
       renderMoodboardMatches();
       updateButtons();
@@ -297,54 +321,11 @@ function renderSlotStrip() {
     swapBtn.setAttribute('aria-label', 'Tukar ' + role.label);
     swapBtn.addEventListener('click', () => swapSlotWithNext(role.key));
 
-    const texBtn = document.createElement('button');
-    texBtn.type = 'button';
-    texBtn.className = 'slot-mini-btn';
-    texBtn.textContent = data.texturePath ? 'Ganti' : 'Tekstur';
-    texBtn.title = 'Pilih file JPG/PNG/SKM';
-    texBtn.addEventListener('click', () => {
-      callBridge('pick_texture', role.key);
-    });
-
     actions.append(lockBtn, swapBtn);
-    card.append(roleBtn, colorInput, hexEl, actions, texBtn);
-
-    if (data.texturePath) {
-      const texRow = document.createElement('div');
-      texRow.className = 'slot-tex-meta';
-      const texName = document.createElement('span');
-      texName.className = 'slot-tex-name';
-      texName.textContent = data.filename || data.texturePath;
-      texName.title = data.texturePath;
-
-      const tintLabel = document.createElement('label');
-      tintLabel.className = 'toggle-inline';
-      const tintCb = document.createElement('input');
-      tintCb.type = 'checkbox';
-      tintCb.checked = data.autoTint;
-      tintCb.addEventListener('change', () => {
-        data.autoTint = tintCb.checked;
-      });
-      tintLabel.append(tintCb, document.createTextNode('Tint'));
-
-      const clearTex = document.createElement('button');
-      clearTex.type = 'button';
-      clearTex.className = 'btn-link';
-      clearTex.textContent = '×';
-      clearTex.title = 'Hapus tekstur';
-      clearTex.addEventListener('click', () => {
-        data.texturePath = '';
-        data.filename = '';
-        data.autoTint = false;
-        renderSlotStrip();
-      });
-
-      texRow.append(texName, tintLabel, clearTex);
-      card.append(texRow);
-    }
-
+    card.append(roleBtn, colorInput, hexEl, actions);
     slotStrip.append(card);
   });
+  renderActiveSlot();
 }
 
 function makeSwatch(presetName, hex) {
@@ -387,7 +368,7 @@ function makeCard(preset, custom) {
   loadBtn.setAttribute('aria-label', 'Muat palet ' + preset.name);
   loadBtn.addEventListener('click', () => {
     loadPresetIntoSlots(preset.colors);
-    showResult(true, 'Palet "' + preset.name + '" dimuat ke 4 slot.');
+    showResult(true, 'Palet ' + preset.name + ' dimuat.');
   });
   actions.append(loadBtn);
   if (custom) {
@@ -420,10 +401,8 @@ function renderPresetGrid() {
   presetGrid.textContent = '';
   customPresets.forEach((preset) => presetGrid.append(makeCard(preset, true)));
   builtInPresets.forEach((preset) => presetGrid.append(makeCard(preset, false)));
-  const count = customPresets.length + builtInPresets.length;
-  catalogHint.textContent = count
-    ? 'Klik Muat untuk 4 slot, atau pilih 1 warna dari ' + count + ' palet.'
-    : 'Katalog preset belum tersedia.';
+  catalogHint.hidden = customPresets.length + builtInPresets.length > 0;
+  catalogHint.textContent = 'Katalog preset belum tersedia.';
 }
 
 function renderSnapshots(list) {
@@ -956,12 +935,10 @@ window.PaletteCraft = {
       optDetectSpecial.checked = mappingOptions.detect_special;
     }
     const targets = Array.isArray(state.targets) ? state.targets : [];
-    targetName.hidden = !state.target && targets.length === 0;
-    if (targets.length > 1) {
-      targetName.textContent = (state.target ? state.target.name + ' + ' + (targets.length - 1) + ' lainnya' : targets.length + ' objek terpilih');
-    } else {
-      targetName.textContent = state.target ? state.target.name : '';
-    }
+    const name = targets.length <= 1 && state.target ? state.target.name : '';
+    targetName.textContent = name;
+    targetName.title = name;
+    targetName.hidden = !name;
 
     rolePreview.textContent = '';
     const rp = state.role_preview || {};
@@ -975,7 +952,9 @@ window.PaletteCraft = {
     });
 
     selectionDot.classList.toggle('active', state.status === 'ready');
-    selectionMessage.textContent = state.summary || messages[state.status] || messages.selection_required;
+    const summary = state.summary || messages[state.status] || messages.selection_required;
+    const prefix = name + ' · ';
+    selectionMessage.textContent = name && summary.startsWith(prefix) ? summary.slice(prefix.length) : summary;
     renderFamilyMapping(state);
     renderSnapshots(Array.isArray(state.snapshots) ? state.snapshots : currentSnapshots);
     updateButtons();
@@ -1207,6 +1186,14 @@ optDetectSpecial.addEventListener('change', () => {
 
 btnGenTexture.addEventListener('click', () => {
   callBridge('generate_slot_texture', activeRole, genTexPattern.value, slots[activeRole].hex.toUpperCase());
+});
+
+pickSlotTexture.addEventListener('click', () => callBridge('pick_texture', activeRole));
+slotAutoTint.addEventListener('change', () => { slots[activeRole].autoTint = slotAutoTint.checked; });
+clearSlotTexture.addEventListener('click', () => {
+  Object.assign(slots[activeRole], { texturePath: '', filename: '', sizeMm: 0, autoTint: false });
+  renderActiveSlot();
+  pickSlotTexture.focus();
 });
 
 document.querySelectorAll('[data-grain]').forEach((btn) => {

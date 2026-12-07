@@ -151,8 +151,10 @@ class MainAutostartTest < Minitest::Test
   def test_default_load_registers_checked_menu_and_schedules_autostart_timer
     submenu = UI.menu('Extensions').add_submenu('SketchUp MCP')
     assert_equal true, MCP.auto_start_enabled?
-    assert submenu.items.key?('Auto-Start Bridge')
-    assert_equal MF_CHECKED, submenu.validations.fetch('Auto-Start Bridge').call
+    assert submenu.items.key?('Buka panel')
+    assert submenu.items.key?('Aktifkan MCP')
+    assert submenu.items.key?('Matikan MCP')
+    assert_equal MF_CHECKED, submenu.validations.fetch('Mulai MCP otomatis').call
 
     startup_timers = UI.timers.values.select { |entry| entry[:interval] == 0.5 && entry[:repeat] == false }
     refute_empty startup_timers
@@ -178,6 +180,9 @@ class MainAutostartTest < Minitest::Test
       assert_equal false, result
       assert_equal false, MCP.bridge_running?
       assert_empty UI.messages
+
+      UI.menu('Extensions').add_submenu('SketchUp MCP').items.fetch('Aktifkan MCP').call
+      assert_equal ['MCP aktif di jendela SketchUp lain. Matikan MCP di jendela itu.'], UI.messages
     ensure
       lock_holder.stop
     end
@@ -185,16 +190,16 @@ class MainAutostartTest < Minitest::Test
 
   def test_disabling_autostart_persists_preference_and_skips_startup
     submenu = UI.menu('Extensions').add_submenu('SketchUp MCP')
-    submenu.items.fetch('Auto-Start Bridge').call
+    submenu.items.fetch('Mulai MCP otomatis').call
     assert_equal false, MCP.auto_start_enabled?
     assert_equal false, Sketchup.read_default(MCP::PREF_SECTION, MCP::PREF_AUTO_START, true)
-    assert_equal MF_UNCHECKED, submenu.validations.fetch('Auto-Start Bridge').call
+    assert_equal MF_UNCHECKED, submenu.validations.fetch('Mulai MCP otomatis').call
 
     assert_equal false, MCP.auto_start_bridge!
     assert_equal false, MCP.bridge_running?
     refute File.exist?(File.join(@state_dir, 'bridge.json'))
 
-    submenu.items.fetch('Auto-Start Bridge').call
+    submenu.items.fetch('Mulai MCP otomatis').call
     assert_equal true, MCP.auto_start_enabled?
     assert_equal true, MCP.bridge_running?
   end

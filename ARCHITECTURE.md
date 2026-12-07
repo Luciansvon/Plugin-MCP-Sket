@@ -19,7 +19,7 @@ Targetnya SketchUp Desktop 2023+ di Windows (dukungan penuh impor `.glb` bawaan 
 | `search_3d_assets`, `import_3d_asset` | Cari model 3D lintas Poly Haven, Poly Pizza, Sketchfab, dan folder lokal, kemas `.gltf` menjadi `.glb`, lalu impor ke SketchUp. |
 | `search_textures`, `apply_external_texture` | Cari dan unduh paket tekstur PBR CC0 dari Poly Haven atau ambientCG, buat material PBR skala milimeter, lalu pasang ke grup opsional. |
 | `get_selection`, `select_group` | Baca grup yang sedang dipilih pengguna di layar SketchUp atau sorot grup tertentu. |
-| `set_camera`, `render_view`, `push_render_preview` | Atur kamera, ekspor pratinjau cepat PNG, atau kirim progres serta gambar pratinjau langsung ke tab **Preview** di panel SketchUp. |
+| `set_camera`, `render_view`, `push_render_preview` | Atur kamera, ekspor pratinjau cepat PNG, atau kirim progres serta gambar ke tab **Pratinjau** di panel SketchUp. |
 | `render_studio_cycles`, `render_studio_gallery` | Render foto fotorealistis fokus produk utama (1 sudut atau galeri multi-sudut: `hero`, `left`, `front`, `detail_chair`, `detail_desk`, `isometric`) memakai **Blender Cycles GPU (`AgX`)** sambil menayangkan progres dan pratinjau langsung di panel. |
 | `undo`, `run_batch` | Batalkan aksi terakhir atau jalankan 1–25 perintah dalam satu langkah Undo (mendukung rujukan `$step_N`). |
 | `list_ecosystem_plugins`, `call_plugin_tool`, `reload_ecosystem_plugins` | Daftarkan, panggil alat, dan muat ulang (*hot-reload*) pengaya SketchUp ekosistem yang terhubung melalui `Registry`. |
@@ -51,7 +51,7 @@ flowchart LR
 
 Ruby API mengubah model aktif dari dalam SketchUp pada main thread. Benchmark dan pengujian bridge dapat berjalan di luar SketchUp. Uji geometri, Undo, dan gambar asli perlu aplikasi SketchUp. [API Ruby resmi](https://ruby.sketchup.com/), [TestUp](https://github.com/SketchUp/testup-2).
 
-Server Python memakai SDK MCP resmi lewat stdio, sehingga host MCP menjalankan server sebagai proses lokal. Extension Ruby menyalakan bridge secara otomatis sebagai bawaan saat SketchUp dibuka (selama opsi **Auto-Start Bridge** aktif), dan pengguna tetap dapat mematikannya atau menyalakannya lagi lewat **MCP aktif** / **MCP nonaktif** di panel maupun **Start Bridge** / **Stop Bridge** di menu. [Spesifikasi transport MCP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports), [SDK MCP Python](https://github.com/modelcontextprotocol/python-sdk).
+Server Python memakai SDK MCP resmi lewat stdio, sehingga host MCP menjalankan server sebagai proses lokal. Opsi **Mulai MCP otomatis** mengaktifkan bridge saat SketchUp dibuka. Pengguna juga dapat menyalakan atau mematikannya melalui tombol status di panel atau **Aktifkan MCP** dan **Matikan MCP** di menu. [Spesifikasi transport MCP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports), [SDK MCP Python](https://github.com/modelcontextprotocol/python-sdk).
 
 ## Kontrak tool
 

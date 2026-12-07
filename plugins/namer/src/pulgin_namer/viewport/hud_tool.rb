@@ -218,27 +218,18 @@ module PulginNamer
         if (drop = @info[:drop_info])
           drop_line = case drop[:status]
                       when :grounded
-                        'Posisi: Menempel rapi'
+                        'Menempel'
                       when :floating
-                        "Posisi: Melayang #{drop[:gap_mm]} mm (tekan D)"
+                        "Melayang #{drop[:gap_mm]} mm"
                       when :below_ground
-                        "Posisi: Tembus #{drop[:gap_mm]} mm (tekan D)"
+                        "Tembus #{drop[:gap_mm]} mm"
                       end
         end
 
         warnings = []
         warnings << 'Skala sumbu tidak seragam' if @info[:non_uniform_scale]
         warnings << 'Ukuran desimal janggal' if @info[:odd_dimension]
-        if @flash_message
-          hint = @flash_message
-        elsif warnings.any?
-          hint = warnings.join(' | ')
-        elsif @sequence_config
-          next_name = Core::Namer.format_sequence(@sequence_config[:prefix], @sequence_config[:index], @sequence_config[:digits])
-          hint = "Klik untuk menamai: #{next_name}"
-        else
-          hint = 'F2/Klik kanan: ganti nama | D: jatuhkan'
-        end
+        hint = @flash_message || (warnings.any? ? warnings.join(' | ') : nil)
 
         draw_card(view, title, dims, context, drop_line, hint, warning: warnings.any?)
       end
@@ -256,10 +247,9 @@ module PulginNamer
 
       def update_status_text
         if @sequence_config
-          next_name = Core::Namer.format_sequence(@sequence_config[:prefix], @sequence_config[:index], @sequence_config[:digits])
-          Sketchup.set_status_text("Sket Namer [Klik Urut]: klik objek untuk menamai #{next_name} (Esc keluar mode).")
+          Sketchup.set_status_text('Klik objek untuk menamai. Esc untuk keluar.')
         else
-          Sketchup.set_status_text('Sket Namer [Sorot 3D]: arahkan kursor, F2/Enter ganti nama, D jatuhkan, klik kanan menu.')
+          Sketchup.set_status_text('F2 atau Enter ganti nama | D jatuhkan | Klik kanan buka menu')
         end
       end
 
@@ -401,7 +391,7 @@ module PulginNamer
 
       def draw_mode_banner(view)
         next_name = Core::Namer.format_sequence(@sequence_config[:prefix], @sequence_config[:index], @sequence_config[:digits])
-        text = "Mode Klik Urut Aktif -> Berikutnya: #{next_name} (Esc keluar)"
+        text = "Klik untuk menamai #{next_name}"
         opts = ObjectFocus.text_options(bold: true, size_px: 14, color: 'white')
         tw, th = ObjectFocus.safe_text_bounds(view, text, opts)
         box_h = [th + 14, 32].max.round

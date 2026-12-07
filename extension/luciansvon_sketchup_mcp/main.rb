@@ -66,9 +66,9 @@ module Luciansvon
         return false unless auto_start_enabled?
         return true if bridge_running?
 
-        port = start_bridge
+        start_bridge
         if Sketchup.respond_to?(:set_status_text)
-          Sketchup.set_status_text("SketchUp MCP bridge aktif di 127.0.0.1:#{port}.")
+          Sketchup.set_status_text('MCP aktif.')
         end
         true
       rescue CommandError => error
@@ -177,44 +177,54 @@ module Luciansvon
         rescue StandardError => error
           stop_bridge
           warn "SketchUp MCP bridge stopped: #{error.class}: #{error.message}"
-          Sketchup.set_status_text('SketchUp MCP bridge stopped. See the Ruby Console.')
+          Sketchup.set_status_text('MCP berhenti. Aktifkan kembali dari menu SketchUp MCP.')
         ensure
           @polling = false
         end
+      end
+
+      def show_menu_error(message, error)
+        warn "SketchUp MCP: #{error.class}: #{error.message}"
+        UI.messagebox(message)
       end
     end
 
     unless file_loaded?(__FILE__)
       menu = UI.menu('Extensions').add_submenu('SketchUp MCP')
-      menu.add_item('Open Panel') do
+      menu.add_item('Buka panel') do
         show_panel
       rescue StandardError => error
-        UI.messagebox("Could not open the SketchUp MCP panel.\n#{error.message}")
+        show_menu_error('Panel gagal dibuka. Coba buka lagi.', error)
       end
-      menu.add_item('Start Bridge') do
-        port = start_bridge
-        Sketchup.set_status_text("SketchUp MCP bridge listening on 127.0.0.1:#{port}.")
+      menu.add_item('Aktifkan MCP') do
+        start_bridge
+        Sketchup.set_status_text('MCP aktif.')
       rescue StandardError => error
-        UI.messagebox("Could not start the SketchUp MCP bridge.\n#{error.message}")
+        message = if error.is_a?(CommandError) && error.code == 'bridge_already_active'
+                    'MCP aktif di jendela SketchUp lain. Matikan MCP di jendela itu.'
+                  else
+                    'MCP gagal diaktifkan. Coba lagi dari menu SketchUp MCP.'
+                  end
+        show_menu_error(message, error)
       end
-      menu.add_item('Stop Bridge') do
+      menu.add_item('Matikan MCP') do
         stop_bridge
-        Sketchup.set_status_text('SketchUp MCP bridge stopped.')
+        Sketchup.set_status_text('MCP nonaktif.')
       rescue StandardError => error
-        UI.messagebox("Could not fully stop the SketchUp MCP bridge.\n#{error.message}")
+        show_menu_error('MCP gagal dihentikan. Coba lagi dari menu SketchUp MCP.', error)
       end
-      auto_item = menu.add_item('Auto-Start Bridge') do
+      auto_item = menu.add_item('Mulai MCP otomatis') do
         enabled = !auto_start_enabled?
         self.auto_start_enabled = enabled
         if enabled && !bridge_running?
           auto_start_bridge!
         elsif Sketchup.respond_to?(:set_status_text)
           Sketchup.set_status_text(
-            enabled ? 'SketchUp MCP auto-start diaktifkan.' : 'SketchUp MCP auto-start dimatikan.'
+            enabled ? 'Mulai MCP otomatis aktif.' : 'Mulai MCP otomatis nonaktif.'
           )
         end
       rescue StandardError => error
-        UI.messagebox("Could not update SketchUp MCP auto-start setting.\n#{error.message}")
+        show_menu_error('Setelan MCP gagal disimpan. Coba lagi.', error)
       end
       if menu.respond_to?(:set_validation_proc) && defined?(MF_CHECKED)
         menu.set_validation_proc(auto_item) { auto_start_enabled? ? MF_CHECKED : MF_UNCHECKED }

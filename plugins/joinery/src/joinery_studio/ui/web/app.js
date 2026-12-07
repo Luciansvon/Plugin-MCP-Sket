@@ -64,14 +64,14 @@
   };
 
   const phases = {
-    idle: ["Belum diperiksa", "Pilih dua grup atau komponen di viewport."],
-    pick_host: ["Pilih penerima", "Klik bagian penerima di viewport."],
-    pick_guest: ["Pilih pasangan", "Klik bagian pasangan di viewport."],
+    idle: ["Pilih 2 komponen", ""],
+    pick_host: ["Klik penerima di model", ""],
+    pick_guest: ["Klik pasangan di model", ""],
     review: ["Pemeriksaan belum selesai", "Pilih ulang kedua bagian di model SketchUp."]
   };
 
   const results = {
-    contact: ["Kontak bidang", "Batas kedua bagian bertemu."],
+    contact: ["Kontak bidang", ""],
     gap: ["Celah kecil", "Dekatkan bidang jika sambungan perlu menempel."],
     overlap: ["Tumpang tindih", "Geser bagian hingga bidang bertemu tanpa saling menembus."],
     separated: ["Terpisah", "Dekatkan kedua bidang, lalu periksa kembali."],
@@ -140,47 +140,13 @@
     if (options.some(([value]) => value === selected)) select.value = selected;
   }
 
-  function selectedFamily() {
-    return kind.querySelector('[aria-pressed="true"]');
-  }
-
-  function paintFamilyButtons() {
-    for (const button of kind.children) diagram.paintSymbol(button.firstElementChild, button.dataset.kind);
-  }
-
   function renderCatalog(types) {
-    const keys = Object.keys(types);
-    catalog.hidden = !keys.length;
+    const families = Object.keys(types).map(id => [id, labelFor(id, kindLabels)]);
+    catalog.hidden = !families.length;
     if (catalog.hidden) return;
-
-    const current = Array.from(kind.children, (button) => button.dataset.kind);
-    if (keys.join(" ") !== current.join(" ")) {
-      kind.replaceChildren(...keys.map((id) => {
-        const button = document.createElement("button");
-        const label = labelFor(id, kindLabels);
-        button.className = "family-button";
-        button.type = "button";
-        button.title = label;
-        button.setAttribute("aria-label", label);
-        button.dataset.kind = id;
-        const icon = document.createElement("canvas");
-        icon.setAttribute("aria-hidden", "true");
-        button.append(icon);
-        return button;
-      }));
-    }
     const available = hasHost("set_joint_type");
-    const focused = kind.contains(document.activeElement);
-    for (const button of kind.children) {
-      const active = button.dataset.kind === joint.kind;
-      button.setAttribute("aria-pressed", String(active));
-      button.tabIndex = (focused ? button === document.activeElement : active) ? 0 : -1;
-      button.disabled = !available;
-    }
-    paintFamilyButtons();
-
-    const familyName = labelFor(joint.kind, kindLabels);
-    write(get("family-heading"), familyName);
+    updateChoices(kind, families, joint.kind);
+    kind.disabled = !available;
     const labels = joint.kind === "dado_rabbet" ? dadoLabels : variantLabels;
     const options = (types[joint.kind] || []).map((value) => [value, labelFor(value, labels)]);
     updateChoices(variant, options, joint.variant);
@@ -359,7 +325,7 @@
       });
       corrections.replaceChildren(...buttons);
       correctionSignature = signature;
-      if (hadFocus) selectedFamily()?.focus();
+      if (hadFocus) kind.focus();
     }
     corrections.hidden = choices.length === 0;
     for (const button of corrections.children) button.removeAttribute("aria-disabled");
@@ -370,7 +336,7 @@
     const scaled = Boolean(scale?.scaled);
     get("joint-scale").hidden = !scaled;
     const hideNormalize = !scaled || !scale.can_normalize || joint.editing || !hasHost("normalize_part_scale");
-    if (hideNormalize && document.activeElement === normalizeScale) selectedFamily()?.focus();
+    if (hideNormalize && document.activeElement === normalizeScale) kind.focus();
     normalizeScale.hidden = hideNormalize;
     normalizeScale.removeAttribute("aria-disabled");
   }
@@ -456,7 +422,7 @@
     panel.dataset.editing = String(!editor.hidden);
     apply.hidden = editor.hidden || !hasHost("apply_joint");
     get("action-buttons").classList.toggle("has-editor", !apply.hidden);
-    write(get("app-mode"), joint.editing ? "Edit sambungan" : editor.hidden ? "Pilih tipe sambungan" : "Pratinjau sambungan");
+    get("app-mode").hidden = !joint.editing;
     write(get("joint-heading"), joint.editing ? "Ukuran sambungan tersimpan" : "Ukuran & validasi");
     write(apply, joint.editing ? "Simpan perubahan" : "Terapkan");
 
@@ -499,21 +465,20 @@
     const guide = guideCatalog.get(state.joint?.kind, state.joint?.variant);
     const expectedOverlap = status === "overlap" && (guide?.overlap || state.joint?.can_apply);
     const [title, help] = pickError ? phases[phase] : expectedOverlap ?
-      ["Bidang bertumpang tindih", "Batas kedua bagian bertemu pada area sambungan."] : results[status] || phases[phase];
+      ["Bidang bertumpang tindih", ""] : results[status] || phases[phase];
 
     const hostCount = updatePart("host", state.host, picking && phase === "pick_host");
     const guestCount = updatePart("guest", state.guest, picking && phase === "pick_guest");
+    get("parts-section").hidden = !picking && hostCount + guestCount === 0;
     write(get("pick-count"), hostCount + guestCount + " dari 2");
 
     inspection.dataset.status = status;
     inspection.dataset.usable = String(Boolean(expectedOverlap && state.joint?.can_apply));
+    get("contact-status").hidden = phase === "idle" && status === "idle" && !details;
     write(get("result-heading"), pickError && phase === "idle" ? "Pilihan belum tersedia" : title);
-    const pickHelp = guide && status === "idle" && {
-      idle: guide.placement,
-      pick_host: `Klik ${guide.host}.`,
-      pick_guest: `Klik ${guide.guest}.`
-    }[phase];
-    write(get("result-detail"), details || pickHelp || help);
+    const detail = get("result-detail");
+    write(detail, details || help);
+    detail.hidden = !detail.textContent;
     gap.hidden = !showGap;
     write(gap, showGap ? (readableGap > 0 && readableGap < 0.01 ? "<0,01 mm" : formatMm(readableGap)) : "");
 
@@ -522,7 +487,7 @@
     reset.disabled = !connected || !state.can_reset;
     range.disabled = !connected;
     start.setAttribute("aria-disabled", String(!connected || Boolean(picking)));
-    const pickLabel = picking ? "Pemilihan aktif" : phase === "review" ? "Pilih ulang" : "Pilih di model";
+    const pickLabel = picking ? "Pemilihan aktif" : phase === "review" ? "Pilih ulang" : "Pilih 2 komponen";
     write(get("pick-label"), pickLabel);
     if ((focused === swap && swap.disabled) || (focused === reset && reset.disabled)) {
       start.focus({ preventScroll: true });
@@ -587,23 +552,10 @@
   range.addEventListener("input", updateRange);
   range.addEventListener("change", () => callHost("set_gap_tolerance_mm", range.valueAsNumber));
 
-  kind.addEventListener("click", (event) => {
-    const button = event.target.closest("button[data-kind]");
-    const id = button?.dataset.kind;
+  kind.addEventListener("change", () => {
+    const id = kind.value;
     const first = joint.types?.[id]?.[0];
     if (first && id !== joint.kind) callHost("set_joint_type", id, first);
-  });
-  kind.addEventListener("keydown", (event) => {
-    const buttons = [...kind.children];
-    const index = buttons.indexOf(event.target);
-    if (index < 0 || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-
-    event.preventDefault();
-    const destination = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 :
-      (index + (event.key === "ArrowLeft" ? -1 : 1) + buttons.length) % buttons.length;
-    buttons[index].tabIndex = -1;
-    buttons[destination].tabIndex = 0;
-    buttons[destination].focus();
   });
   variant.addEventListener("change", () => callHost("set_joint_type", joint.kind, variant.value));
   editor.addEventListener("input", ({ target }) => {
@@ -684,10 +636,7 @@
   } else {
     window.addEventListener("resize", drawDiagram);
   }
-  colorScheme.addEventListener("change", () => {
-    paintFamilyButtons();
-    drawDiagram();
-  });
+  colorScheme.addEventListener("change", drawDiagram);
   window.joineryStudio = { render };
 
   render({

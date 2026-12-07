@@ -53,6 +53,21 @@ h2 { font-size: 17px; letter-spacing: -0.016em; font-weight: 650; }
 .toolbar p { margin-top: 4px; color: var(--secondary); }
 .viewbar { border-bottom: 1px solid var(--divider); padding-top: 5px; padding-bottom: 12px; background: var(--panel); }
 .actions { display: flex; gap: 7px; flex-wrap: wrap; }
+.export-picker { position: relative; }
+.export-choices {
+  position: absolute;
+  z-index: 2;
+  inset: calc(100% + 5px) 0 auto auto;
+  display: grid;
+  gap: 3px;
+  width: max-content;
+  padding: 4px;
+  border: 1px solid var(--divider);
+  border-radius: 10px;
+  background: var(--paper);
+  box-shadow: 0 5px 14px var(--shadow);
+}
+.export-choices button { border-color: transparent; text-align: start; }
 .segments {
   display: flex;
   flex-wrap: wrap;
@@ -161,6 +176,9 @@ figcaption { padding: 3px 10px 8px; color: var(--secondary); font-size: 12px; }
 #sheet-image { position: relative; background: var(--paper); outline: 1px solid var(--control); }
 .piece { display: grid; place-items: center; position: absolute; color: var(--accent); font-size: 11px; overflow: hidden; white-space: nowrap; background: var(--selection); border: 1px solid var(--accent); }
 .hpp { display: block; font-size: clamp(25px, 4vw, 45px); font-weight: 660; letter-spacing: -.045em; margin: 8px 0; overflow-wrap: anywhere; }
+.cost-status .actions:not(:empty) { margin-top: 5px; }
+.cost-status .actions:not(:has(button:not([hidden]))) { display: none; }
+.cost-status button { padding-inline: 8px; }
 .cost-lines { margin-top: 15px; }
 .cost-lines div { display: flex; justify-content: space-between; gap: 8px; border-top: 1px solid var(--divider); padding: 9px 0; }
 .cost-lines dd { font-weight: 550; font-variant-numeric: tabular-nums; }

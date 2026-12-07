@@ -52,6 +52,97 @@ def drag(page, start, end):
     page.mouse.up()
 
 
+def drafting_toolbar(page, output):
+    def blank():
+        page.keyboard.press("Escape")
+        page.evaluate("""() => {
+          const fixtureDoc=structuredClone(fixture);
+          fixtureDoc.sheets[0].views=[];
+          EcoDraft.receive({type:"document",document:fixtureDoc});
+        }""")
+        page.wait_for_function("qaBoard.sheet?.marks.length===0")
+
+    def command(value):
+        entry = page.locator("#command-input")
+        entry.fill(value)
+        entry.press("Enter")
+
+    failures = []
+    blank()
+    for a, b in (("35,195", "160,195"), ("70,180", "70,215"), ("125,180", "125,215")):
+        command("L")
+        command(a)
+        command(b)
+    page.keyboard.press("Escape")
+    page.locator('.tool[data-cmd="TR"]').click()
+    page.mouse.move(*screen(page, [95, 195]))
+    page.screenshot(path=output / "trim-preview.png")
+    page.mouse.click(*screen(page, [95, 195]))
+    spans = page.evaluate("""qaBoard.sheet.marks.filter(m=>m.kind==='line' && m.a[1]===195 && m.b[1]===195)
+      .map(m=>[m.a[0],m.b[0]]).sort((a,b)=>a[0]-b[0])""")
+    if spans != [[35, 70], [125, 160]]:
+        failures.append({"trim": spans, "prompt": page.locator("#command-input").get_attribute("placeholder")})
+
+    blank()
+    for tool, a, b in (("REC", "60,160", "140,200"), ("L", "80,190", "80,210"), ("L", "110,190", "110,210")):
+        command(tool)
+        command(a)
+        command(b)
+    page.keyboard.press("Escape")
+    page.locator('.tool[data-cmd="TR"]').click()
+    page.mouse.click(*screen(page, [95, 200]))
+    outline = page.evaluate("qaBoard.sheet.marks.find(m=>m.kind==='path')")
+    if outline["closed"] or sorted([outline["points"][0], outline["points"][-1]]) != [[80, 200], [110, 200]]:
+        failures.append({"trim_polyline": outline})
+
+    blank()
+    for a, b in (("40,195", "100,195"), ("130,180", "130,215")):
+        command("L")
+        command(a)
+        command(b)
+    page.keyboard.press("Escape")
+    command("EX")
+    proceed = page.locator("#command-continue")
+    if proceed.count() and proceed.is_visible():
+        page.mouse.click(*screen(page, [58, 195]))
+        proceed.click()
+        page.mouse.click(*screen(page, [130, 195]))
+    extended = page.evaluate("qaBoard.sheet.marks.find(m=>m.a[1]===195).b[0]")
+    if extended != 130:
+        failures.append({"extend": extended, "status": page.locator("#state").inner_text()})
+
+    blank()
+    command("L")
+    command("40,220")
+    command("140,220")
+    page.keyboard.press("Escape")
+    page.locator('.tool[data-cmd="DI"]').click()
+    page.mouse.click(*screen(page, [40, 220]))
+    page.mouse.move(*screen(page, [140, 220]))
+    preview = page.locator("#coordinate").inner_text()
+    page.mouse.click(*screen(page, [140, 220]))
+    readout = page.locator("#measurement-readout")
+    if "100,0" not in preview or not readout.count() or not readout.is_visible() or "100,0 mm" not in readout.inner_text():
+        failures.append({"ukur_preview": preview, "ukur_footer": page.locator("#state").inner_text()})
+    page.screenshot(path=output / "measure-paper.png")
+
+    blank()
+    page.locator('.tool[data-cmd="T"]').click()
+    page.mouse.click(*screen(page, [55, 180]))
+    entry_focused = page.locator("#command-input").evaluate("el=>document.activeElement===el")
+    if entry_focused:
+        page.keyboard.type("600 Detail panel")
+        page.keyboard.press("Enter")
+    texts = page.evaluate("qaBoard.sheet.marks.filter(m=>m.kind==='text').map(m=>m.text)")
+    if texts != ["600 Detail panel"]:
+        failures.append({"teks": texts, "editor_fokus": entry_focused, "status": page.locator("#state").inner_text()})
+    page.screenshot(path=output / "text-placement.png")
+    page.keyboard.press("Escape")
+    (output / "drafting-toolbar.json").write_text(json.dumps(failures, ensure_ascii=False, indent=2)+"\n", encoding="utf-8")
+    assert not failures, failures
+    print("ECODRAFT_DRAFTING_TOOLBAR_OK trim clicked segment, extend via Lanjut, live measurement, text click/type/Enter")
+
+
 def draft_interaction(page, output):
     page.evaluate("""()=>{
       const doc=structuredClone(fixture), view=doc.sheets[0].views[0].view;
@@ -281,6 +372,7 @@ def main():
                 assert page.evaluate("EcoDraftKernel.abi_version() === 1")
                 assert page.evaluate("EcoDraftKernel.distance_mm(3, 4, 12)") == 13
                 print("ECODRAFT_WASM_OK packaged Rust exports active in the panel")
+            drafting_toolbar(page,args.output)
             draft_interaction(page,args.output)
             saved=manual_interaction(page,args.output)
             assert not errors, errors

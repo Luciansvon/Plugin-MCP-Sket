@@ -11,7 +11,7 @@ Jalankan dari folder EcoDraft.
 | Simpan/buka, validasi, dan pembatalan worker | ruby tests/test_store.rb |
 | Browser dengan callback yang meniru SketchUp | uv run --with playwright python tests/panel_smoke.py --output .artifacts/panel |
 | Bangun paket | python scripts/build_rbz.py |
-| Ukur isi PDF, DXF, SVG, dan PNG melalui worker dalam RBZ | python tests/artifact_smoke.py --rbz dist/ecodraft-0.2.7-windows-x64.rbz --output .artifacts/artifacts |
+| Ukur isi PDF, DXF, SVG, dan PNG melalui worker dalam RBZ | python tests/artifact_smoke.py --rbz dist/ecodraft-0.3.2-windows-x64.rbz --output .artifacts/artifacts |
 | Uji seleksi, pratinjau, dan penempatan manual memakai geometri worker | uv run --with playwright python tests/panel_interaction.py --worker PATH_KE_WORKER_RBZ.exe --output .artifacts/interaction |
 | Benchmark viewport Hybrid, zoom, edit, dimensi, dan sorotan | uv run --with playwright python tests/panel_performance.py --cpu --output .artifacts/performance.json |
 
@@ -20,6 +20,8 @@ Uji artefak memakai pypdf untuk membaca operator vektor dan teks PDF. Pemeriksaa
 Setelah menambahkan target `wasm32-unknown-unknown` dan membuat RBZ, ekstrak paket ke folder uji. `panel_smoke.py` dan `panel_interaction.py` menerima `--panel` menunjuk ke `ecodraft/ui/index.html` dari paket. Untuk `panel_interaction.py`, gunakan juga `--worker` menunjuk ke `.exe` dalam `ecodraft/bin` dan `--require-kernel`. Uji memeriksa bahwa panel memanggil fungsi Rust, skala dan posisi tampak turunan mengikuti tampak induk, serta tautan bertahan saat proyek dibuka ulang.
 
 ## SketchUp Desktop
+
+`tests/sketchup/drafting_probe.rb` menguji Trim, Ukur, Dimensi, dan Teks di HtmlDialog pada model uji yang dibuat melalui Hub. Skrip membutuhkan satu viewport Atas pada 1:5 dari panel berukuran 600 × 350 × 18 mm. Buat fixture melalui MCP `new_model`, `create_box` bernama `EcoDraft Uji 600`, `draft_start`, lalu tunggu `draft_job_status`. Panggil `EcoDraftDraftingProbe.run` dengan direktori bukti dan persistent ID grup fixture dari SketchUp. Laporan JSON menyimpan versi CEF, ukuran pada layar, dan geometri hasil. Tutup tab uji melalui MCP `close_model` setelah bukti tersimpan.
 
 ```powershell
 .\tests\sketchup\run_native.ps1 -Evidence .artifacts/native-2027

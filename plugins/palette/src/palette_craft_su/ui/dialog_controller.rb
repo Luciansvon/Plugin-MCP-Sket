@@ -242,13 +242,16 @@ module Luciansvon
         outcome = MaterialEngine.apply_palette(model, targets, spec)
         applied = outcome.fetch('applied_count', 0)
         skipped = outcome.fetch('skipped_locked', 0)
-        message = if applied.zero? && skipped.positive?
-                    'Seluruh target sedang terkunci di slot palet.'
-                  elsif outcome['status'] == 'unchanged'
-                    'Palet ini sudah terpasang pada seluruh target.'
+        if applied.zero? && skipped.positive?
+          report(false, 'Buka kunci slot palet, lalu terapkan lagi.')
+          return
+        end
+
+        scope = skipped.positive? ? "#{applied} target. #{skipped} target dengan slot terkunci dilewati." : "#{applied} target."
+        message = if outcome['status'] == 'unchanged'
+                    "Palet sudah terpasang pada #{scope}"
                   else
-                    extra = skipped.positive? ? " (#{skipped} target slot terkunci dilewati)" : ''
-                    "Palet diterapkan ke #{applied} target#{extra}. Gunakan Undo untuk membatalkan."
+                    "Palet diterapkan ke #{scope}"
                   end
         report(true, message)
       rescue MaterialEngine::InputError => error

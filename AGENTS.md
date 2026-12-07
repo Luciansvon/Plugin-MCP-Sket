@@ -8,6 +8,7 @@ Baca [arsitektur](ARCHITECTURE.md) untuk scope dan kontrak antarproses. Keputusa
 - Panggilan SketchUp Ruby API wajib berjalan di main thread. Validasi input Ruby dan bungkus tiap perubahan geometri atau material dalam satu operasi Undo.
 - Bridge hanya mengikat `127.0.0.1`, menyala otomatis secara bawaan saat SketchUp dibuka (tetap dapat dimatikan atau dinyalakan manual lewat menu/panel), dan memeriksa token sesi. Keluaran render ditulis ke folder yang dipilih extension.
 - Sertakan bukti dari log uji, hasil audit, atau paket build. Bedakan uji di luar aplikasi dan uji SketchUp Desktop.
+- Terapkan [Standar UI Ekosistem](docs/UI-STANDARD.md) saat menambah atau mengubah antarmuka Hub, pengaya, dan template. Setiap teks baru harus membantu tindakan, keputusan, status, atau pemulihan. Sertakan bukti tampilan pada ukuran awal dan minimum dialog.
 
 ## Audit dan Pengujian Standar
 

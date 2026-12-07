@@ -1,5 +1,9 @@
 # Verifikasi Joinery Studio
 
+## Pemilih jenis dan urutan pemilihan part
+
+Uji Chromium memakai katalog Ruby dan callback tiruan. Pemilih keyboard membuka 8 jenis dan 24 skema. Panel menampilkan arahan pemilihan sesuai peran, jarak kontak, validasi, serta tindakan koreksi. Bukti awal 344 × 568, minimum 304 × 350, dan laporan editor ada di `.artifacts/ui-fix-2026-12-06/joinery/` dari root monorepo.
+
 ## Rilis 0.2.1 pada 5 Desember 2026
 
 | Pemeriksaan | Hasil dan bukti |

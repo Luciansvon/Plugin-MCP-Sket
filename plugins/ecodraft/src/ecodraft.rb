@@ -7,7 +7,7 @@ module BimaPlugin_ecodraft
   remove_const(:NAME) if const_defined?(:NAME, false)
   remove_const(:VERSION) if const_defined?(:VERSION, false)
   NAME = "EcoDraft"
-  VERSION = '0.3.1'
+  VERSION = '0.3.2'
 
   unless file_loaded?(__FILE__)
     extension = SketchupExtension.new(NAME, 'ecodraft/main')

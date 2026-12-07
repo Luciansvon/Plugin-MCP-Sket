@@ -1,3 +1,15 @@
+# Verifikasi EcoDraft 0.3.2
+
+Uji 7 Desember 2026 memakai SketchUp Desktop 27.0.277 dan RBZ Windows x64. MCP membuat tab uji berisi panel 600 × 350 × 18 mm, menyiapkan satu lembar A3 pada 1:5, lalu membuka EcoDraft. Regresi akhir juga menjalankan input di HtmlDialog SketchUp dengan CEF 149. Tab uji ditutup lewat MCP dan model kerja kembali aktif.
+
+| Uji | Hasil | Bukti di `.artifacts/ecodraft-drafting-live` |
+| --- | --- | --- |
+| Reproduksi 0.3.1 | Klik Trim meninggalkan garis utuh pada tahap seleksi. Ukur menampilkan hasil di status bawah setelah titik kedua. Klik Teks menghasilkan pesan untuk mengisi Catatan dan tidak memfokuskan input teks. | `baseline-interaction/drafting-toolbar.json` |
+| Trim dan Extend | Di SketchUp, klik ruas tengah membuang bagian di antara batas X70 dan X125. Ruas yang tersisa membentang X35–70 dan X125–160. Uji paket juga memotong polyline tertutup, menampilkan pratinjau, dan memakai Lanjut untuk Extend. | `native-drafting.json`, `release-interaction.log` |
+| Ukur, dimensi, dan teks | HtmlDialog asli menampilkan 600,0 mm sebelum dan sesudah klik kedua pada tampak 1:5. Dimensi mencatat 600,0. Klik Teks membuka input dan menaruh `Panel uji 600`. Kedua label terbaca di PDF dari dokumen uji. | `native-drafting.json`, `native-drafting.pdf`, `release-evidence.json` |
+| Katalog dan ekspor | 84 pemeriksaan perintah, OSNAP, dan regresi lolos. Ke-52 entri katalog diuji dari paket di Edge. PDF isometri memuat 600,0 dan R20,0 dengan panah radius pada kurva. | `tool-audit-after.log`, `release-panel.log`, `artifacts.log` |
+| Instalasi dan ekosistem | 25 berkas instalasi cocok byte per byte dengan RBZ. `DEV_CHECK_PIPELINE_OK` tercatat. Uji browser Joinery dilewati karena Node Playwright belum tersedia. | `install.log`, `mcp-after.log`, `mcp-restored.log`, `shared-check.log` |
+
 # Verifikasi EcoDraft 0.3.1
 
 Uji 6 Desember 2026 memakai REA SketchUp LayOut 2027 dan AutoCAD 2026, paket Windows x64 `dist/ecodraft-0.3.1-windows-x64.rbz` (25 berkas, SHA-256 `9f5183661f617ab556f9681f4ae17bcf639574674a687f3acaebcbf512d12f12`), dan SketchUp Desktop `27.0.277`. Bukti disimpan di `.artifacts/ecodraft-v031` pada root monorepo.

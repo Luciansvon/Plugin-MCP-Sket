@@ -298,41 +298,17 @@ main > :not([hidden]) ~ :not([hidden]) { margin-top: 8px; }
   background: var(--paper);
 }
 
-.family-strip {
-  display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
-  gap: 2px;
-  padding: 4px 5px;
-  border-bottom: 1px solid var(--line);
-}
-
-.family-button {
-  min-width: 0;
-  min-height: 31px;
-  padding: 2px;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  color: var(--muted);
-  background: transparent;
-}
-
-.family-button:hover:enabled { background: var(--canvas); }
-.family-button[aria-pressed="true"] { color: var(--accent); background: var(--selected-row); border-color: var(--surface-line); }
-.family-button canvas { width: 22px; height: 22px; pointer-events: none; }
-
 .family-selection {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
   min-height: 34px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 3px 7px 3px 9px;
+  gap: 3px 8px;
+  padding: 6px 8px;
 }
 
-.family-selection h2 { line-height: 1.2; }
+.family-selection label { color: var(--muted); font-size: 11px; }
 .family-selection select {
   min-width: 0;
-  max-width: 52%;
   min-height: 26px;
   padding: 2px 3px 2px 6px;
   border: 1px solid var(--surface-line);
@@ -792,7 +768,6 @@ input[type="range"]:disabled { opacity: .55; }
   .part[aria-current="step"] { border-inline-start: 3px solid Highlight; }
   .primary-button { border-color: ButtonText; }
   .toggle-button[aria-pressed="true"] { border-color: Highlight; color: Highlight; }
-  .family-button[aria-pressed="true"] { border-color: Highlight; color: Highlight; }
   .measure input.has-compact-readout:not(:focus):not([aria-invalid="true"]) { color: FieldText; }
   .measure-readout { display: none; }
 }

@@ -69,7 +69,7 @@ def run_panel_smoke(uv: str, projects: Projects) -> None:
         if not script.is_file():
             continue
         flags: list[str] = []
-        if name in {"hub", "cadops", "palette"}:
+        if name in {"hub", "bom", "cadops", "palette", "stress-test", "sket-cnc"}:
             if browser is None:
                 print(f"\n=== [SKIP: {name} Panel Smoke] Chromium/Edge tidak ditemukan ===")
                 continue

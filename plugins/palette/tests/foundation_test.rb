@@ -176,6 +176,25 @@ class FoundationTest < Minitest::Test
     Sketchup::Face.new(pts, normal, area_sq_in: w * h)
   end
 
+  def test_panel_reports_when_locked_slots_prevent_palette_application
+    @model.selection.replace([@group])
+    _controller, dialog = open_dialog
+    revision = payload(dialog, 'receiveSelection').fetch('revision')
+    previous_material = @group.material
+    slots = %w[primary secondary accent detail].to_h do |role|
+      [role, { 'hex' => '#243D44', 'locked' => true }]
+    end
+
+    dialog.callbacks.fetch('apply_palette').call(nil, revision, JSON.generate('slots' => slots))
+
+    result = payload(dialog, 'receiveResult')
+    assert_equal false, result.fetch('ok')
+    assert_equal 'Buka kunci slot palet, lalu terapkan lagi.', result.fetch('message')
+    assert_same previous_material, @group.material
+  ensure
+    dialog&.close
+  end
+
   def test_loader_registers_expected_entry_point_once_with_v1
     load File.expand_path('../src/palette_craft_su.rb', __dir__)
     assert_equal 1, Sketchup.registered_extensions.length

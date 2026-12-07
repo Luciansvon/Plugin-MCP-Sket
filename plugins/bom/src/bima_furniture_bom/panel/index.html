@@ -11,15 +11,15 @@
   <header class="toolbar">
     <div>
       <h1>BOM Workshop</h1>
-      <p id="model-label">Membaca pilihan SketchUp</p>
+      <p id="model-label" hidden></p>
     </div>
     <div class="actions" aria-label="Sumber data">
-      <button id="scan-selection" type="button">Pindai pilihan</button>
+      <button id="scan-selection" type="button" class="primary">Pindai pilihan</button>
       <button id="scan-model" type="button">Pindai model</button>
     </div>
   </header>
 
-  <div class="viewbar">
+  <div id="report-toolbar" class="viewbar" hidden>
     <nav class="segments" aria-label="Dokumen BOM">
       <button type="button" data-view="cutlist" aria-controls="cutlist" aria-pressed="true">Potong</button>
       <button type="button" data-view="finishes" aria-controls="finishes" aria-pressed="false">Finishing</button>
@@ -28,7 +28,13 @@
     </nav>
     <div class="actions">
       <button id="save" type="button" disabled>Simpan setelan</button>
-      <button id="export" type="button" disabled>Ekspor CSV</button>
+      <div id="export-picker" class="export-picker">
+        <button id="export" type="button" aria-expanded="false" aria-controls="export-choices" disabled>Ekspor CSV <span aria-hidden="true">▾</span></button>
+        <div id="export-choices" class="export-choices" role="group" aria-label="Dokumen CSV" hidden>
+          <button id="export-current" type="button"></button>
+          <button id="export-quotation" type="button" hidden>CSV penawaran</button>
+        </div>
+      </div>
     </div>
   </div>
   <output id="notice" class="notice" aria-live="polite" hidden></output>
@@ -37,7 +43,7 @@
     <ul id="warning-list"></ul>
   </details>
 
-  <main>
+  <main hidden>
     <section id="cutlist" class="split" aria-label="Daftar potong">
       <div class="workspace">
         <div class="section-head"><h2>Daftar potong</h2><span id="part-count" class="muted"></span></div>
@@ -135,27 +141,31 @@
 
     <section id="costs" class="split" aria-label="Biaya dan upah" hidden>
       <div class="workspace">
-        <div class="section-head"><h2>Estimasi HPP &amp; Penawaran</h2></div>
-        <output id="hpp" class="hpp">Belum dihitung</output>
-        <p id="cost-status" class="muted"></p>
+        <div class="section-head"><h2>Estimasi HPP</h2></div>
+        <output id="hpp" class="hpp">—</output>
+        <div id="cost-status" class="cost-status muted" hidden>
+          <span id="cost-status-text" role="status"></span>
+          <div class="actions">
+            <button id="fill-prices" type="button" hidden>Isi harga bahan</button>
+            <button id="fill-rates" type="button" hidden>Isi tarif upah</button>
+            <button id="review-warnings" type="button" hidden>Lihat peringatan</button>
+          </div>
+        </div>
         <dl class="cost-lines">
-          <div><dt>Total belanja</dt><dd id="purchase-total">Belum dihitung</dd></div>
-          <div><dt>Total upah</dt><dd id="labor-total">Belum dihitung</dd></div>
+          <div><dt>Total belanja</dt><dd id="purchase-total">—</dd></div>
+          <div><dt>Total upah</dt><dd id="labor-total">—</dd></div>
         </dl>
         <div class="quote-card">
-          <div class="section-head">
-            <div><h3>Estimasi Harga Jual (RAB)</h3><p class="muted">Modal + margin keuntungan + biaya tambahan</p></div>
-            <button id="export-quotation" type="button" disabled>Ekspor Penawaran (CSV)</button>
-          </div>
-          <output id="selling-price" class="selling-price">Belum dihitung</output>
+          <h3>Estimasi Harga Jual (RAB)</h3>
+          <output id="selling-price" class="selling-price">—</output>
           <dl class="cost-lines">
-            <div><dt>Keuntungan</dt><dd id="margin-amount">Rp0</dd></div>
+            <div><dt>Keuntungan</dt><dd id="margin-amount">—</dd></div>
             <div><dt>Biaya tambahan (ongkir/pasang)</dt><dd id="extra-amount">Rp0</dd></div>
           </dl>
         </div>
       </div>
       <aside class="inspector" aria-labelledby="labor-title">
-        <div class="section-head"><div><h2 id="labor-title">Tarif upah &amp; Margin</h2><p class="muted">Borongan &amp; target jual</p></div></div>
+        <div class="section-head"><h2 id="labor-title">Tarif upah &amp; margin</h2></div>
         <form id="rates-form">
           <label class="rate">Potong panel (Rp/part)<input name="cut" type="number" min="0" max="1000000000" step="1"></label>
           <label class="rate">Tempel HPL (Rp/m²)<input name="finish" type="number" min="0" max="1000000000" step="1"></label>

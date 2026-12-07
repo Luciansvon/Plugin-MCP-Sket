@@ -10,9 +10,15 @@ const shoppingForm = byId("shopping-form");
 const ratesForm = byId("rates-form");
 const canvas = byId("panel-image");
 const segments = document.querySelector(".segments");
+const main = document.querySelector("main");
+const exportButton = byId("export");
+const exportChoices = byId("export-choices");
+const exportLabels = {
+  cutlist: "CSV daftar potong", finishes: "CSV finishing", shopping: "CSV belanja", costs: "CSV biaya"
+};
 const edgeNames = ["left", "right", "top", "bottom"];
 const formatSize = (x, y) => sizeFormat.format(x) + " × " + sizeFormat.format(y);
-const formatPrice = (value) => value == null ? "Isi harga atau tarif" : rupiah.format(value);
+const formatPrice = (value) => value == null ? "—" : rupiah.format(value);
 
 let report;
 let selectedId;
@@ -35,10 +41,18 @@ function hasHost() {
   return typeof window.sketchup?.bom_command === "function";
 }
 
+function setExportOpen(open) {
+  exportChoices.hidden = !open;
+  exportButton.setAttribute("aria-expanded", String(open));
+}
+
 function setActions() {
   const busy = pending !== null;
-  const editable = !busy && !stale && Boolean(report);
-  document.querySelector("main").setAttribute("aria-busy", String(busy));
+  const hasReport = Boolean(report);
+  const editable = !busy && !stale && hasReport;
+  byId("report-toolbar").hidden = !hasReport;
+  main.hidden = !hasReport;
+  main.setAttribute("aria-busy", String(busy));
   byId("scan-selection").disabled = busy || !hasHost();
   byId("scan-model").disabled = busy || !hasHost();
   byId("save").disabled = !editable || !dirty;
@@ -46,11 +60,12 @@ function setActions() {
     cutlist: report.parts.length, finishes: report.finishes.length,
     shopping: report.shopping.length, costs: report.costs.hpp != null
   }[selectedView];
-  byId("export").disabled = !editable || !exportable;
+  exportButton.disabled = !editable || !exportable;
+  if (exportButton.disabled) setExportOpen(false);
+  byId("export-current").textContent = exportLabels[selectedView];
+  byId("export-quotation").hidden = selectedView !== "costs";
   const focusBtn = byId("focus-part");
   if (focusBtn) focusBtn.disabled = !editable || !selectedPart();
-  const quoteBtn = byId("export-quotation");
-  if (quoteBtn) quoteBtn.disabled = !editable || report.costs.hpp == null;
   for (const form of [partForm, shoppingForm, ratesForm]) {
     form.querySelector("button[type='submit']").disabled = !editable;
   }
@@ -141,14 +156,14 @@ function request(action, data = {}, formKey = null) {
   const id = ++sequence;
   pending = id;
   pendingForm = formKey;
-  if (action === "scan") setNotice("Memindai grup dan komponen…");
+  if (action === "scan") setNotice(data.scope === "model" ? "Memindai model terlihat…" : "Memindai pilihan…");
   setActions();
   try {
     window.sketchup.bom_command(JSON.stringify({ id, action, data }));
   } catch {
     pending = null;
     pendingForm = null;
-    setNotice("Panel gagal mengirim permintaan ke SketchUp.", true);
+    setNotice("Buka ulang BOM Workshop untuk menghubungkan panel.", true);
     setActions();
   }
 }
@@ -228,8 +243,8 @@ function renderParts() {
   visibleTable("parts-table", "cutlist-empty", parts.length);
   byId("cutlist-empty").textContent = report.scope === "selection"
     ? "Pilih grup atau komponen panel di SketchUp, lalu pindai pilihan."
-    : "Belum ada grup atau komponen panel terlihat di model.";
-  byId("part-count").textContent = qtyFormat.format(parts.reduce((sum, part) => sum + part.qty, 0)) + " panel";
+    : "Tampilkan panel di SketchUp, lalu pindai model lagi.";
+  byId("part-count").textContent = parts.length ? qtyFormat.format(parts.reduce((sum, part) => sum + part.qty, 0)) + " panel" : "";
   if (!selectedPart()) selectedId = parts[0]?.ids[0];
 
   rows("part-rows", parts, (row, part) => {
@@ -460,24 +475,41 @@ function renderSheet() {
   if (effFill) effFill.style.width = Math.max(0, Math.min(100, Number(sheet.efficiency_pct || 0))) + "%";
 }
 
+function missingPrice() {
+  return report.shopping.find(({ price, buy }) => price == null && buy > 0);
+}
+
+function missingRate() {
+  return report.costs.labor_lines.find(({ rate }) => rate == null);
+}
+
 function renderCosts() {
   const costs = report.costs;
-  byId("hpp").textContent = costs.hpp == null ? "HPP belum lengkap" : rupiah.format(costs.hpp);
+  byId("hpp").textContent = formatPrice(costs.hpp);
   byId("purchase-total").textContent = formatPrice(costs.materials);
   byId("labor-total").textContent = formatPrice(costs.labor);
-  byId("selling-price").textContent = costs.selling_price == null ? "Lengkapi HPP dulu" : rupiah.format(costs.selling_price);
-  byId("margin-amount").textContent = costs.margin_amount == null ? "Rp0" : rupiah.format(costs.margin_amount) + " (" + sizeFormat.format(costs.margin_pct || 0) + "%)";
+  byId("selling-price").textContent = formatPrice(costs.selling_price);
+  byId("margin-amount").textContent = costs.margin_amount == null ? "—" : rupiah.format(costs.margin_amount) + " (" + sizeFormat.format(costs.margin_pct || 0) + "%)";
   byId("extra-amount").textContent = rupiah.format(costs.extra_cost || 0);
-  byId("cost-status").textContent = costs.missing.length > 0
-    ? "Isi harga atau tarif untuk " + costs.missing.join(", ") + "."
-    : report.warnings.length ? "Periksa peringatan hasil pindai." : "";
+  const incomplete = costs.missing.length;
+  const warnings = report.warnings.length;
+  const status = incomplete ? `${incomplete} harga atau tarif belum diisi.` :
+    warnings ? "Perbaiki peringatan sebelum menghitung HPP." :
+      report.shopping.length ? "" : "Pindai komponen untuk menghitung HPP.";
+  byId("cost-status").hidden = !status;
+  byId("cost-status-text").textContent = status;
+  byId("fill-prices").hidden = !missingPrice();
+  byId("fill-rates").hidden = !missingRate();
+  byId("review-warnings").hidden = !warnings || Boolean(incomplete);
   for (const key of ["cut", "finish", "install"]) ratesForm.elements[key].value = report.settings.rates[key] ?? "";
   if (ratesForm.elements.margin_pct) ratesForm.elements.margin_pct.value = report.settings.margin_pct ?? 0;
   if (ratesForm.elements.extra_cost) ratesForm.elements.extra_cost.value = report.settings.extra_cost ?? 0;
 }
 
 function renderReport() {
-  byId("model-label").textContent = report.model + " · " + (report.scope === "selection" ? "Pilihan SketchUp" : "Model terlihat");
+  const modelLabel = byId("model-label");
+  modelLabel.textContent = report.model + " · " + (report.scope === "selection" ? "Pilihan SketchUp" : "Model terlihat");
+  modelLabel.hidden = false;
   byId("warnings").hidden = report.warnings.length === 0;
   byId("warning-label").textContent = report.warnings.length + " peringatan hasil pindai";
   byId("warning-list").replaceChildren(...report.warnings.map((warning) => {
@@ -499,19 +531,20 @@ function moveLens() {
   segments.dataset.lens = "";
 }
 
-for (const tab of tabs) {
-  tab.addEventListener("click", () => {
-    selectedView = tab.dataset.view;
-    for (const candidate of tabs) {
-      const current = candidate === tab;
-      candidate.setAttribute("aria-pressed", String(current));
-      byId(candidate.dataset.view).hidden = !current;
-    }
-    if (selectedView === "cutlist" && selectedPart()) drawPart(selectedPart());
-    moveLens();
-    setActions();
-  });
+function showView(view) {
+  selectedView = view;
+  setExportOpen(false);
+  for (const tab of tabs) {
+    const current = tab.dataset.view === view;
+    tab.setAttribute("aria-pressed", String(current));
+    byId(tab.dataset.view).hidden = !current;
+  }
+  if (view === "cutlist" && selectedPart()) drawPart(selectedPart());
+  moveLens();
+  setActions();
 }
+
+for (const tab of tabs) tab.addEventListener("click", () => showView(tab.dataset.view));
 
 partForm.addEventListener("submit", (event) => {
   event.preventDefault();
@@ -560,12 +593,35 @@ byId("layout-select").addEventListener("change", renderSheet);
 byId("scan-selection").addEventListener("click", () => request("scan", { scope: "selection" }));
 byId("scan-model").addEventListener("click", () => request("scan", { scope: "model" }));
 byId("save").addEventListener("click", () => request("save"));
-byId("export").addEventListener("click", () => request("export", { view: selectedView }));
+exportButton.addEventListener("click", () => setExportOpen(exportChoices.hidden));
+byId("export-current").addEventListener("click", () => request("export", { view: selectedView }));
+byId("export-quotation").addEventListener("click", () => request("export", { view: "quotation" }));
+byId("export-picker").addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || exportChoices.hidden) return;
+  setExportOpen(false);
+  exportButton.focus();
+});
+byId("export-picker").addEventListener("focusout", (event) => {
+  if (!event.currentTarget.contains(event.relatedTarget)) setExportOpen(false);
+});
+byId("fill-prices").addEventListener("click", () => {
+  const item = missingPrice();
+  if (!item) return;
+  showView("shopping");
+  shoppingForm.querySelector(`[data-price="${CSS.escape(item.id)}"]`)?.focus();
+});
+byId("fill-rates").addEventListener("click", () => {
+  const line = missingRate();
+  if (line) ratesForm.elements.namedItem(line.id)?.focus();
+});
+byId("review-warnings").addEventListener("click", () => {
+  byId("warnings").open = true;
+  byId("warning-label").focus();
+});
 byId("focus-part")?.addEventListener("click", () => {
   const part = selectedPart();
   if (part) request("focus", { ids: part.ids });
 });
-byId("export-quotation")?.addEventListener("click", () => request("export", { view: "quotation" }));
 new ResizeObserver(moveLens).observe(segments);
 new ResizeObserver(() => { if (selectedPart()) drawPart(selectedPart()); }).observe(canvas);
 window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
@@ -574,7 +630,4 @@ window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () 
 moveLens();
 setActions();
 if (hasHost()) request("scan", { scope: "selection" });
-else {
-  byId("model-label").textContent = "Panel SketchUp";
-  setNotice("Buka Extensions → BOM Workshop di SketchUp untuk memindai model.");
-}
+else setNotice("Buka Extensions → BOM Workshop di SketchUp untuk memindai model.");

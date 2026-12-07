@@ -142,6 +142,9 @@ def smoke(browser, width, height, scheme, output):
 
     expect(page.locator(".preset-card")).to_have_count(len(presets))
     expect(page.get_by_role("radio")).to_have_count(len(presets) * 4)
+    expect(page.locator(".preset-load-btn").first).to_be_in_viewport(ratio=1)
+    if output:
+        page.screenshot(path=output.with_stem(f"{output.stem}-opening-{width}x{height}"))
 
     chip_styles = page.locator(".preset-chip").evaluate_all(
         "chips => chips.map(chip => { const s = getComputedStyle(chip); return [s.color, s.backgroundColor]; })"
@@ -169,6 +172,7 @@ def smoke(browser, width, height, scheme, output):
     page.evaluate("colors => window.PaletteCraft.receiveGeneratedPalette({ colors, source: 'Acak Pintar' })", generated)
     expect(page.locator(".slot-hex")).to_have_text(expected_colors)
     page.get_by_role("tab", name="Katalog").click()
+    page.locator("#palette-options > summary").press("Enter")
     page.locator("#custom-preset-name").fill("Palet Uji")
     page.get_by_role("button", name="Simpan Palet").click()
     assert ["save_custom_preset", "Palet Uji", expected_colors] in page.evaluate("window.paletteCalls")
@@ -200,6 +204,9 @@ def smoke(browser, width, height, scheme, output):
     assert any(call[0] == "apply_palette" and call[1] == 3 for call in page.evaluate("window.paletteCalls"))
     page.evaluate("window.PaletteCraft.receiveResult({ ok: true, message: 'Palet diterapkan ke 3 target.' })")
     expect(page.get_by_role("status").filter(has_text="Palet diterapkan ke 3 target.")).to_be_visible()
+    apply_palette_btn.click()
+    page.evaluate("window.PaletteCraft.receiveResult({ ok: false, message: 'Buka kunci slot palet, lalu terapkan lagi.' })")
+    expect(page.get_by_role("status").filter(has_text="Buka kunci slot palet")).to_be_visible()
 
     # Tab 2: Generator, Moodboard ROI/CIEDE2000 & Snapshots
     page.get_by_role("tab", name="Generator").click()
@@ -257,6 +264,9 @@ def smoke(browser, width, height, scheme, output):
     assert any(c[0] == "purge_unused_materials" for c in calls)
 
     # Test mapping options drawer & rotate slots button
+    page.get_by_role("tab", name="Katalog").click()
+    if not page.locator("#palette-options").evaluate("details => details.open"):
+        page.locator("#palette-options > summary").press("Enter")
     mapping_summary = page.locator("#mapping-details summary")
     mapping_summary.scroll_into_view_if_needed()
     mapping_summary.click()
@@ -290,6 +300,7 @@ def smoke(browser, width, height, scheme, output):
     expect(page.get_by_role("heading", name="Palet Uji")).to_have_count(0)
     expect(page.locator("#preset-grid .preset-card")).to_have_count(len(presets))
     expect(page.get_by_role("button", name=re.compile("^Hapus palet "))).to_have_count(0)
+    page.locator("#palette-options > summary").press("Enter")
     page.locator("#custom-preset-name").fill("Uji Simpan Gagal")
     page.get_by_role("button", name="Simpan Palet").click()
     page.evaluate("window.PaletteCraft.receiveResult({ ok: false, message: 'Penyimpanan gagal' })")

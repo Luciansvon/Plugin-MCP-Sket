@@ -96,6 +96,13 @@ class CadOpsExtensionTest < Minitest::Test
 
   def test_dialog_controller_opens_and_handles_visual_callbacks
     Bima::CadOps.open_panel
+    opening = UI::HtmlDialog.last
+    assert_equal [980, 50], opening.size
+    opening.callbacks['panel_ready'].call(nil)
+    assert_includes opening.scripts.last, '"layout_mode":"ribbon"'
+    assert_includes opening.scripts.last, '"theme":"light"'
+    opening.callbacks['set_layout_mode'].call(nil, 'panel')
+
     dialog = UI::HtmlDialog.last
     refute_nil dialog
     assert dialog.visible?
@@ -115,10 +122,37 @@ class CadOpsExtensionTest < Minitest::Test
     assert_includes dialog.scripts.last, '"theme":"light"'
 
     dialog.callbacks['set_layout_mode'].call(nil, 'ribbon')
-    assert_includes dialog.scripts.last, '"layout_mode":"ribbon"'
-    assert_equal [980, 86], dialog.size
-    dialog.callbacks['set_layout_mode'].call(nil, 'panel')
+    ribbon = UI::HtmlDialog.last
+    refute_same dialog, ribbon
+    refute dialog.visible?
+    assert ribbon.visible?
+    refute_equal dialog.options[:preferences_key], ribbon.options[:preferences_key]
+    assert_equal 46, ribbon.options[:min_height]
+    assert_equal [980, 50], ribbon.size
+    ribbon.set_size(760, 600)
+    assert_equal [760, 86], ribbon.size
+    ribbon.callbacks['set_ribbon_height'].call(nil, 50)
+    assert_equal [760, 50], ribbon.size
+    ribbon.callbacks['set_ribbon_height'].call(nil, 99)
+    assert_equal [760, 86], ribbon.size
+    ribbon.callbacks['set_ribbon_height'].call(nil, 'invalid')
+    assert_equal [760, 86], ribbon.size
+    ribbon.callbacks['set_ribbon_height'].call(nil, 10)
+    assert_equal [760, 46], ribbon.size
+    ribbon.callbacks['panel_ready'].call(nil)
+    assert_includes ribbon.scripts.last, '"layout_mode":"ribbon"'
+    assert_includes ribbon.scripts.last, '"active_tab":"deform"'
+    assert_includes ribbon.scripts.last, '"mode":"bend"'
+    assert_includes ribbon.scripts.last, '"theme":"light"'
+    ribbon.callbacks['set_layout_mode'].call(nil, 'panel')
+    dialog = UI::HtmlDialog.last
+    ribbon.simulate_close
+    refute ribbon.visible?
+    assert dialog.visible?
+    assert_equal 520, dialog.options[:min_height]
     assert_equal [364, 678], dialog.size
+    dialog.callbacks['panel_ready'].call(nil)
+    assert_includes dialog.scripts.last, '"layout_mode":"panel"'
 
     dialog.callbacks['set_tab'].call(nil, 'create')
     assert_includes dialog.scripts.last, '"active_tab":"create"'
@@ -148,5 +182,136 @@ class CadOpsExtensionTest < Minitest::Test
 
     new_dialog.simulate_close
     refute new_dialog.visible?
+  end
+
+  def test_ribbon_profile_preview_tracks_dimensions_and_active_model
+    controller = Bima::CadOps::DialogController.new
+    controller.show
+    ribbon = UI::HtmlDialog.last
+    ribbon.callbacks['panel_ready'].call(nil)
+    preview = @model.overlays.first
+    assert_equal 1, @model.overlays.length
+    assert preview.enabled
+
+    view = @model.active_view
+    preview.draw(view)
+    assert_equal ['Profile Preview', 'W: 3 mm', 'H: 3 mm'], view.labels
+    bounds = view.drawings.first.last
+    assert_equal view.vpwidth - 16, bounds.map(&:first).max
+    assert_equal view.vpheight - 16, bounds.map { |point| point[1] }.max
+    assert_equal 7, view.drawings.last.last.length
+
+    ribbon.callbacks['update_bevel'].call(nil, '{"profile_id":"chamfer","width_mm":5,"height_mm":7,"link_offsets":false}')
+    view.labels.clear
+    preview.draw(view)
+    assert_equal ['Profile Preview', 'W: 5 mm', 'H: 7 mm'], view.labels
+    assert_equal 2, view.drawings.last.last.length
+
+    view.vpwidth = 190
+    view.drawings.clear
+    preview.draw(view)
+    assert_empty view.drawings
+
+    other = Sketchup::Model.new
+    Sketchup.active_model = other
+    assert_empty @model.overlays
+    refute preview.valid?
+    assert_equal 1, other.overlays.length
+    active_preview = other.overlays.first
+    ribbon.callbacks['set_tab'].call(nil, 'create')
+    assert_same active_preview, other.overlays.first
+    active_preview.draw(other.active_view)
+    assert_match(/\AShell\b/, other.active_view.labels.first)
+    ribbon.callbacks['set_tab'].call(nil, 'bevel')
+    assert_equal 1, other.overlays.length
+
+    ribbon.callbacks['set_layout_mode'].call(nil, 'panel')
+    assert_empty other.overlays
+    panel = UI::HtmlDialog.last
+    panel.callbacks['panel_ready'].call(nil)
+    panel.callbacks['set_layout_mode'].call(nil, 'ribbon')
+    reopened = UI::HtmlDialog.last
+    reopened.callbacks['panel_ready'].call(nil)
+    assert_equal 1, other.overlays.length
+    reopened.simulate_close
+    assert_empty other.overlays
+    assert_empty @model.operations
+    assert_empty other.operations
+  ensure
+    controller&.close_for_reload
+  end
+
+  def test_ribbon_preview_follows_each_tool_and_its_settings
+    controller = Bima::CadOps::DialogController.new
+    controller.show
+    ribbon = UI::HtmlDialog.last
+    ribbon.callbacks['panel_ready'].call(nil)
+    preview = @model.overlays.first
+    view = @model.active_view
+
+    catalog = {
+      'create' => ['update_create', 'mode', { 'shell' => 'Shell', 'thicken' => 'Thicken', 'loft' => 'Loft' }],
+      'deform' => ['update_deform', 'mode', { 'taper' => 'Taper', 'bend' => 'Bend', 'twist' => 'Twist',
+                                            'shear' => 'Shear', 'stretch' => 'Stretch' }],
+      'boolean' => ['update_boolean', 'operation', { 'subtract' => 'Subtract', 'union' => 'Union',
+                                                      'intersect' => 'Intersect', 'split' => 'Split', 'slice' => 'Slice' }],
+      'tools' => ['update_tools', 'action', { 'close_hole' => 'Close Hole', 'clean' => 'Clean',
+                                            'mirror' => 'Mirror', 'lock_bom' => 'Lock BOM' }]
+    }
+
+    catalog.each do |tab, (callback, key, operations)|
+      ribbon.callbacks.fetch('set_tab').call(nil, tab)
+      diagrams = operations.map do |operation, name|
+        ribbon.callbacks.fetch(callback).call(nil, JSON.generate(key => operation))
+        assert_equal [preview], @model.overlays.to_a
+        view.labels.clear
+        view.drawings.clear
+        preview.draw(view)
+        assert_match(/\A#{Regexp.escape(name)}\b/, view.labels.first)
+        refute_empty view.labels.last
+        strokes = view.drawings.select { |mode, _| mode == GL_LINE_STRIP }
+        refute_empty strokes
+        strokes
+      end
+      assert_equal operations.length, diagrams.uniq.length, "#{tab} operations need distinct diagrams"
+    end
+
+    ribbon.callbacks.fetch('set_tab').call(nil, 'create')
+    ribbon.callbacks.fetch('update_create').call(nil, '{"mode":"shell","thickness_mm":8,"open_face":"bottom"}')
+    view.labels.clear
+    preview.draw(view)
+    assert_match(/8\s*mm/i, view.labels.last)
+    assert_match(/bottom/i, view.labels.last)
+    shell_sections = %w[top front bottom none].map do |face|
+      ribbon.callbacks.fetch('update_create').call(nil, JSON.generate('open_face' => face))
+      view.drawings.clear
+      preview.draw(view)
+      view.drawings.select { |mode, _| mode == GL_LINE_STRIP }
+    end
+    assert_equal 4, shell_sections.uniq.length
+
+    ribbon.callbacks.fetch('set_tab').call(nil, 'deform')
+    ribbon.callbacks.fetch('update_deform').call(nil, '{"mode":"twist","axis":"X","amount":-25}')
+    view.labels.clear
+    preview.draw(view)
+    assert_match(/\bX\b/, view.labels.last)
+    assert_match(/-25/, view.labels.last)
+
+    ribbon.callbacks.fetch('set_tab').call(nil, 'boolean')
+    ribbon.callbacks.fetch('update_boolean').call(nil, '{"operation":"subtract"}')
+    view.labels.clear
+    preview.draw(view)
+    assert_equal 'Pick A and B', view.labels.last
+
+    target = Sketchup::Group.new(Sketchup::ComponentDefinition.new('Target'), Geom::Transformation.new, 'Panel')
+    cutter = Sketchup::Group.new(Sketchup::ComponentDefinition.new('Cutter'), Geom::Transformation.new, 'Potong')
+    controller.set_boolean_pair(target, cutter)
+    view.labels.clear
+    preview.draw(view)
+    assert_equal 'A + B selected', view.labels.last
+
+    assert_empty @model.operations
+  ensure
+    controller&.close_for_reload
   end
 end

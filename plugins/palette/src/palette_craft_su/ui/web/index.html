@@ -13,19 +13,15 @@
   <main>
     <header class="masthead">
       <span class="brand-mark" aria-hidden="true"><img src="../icons/palette-24.png" alt="" width="24" height="24"></span>
-      <div class="masthead-title">
-        <h1>plugin-palleteGen</h1>
-        <span class="version-pill">v1.0.0</span>
-      </div>
+      <h1>plugin-palleteGen</h1>
     </header>
 
     <section class="selection" aria-label="Seleksi SketchUp" aria-live="polite">
       <div class="selection-row">
-        <div class="selection-label"><span id="selection-dot" class="dot" aria-hidden="true"></span><span>Seleksi</span></div>
-        <div id="role-preview" class="role-preview" hidden></div>
+        <span id="selection-dot" class="dot" aria-hidden="true"></span>
+        <strong id="target-name" hidden></strong>
+        <p id="selection-message">Menghubungkan ke SketchUp…</p>
       </div>
-      <strong id="target-name" hidden></strong>
-      <p id="selection-message">Menghubungkan ke SketchUp…</p>
     </section>
 
     <section class="active-palette" aria-label="Palet aktif 4 slot">
@@ -48,24 +44,28 @@
       </div>
 
       <div class="editor-scroll">
-        <details id="mapping-details" class="mapping-box" hidden>
-          <summary>Atur Pembagian Bagian (<span id="family-count">0</span> kelompok)</summary>
-          <div class="mapping-controls">
-            <select id="mapping-mode" aria-label="Mode pembagian peran">
-              <option value="smart">Otomatis (Nama + Luas Berimbang)</option>
-              <option value="area_only">Murni Luas Berimbang (60–30–10)</option>
-            </select>
-            <label class="toggle-inline"><input id="opt-detect-special" type="checkbox" checked> Pisahkan Backing &amp; Edging otomatis</label>
-          </div>
-          <div id="family-mapping-list" class="family-mapping-list"></div>
-        </details>
-
-        <section id="catalog-view" role="tabpanel" aria-label="Preset palet" aria-describedby="catalog-hint">
+        <details id="palette-options" class="mapping-box">
+          <summary>Opsi palet</summary>
           <div class="subcard save-custom-bar">
             <label for="custom-preset-name" class="sr-only">Nama palet kustom</label>
             <input id="custom-preset-name" type="text" placeholder="Nama palet baru…" maxlength="40">
-            <button id="save-custom-btn" type="button" class="btn-small">Simpan Palet</button>
+            <button id="save-custom-btn" type="button" class="btn-small">Simpan palet</button>
           </div>
+          <details id="mapping-details" class="mapping-box" hidden>
+            <summary>Atur pembagian bagian (<span id="family-count">0</span> kelompok)</summary>
+            <div id="role-preview" class="role-preview" hidden></div>
+            <div class="mapping-controls">
+              <select id="mapping-mode" aria-label="Mode pembagian peran">
+                <option value="smart">Otomatis (Nama + Luas Berimbang)</option>
+                <option value="area_only">Murni Luas Berimbang (60–30–10)</option>
+              </select>
+              <label class="toggle-inline"><input id="opt-detect-special" type="checkbox" checked> Pisahkan Backing &amp; Edging otomatis</label>
+            </div>
+            <div id="family-mapping-list" class="family-mapping-list"></div>
+          </details>
+        </details>
+
+        <section id="catalog-view" role="tabpanel" aria-label="Preset palet">
           <p id="catalog-hint" class="hint">Memuat preset…</p>
           <div id="preset-grid" class="preset-grid"></div>
         </section>
@@ -155,8 +155,15 @@
 
         <section id="production-view" role="tabpanel" aria-label="Serat UV, katalog produksi, dan ekspor" hidden>
           <div class="subcard">
-            <h2 class="section-heading">Buat Tekstur Otomatis</h2>
-            <p class="hint compact-hint">Buat motif langsung dari warna slot aktif tanpa mencari file gambar dari luar.</p>
+            <h2 id="texture-heading" class="section-heading">Tekstur slot aktif</h2>
+            <div class="control-row">
+              <button id="pick-slot-texture" type="button" class="btn-small">Pilih file</button>
+              <div id="slot-texture-meta" class="slot-tex-meta" hidden>
+                <span id="slot-texture-name" class="slot-tex-name"></span>
+                <label class="toggle-inline"><input id="slot-auto-tint" type="checkbox"> Tint</label>
+                <button id="clear-slot-texture" type="button" class="btn-link">Hapus tekstur</button>
+              </div>
+            </div>
             <div class="control-row">
               <label for="gen-tex-pattern">Motif</label>
               <select id="gen-tex-pattern">
@@ -166,7 +173,7 @@
                 <option value="terrazzo">Batu / Terrazzo</option>
                 <option value="duco_satin">Duco Halus</option>
               </select>
-              <button id="btn-gen-texture" type="button" class="btn-small">Buat ke Slot Aktif</button>
+              <button id="btn-gen-texture" type="button" class="btn-small">Buat motif</button>
             </div>
           </div>
 

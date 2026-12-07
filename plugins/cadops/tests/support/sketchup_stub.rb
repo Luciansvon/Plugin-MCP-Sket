@@ -191,8 +191,20 @@ unless defined?(SketchupStubLoaded)
     @active_model = nil
 
     class << self
-      attr_accessor :active_model
-      attr_reader :extensions
+      attr_reader :active_model, :extensions
+
+      def active_model=(model)
+        @active_model = model
+        (@app_observers || []).dup.each { |observer| observer.onActivateModel(model) }
+      end
+
+      def add_observer(observer)
+        (@app_observers ||= []) << observer
+      end
+
+      def remove_observer(observer)
+        @app_observers.delete(observer)
+      end
 
       def version
         '27.0.0'
@@ -213,6 +225,61 @@ unless defined?(SketchupStubLoaded)
 
     class SelectionObserver; end
     class ModelObserver; end
+    class AppObserver; end
+    Color = Struct.new(:red, :green, :blue)
+
+    class Overlay
+      attr_reader :overlay_id
+      attr_accessor :enabled
+
+      def initialize(id, _name, description: '')
+        @overlay_id = id
+        @valid = true
+      end
+
+      def valid?
+        @valid
+      end
+
+      def invalidate
+        @valid = false
+      end
+    end
+
+    class Overlays < Array
+      def add(overlay)
+        return false if any? { |item| item.overlay_id == overlay.overlay_id }
+
+        self << overlay
+        true
+      end
+
+      def remove(overlay)
+        delete(overlay)&.invalidate
+      end
+    end
+
+    class View
+      attr_accessor :vpwidth, :vpheight, :drawing_color, :line_width, :line_stipple
+      attr_reader :drawings, :labels
+
+      def initialize
+        @vpwidth = 920
+        @vpheight = 610
+        @drawings = []
+        @labels = []
+      end
+
+      def invalidate; end
+
+      def draw2d(mode, points)
+        @drawings << [mode, points]
+      end
+
+      def draw_text(_point, label, _options)
+        @labels << label
+      end
+    end
 
     class Material
       attr_reader :name, :display_name
@@ -535,7 +602,7 @@ unless defined?(SketchupStubLoaded)
     end
 
     class Model
-      attr_reader :entities, :selection, :operations
+      attr_reader :entities, :selection, :operations, :overlays, :active_view
       attr_accessor :active_path
 
       def initialize
@@ -543,6 +610,8 @@ unless defined?(SketchupStubLoaded)
         @selection = Selection.new
         @active_path = []
         @operations = []
+        @overlays = Overlays.new
+        @active_view = View.new
         @valid = true
         @observers = []
       end
@@ -595,6 +664,10 @@ unless defined?(SketchupStubLoaded)
       def start_timer(_sec, _repeat, &block)
         block.call
       end
+
+      def scale_factor(_view)
+        1.25
+      end
     end
 
     class Command
@@ -632,23 +705,31 @@ unless defined?(SketchupStubLoaded)
 
     class HtmlDialog
       STYLE_DIALOG = 0
-      attr_reader :callbacks, :scripts, :file_loaded_path, :size
+      STYLE_UTILITY = 1
+      attr_reader :callbacks, :scripts, :file_loaded_path, :size, :options
 
       class << self
         attr_accessor :last
       end
 
-      def initialize(**_opts)
+      def initialize(**options)
         @callbacks = {}
         @scripts = []
         @visible = false
-        @size = [_opts[:width], _opts[:height]]
+        @options = options
+        set_size(options[:width], options[:height])
         self.class.last = self
       end
 
       def set_size(w, h)
-        @size = [w, h]
+        @size = [
+          w.clamp(@options.fetch(:min_width, 0), @options.fetch(:max_width, Float::INFINITY)),
+          h.clamp(@options.fetch(:min_height, 0), @options.fetch(:max_height, Float::INFINITY))
+        ]
       end
+
+      alias get_content_size size
+      alias set_content_size set_size
 
       def add_action_callback(name, &block)
         @callbacks[name] = block
@@ -680,12 +761,21 @@ unless defined?(SketchupStubLoaded)
         @visible = false
         @on_closed&.call
       end
+
+      alias close simulate_close
     end
   end
 end
 
 TB_NEVER_SHOWN = 0 unless defined?(TB_NEVER_SHOWN)
 TB_VISIBLE = 1 unless defined?(TB_VISIBLE)
+GL_LINES = 1 unless defined?(GL_LINES)
+GL_LINE_LOOP = 2 unless defined?(GL_LINE_LOOP)
+GL_LINE_STRIP = 3 unless defined?(GL_LINE_STRIP)
+GL_QUADS = 7 unless defined?(GL_QUADS)
+TextAlignCenter = 1 unless defined?(TextAlignCenter)
+TextAlignRight = 2 unless defined?(TextAlignRight)
+TextVerticalAlignBoundsTop = 0 unless defined?(TextVerticalAlignBoundsTop)
 
 def file_loaded?(path)
   Sketchup.file_loaded?(path)

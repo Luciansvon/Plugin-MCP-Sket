@@ -93,27 +93,10 @@ main {
   box-shadow: inset 0 1px var(--highlight), 0 2px 4px var(--shadow);
 }
 
-.masthead-title {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-}
-
 h1 {
   font-size: 17px;
   font-weight: 670;
   letter-spacing: -.03em;
-}
-
-.version-pill {
-  padding: 1px 6px;
-  border: 1px solid var(--stroke);
-  border-radius: 999px;
-  background: var(--surface);
-  color: var(--secondary);
-  font-size: 11px;
-  font-weight: 600;
 }
 
 .selection {
@@ -124,22 +107,13 @@ h1 {
 .selection-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 6px;
-}
-
-.selection-label {
-  display: flex;
-  align-items: center;
-  color: var(--secondary);
-  font-size: 11px;
-  font-weight: 600;
 }
 
 .dot {
   width: 7px;
   height: 7px;
-  margin-right: 6px;
+  flex: none;
   border-radius: 50%;
   background: var(--idle);
 }
@@ -150,6 +124,7 @@ h1 {
   display: flex;
   flex-wrap: wrap;
   gap: 3px;
+  margin-block: 5px;
 }
 
 .role-badge {
@@ -165,6 +140,7 @@ h1 {
 .selection strong {
   display: block;
   overflow: hidden;
+  max-width: 62%;
   font-size: 13.5px;
   font-weight: 650;
   text-overflow: ellipsis;
@@ -231,6 +207,9 @@ h1 {
   cursor: pointer;
   user-select: none;
 }
+
+.mapping-box > .save-custom-bar { margin-top: 6px; }
+.mapping-box > .mapping-box { margin-bottom: 0; }
 
 .mapping-controls {
   display: flex;
@@ -317,7 +296,9 @@ h1 {
   border: 0;
   background: transparent;
   color: var(--ink);
-  font: 650 10px/1.2 inherit;
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.2;
   text-align: left;
   white-space: nowrap;
   overflow: hidden;
@@ -382,6 +363,7 @@ h1 {
   align-items: center;
   justify-content: space-between;
   gap: 3px;
+  min-width: 0;
   font-size: 9.5px;
   color: var(--secondary);
 }

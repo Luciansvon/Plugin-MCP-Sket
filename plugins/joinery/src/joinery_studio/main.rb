@@ -15,7 +15,7 @@ module Bima
 
     unless file_loaded?(__FILE__)
       command = UI::Command.new(NAME) { open_panel }
-      command.tooltip = 'Pratinjau bidang kontak'
+      command.tooltip = 'Buka Joinery Studio'
       command.status_bar_text = 'Pilih dua grup atau komponen untuk melihat bidang kontak.'
       command.small_icon = File.join(__dir__, 'assets', 'joinery-16.png')
       command.large_icon = File.join(__dir__, 'assets', 'joinery-24.png')

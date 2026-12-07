@@ -112,8 +112,18 @@
     return true;
   }
   function refreshPrompt() {
-    $("command-input").placeholder=reconnect ? "Klik titik snap untuk sambung ulang · Esc batal"
+    const entry=$("command-input"), textEntry=commands.waitsForText();
+    const focusText=textEntry && entry.dataset.literal!=="true";
+    entry.dataset.literal=String(textEntry);
+    entry.placeholder=reconnect ? "Klik titik snap untuk sambung ulang · Esc batal"
       : placement ? "Letakkan tampak di lembar · Esc selesai" : commands.prompt();
+    $("command-continue").hidden=!commands.active?.selecting;
+    if (commands.active?.id!=="DI" || commands.active.items.length) $("measurement-readout").hidden=true;
+    if (focusText) {
+      entry.value="";
+      suggestions.hide();
+      entry.focus({preventScroll:true});
+    }
     $("canvas-root").dataset.tool=!placement && !reconnect && (!commands.active || commands.active.selecting) ? "select" : "draw";
     board.showGrips=!placement && !reconnect && !commands.active;
     const tools = [$("select-tool"), ...document.querySelectorAll("button[data-cmd]")];
@@ -349,6 +359,8 @@
   const commands=new Commands({
     doc:()=>draft,sheet,viewport:view,layer:()=>activeLayer,selection:choose,dimensions:chooseDimensions,params,
     commit,refresh:refreshPrompt,note,pick:(point,allowed)=>board.index.pick(point,8/board.zoom,allowed),
+    drawingIndex:()=>board.index,
+    reportDistance:message=>{title("measurement-readout",message);$("measurement-readout").hidden=false;},
     selectMarkup:marks=>{ clearPicked();selected=new Set(marks.map(mark=>mark.id)); },
     moveViewport, pointerHeading:origin=>origin && lastPointer && G.dist(origin,lastPointer.point)>G.EPS
       ? G.angle(origin,lastPointer.point) : undefined
@@ -732,7 +744,7 @@
   function pickPoint(p, hitFallback = true, ignoreEditId = null) {
     const a=commands.active?.items.at(-1)?.point;
     const movedView=commands.active?.id==="M" && a && !selected.size ? moveViewport()?.id : null;
-    if (commands.isDimensionPlacement()) return {point:p,mode:""};
+    if (commands.isDimensionPlacement() || (commands.active?.id==="TR" && !selected.size)) return {point:p,mode:""};
     const allowed=item=>!item.dimensionId && (!ignoreEditId || item.editId!==ignoreEditId) && (commands.active?.id!=="M" || !a
       || !(selected.has(item.editId) || (movedView && item.viewport===movedView)));
     const detected=flags.osnap
@@ -1253,6 +1265,10 @@
       const label=board.preview.find(mark=>mark.kind==="text");
       if (label) title("coordinate","Dimensi · "+label.text);
     }
+    if (commands.active?.id==="DI" && previous) {
+      const label=board.preview.find(mark=>mark.kind==="text");
+      if (label) title("coordinate","Jarak · "+label.text);
+    }
     if (commands.active?.id==="C" && board.preview[0]?.kind==="arc") {
       title("coordinate","R "+board.preview[0].r.toFixed(1).replace(".",",")+" mm");
     }
@@ -1330,7 +1346,8 @@
       event.target.value="";
       return;
     }
-    if (suggestions.choose(event)) return;
+    const textEntry=commands.waitsForText();
+    if (!textEntry && suggestions.choose(event)) return;
     if (event.key!=="Enter") return;
     event.preventDefault();
     const text=event.target.value;
@@ -1338,10 +1355,14 @@
     if (text.trim()) endPlacement(true);
     updateCursor();
     const cmdName=text.trim().split(/\s+/)[0].toUpperCase();
-    if ((ALIASES[cmdName]||cmdName)==="DELETE" && (selectedViewList().length || selectedBom)) deleteSelection();
+    if (!textEntry && (ALIASES[cmdName]||cmdName)==="DELETE" && (selectedViewList().length || selectedBom)) deleteSelection();
     else commands.run(text);
     event.target.value="";
     suggestions.hide();
+  });
+  on("command-continue","click",()=>{
+    commands.finish();
+    $("canvas-root").focus({preventScroll:true});
   });
   function openToolGroupMenu(button) {
     const items = TOOL_GROUPS[button.dataset.group];

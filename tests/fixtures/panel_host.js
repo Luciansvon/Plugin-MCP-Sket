@@ -16,7 +16,7 @@
   };
   const pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=";
   const ecosystemPlugins = [
-    { id: "pulgin_namer", name: "Sket Namer", version: "0.6.0", tool_count: 10, can_open_panel: false },
+    { id: "pulgin_namer", name: "Sket Namer", version: "0.6.0", tool_count: 10, can_open_panel: true },
   ];
   let connected = false;
   let readOnly = false;
@@ -33,6 +33,9 @@
       } else if (message.action === "set_read_only") {
         readOnly = !!message.arguments.enabled;
         reply.result = { model: { ...model, read_only: readOnly }, bridge_running: connected, read_only: readOnly, ecosystem_plugins: ecosystemPlugins };
+      } else if (message.action === "open_plugin_panel" && message.arguments.plugin_id === "pulgin_namer") {
+        window.lastOpenedPlugin = message.arguments.plugin_id;
+        reply.result = { opened: true };
       } else if (message.action === "command" && message.arguments.command === "get_model_info") {
         reply.result = { ...model, read_only: readOnly };
       } else if (args.model_id !== id) {

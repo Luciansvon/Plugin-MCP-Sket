@@ -43,7 +43,7 @@ body {
 button, input { font: inherit; color: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: not-allowed; opacity: 0.56; }
-button:focus-visible, input:focus-visible {
+button:focus-visible, input:focus-visible, summary:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -285,6 +285,22 @@ button:focus-visible, input:focus-visible {
   flex-wrap: wrap;
   gap: 6px;
 }
+
+.disclosure > summary {
+  padding-block: 4px;
+  border-radius: 7px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.disclosure-body {
+  display: grid;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.disclosure-body.loose-tools { display: flex; }
+.disclosure-body > .card-desc { margin: 0; }
 
 .action-pill {
   flex: 1 1 auto;

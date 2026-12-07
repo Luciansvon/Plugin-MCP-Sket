@@ -91,13 +91,14 @@
     looseRadarBtn: document.getElementById("loose-radar-btn"),
     selectLooseBtn: document.getElementById("select-loose-btn"),
     groupLooseBtn: document.getElementById("group-loose-btn"),
+    healthMetrics: document.getElementById("health-metrics"),
     mLoose: document.getElementById("m-loose"),
     mReversed: document.getElementById("m-reversed"),
     mUnnamed: document.getElementById("m-unnamed"),
     mOutliers: document.getElementById("m-outliers"),
     mScale: document.getElementById("m-scale"),
     healthFindingsWrap: document.getElementById("health-findings-wrap"),
-    healthStatusPill: document.getElementById("health-status-pill"),
+    healthHeading: document.getElementById("health-heading"),
     healthFindings: document.getElementById("health-findings")
   };
 
@@ -891,6 +892,7 @@
         return;
       }
       const s = report.summary || {};
+      els.healthMetrics.hidden = false;
       els.mLoose.textContent = String(s.loose_geometry || 0);
       els.mReversed.textContent = String(s.reversed_faces_groups || 0);
       els.mUnnamed.textContent = String(s.unnamed_objects || 0);
@@ -904,16 +906,15 @@
       (report.unnamed_objects || []).forEach((f) => findings.push(f));
 
       els.healthFindingsWrap.hidden = false;
-      els.healthStatusPill.textContent = s.total_issues === 0 ? "Model Sehat" : `${s.total_issues} Temuan`;
-      els.healthStatusPill.dataset.active = String(s.total_issues === 0);
+      els.healthHeading.textContent = s.total_issues ? `${s.total_issues} temuan` : "Tidak ada temuan";
       els.healthFindings.innerHTML = "";
+      els.healthFindings.hidden = findings.length === 0 && !s.loose_geometry;
 
       if (findings.length === 0) {
+        if (!s.loose_geometry) return;
         const li = document.createElement("li");
         li.className = "finding-row";
-        li.textContent = s.loose_geometry > 0
-          ? `Terdapat ${s.loose_geometry} garis/bidang lepas di luar grup. Gunakan tombol Bungkus Jadi Grup di atas.`
-          : "Semua grup dan komponen terlihat rapi dan sehat.";
+        li.textContent = "Buka Geometri lepas untuk memilih atau mengelompokkan hasil.";
         els.healthFindings.appendChild(li);
         return;
       }

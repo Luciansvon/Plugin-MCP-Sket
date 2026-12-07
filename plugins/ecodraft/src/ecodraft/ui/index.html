@@ -52,6 +52,7 @@
         <canvas id="paper-canvas"></canvas>
         <canvas id="interaction-canvas" aria-hidden="true"></canvas>
         <p id="placement-hint" class="placement-hint" role="status" hidden></p>
+        <output id="measurement-readout" class="placement-hint" aria-label="Hasil ukur" hidden></output>
         <div id="empty" class="empty">
           <div class="empty-sheet" aria-hidden="true"><i></i><i></i><i></i><b></b></div>
           <h1>Belum ada lembar</h1>
@@ -69,6 +70,7 @@
         <label for="command-input" aria-label="Perintah gambar">⌘</label>
         <input id="command-input" aria-label="Perintah gambar" role="combobox" aria-autocomplete="list" aria-controls="command-suggestions" aria-expanded="false" type="text" autocomplete="off" spellcheck="false" placeholder="Ketik L, DLI, atau perintah lain">
         <div id="command-suggestions" role="listbox" aria-label="Rekomendasi perintah" hidden></div>
+        <button id="command-continue" type="button" hidden>Lanjut</button>
         <button id="undo" type="button" aria-label="Undo" title="Undo (Ctrl+Z)" disabled>↶</button>
         <button id="redo" type="button" aria-label="Redo" title="Redo (Ctrl+Shift+Z)" disabled>↷</button>
       </div>

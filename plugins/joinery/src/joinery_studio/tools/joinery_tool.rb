@@ -12,8 +12,8 @@ module Bima
         TAB_KEY = 9
         ESCAPE_KEY = 27
         PICK_PROMPTS = {
-          'pick_host' => 'Klik grup atau komponen pertama (Host).',
-          'pick_guest' => 'Klik grup atau komponen kedua (Guest).',
+          'pick_host' => 'Klik penerima di model.',
+          'pick_guest' => 'Klik pasangan di model.',
           'review' => 'Tab untuk menukar peran. Esc untuk memilih ulang.'
         }.freeze
         PICK_ERROR = 'Klik grup atau komponen kayu. Bungkus bidang lepas dengan Make Group terlebih dahulu.'

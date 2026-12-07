@@ -8,7 +8,7 @@
 4. Atur **Palet Aktif 4 Slot** (60% Utama, 30% Sekunder, 10% Aksen, 4/Detail) melalui tab **Katalog**, **Generator**, **Serat & Produksi**, atau **Pratinjau**.
 5. Klik **Terapkan 1 Palet** untuk memetakan seluruh peran sekaligus dalam satu transaksi **Undo**, atau **Terapkan 1 Warna** untuk satu warna solid.
 
-Untuk menyimpan palet aktif, buka **Katalog**, isi nama, lalu klik **Simpan Palet**. Kartu palet kustom muncul di awal katalog dan tersedia saat panel dibuka lagi.
+Untuk menyimpan palet aktif, buka **Opsi palet**, isi nama, lalu klik **Simpan palet**. Kartu palet kustom muncul di awal katalog dan tersedia saat panel dibuka lagi. Untuk tekstur lokal, pilih slot dan buka **Serat & Produksi → Pilih file**.
 
 ## Fitur Utama 1.0.0
 

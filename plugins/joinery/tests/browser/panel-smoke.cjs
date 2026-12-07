@@ -211,7 +211,7 @@ async function verify() {
     assert.equal(await get("host-name").locator("b").count(), 0);
     await page.evaluate(() => window.viewportFixture.result("unsupported", null,
       "Objek ini sudah dipilih. Klik grup atau komponen lain."));
-    assert.equal(await get("result-heading").innerText(), "Pilih pasangan");
+    assert.equal(await get("result-heading").innerText(), "Klik pasangan di model");
     assert.equal((await get("result-detail").innerText()).startsWith("Objek ini sudah dipilih"), true);
     await page.evaluate(() => window.viewportFixture.result("idle", null));
     checks.push("Reset memulai dari penerima dan mempertahankan fokus; nama part tetap teks, salah pilih memberi petunjuk.");

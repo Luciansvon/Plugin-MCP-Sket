@@ -1,5 +1,9 @@
 # Verifikasi BOM Workshop
 
+## Status pindai dan ekspor
+
+`tests/panel_smoke.py` memakai laporan dari 3 tes integrasi Ruby dan 53 asersi. Pada 1040 × 720 serta 390 × 480, pindai gagal hanya menampilkan pesan pemulihan, pindai ulang memakai konteks yang tersedia, harga/tarif yang kurang dapat difokuskan dari tab Biaya, dan menu Ekspor mengirim jenis `costs` atau `quotation` sesuai pilihan. Bukti Chromium dan callback tiruan ada di `.artifacts/ui-fix-2026-12-06/bom/` dari root monorepo.
+
 ## 0.2.1 · Integrasi Joinery Studio
 
 4 Desember 2026, WIB. Pengujian menggunakan Ruby 3.4.9, Python 3.13.15, dan Node.js 24.14.1.

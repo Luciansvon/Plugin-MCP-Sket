@@ -39,7 +39,7 @@ const commandLabels = {
   select_group: "Sorot grup",
   set_camera: "Atur kamera",
   render_view: "Render preview",
-  undo: "Batalkan langkah",
+  undo: "Urungkan",
   run_batch: "Jalankan paket",
   list_ecosystem_plugins: "Daftar pengaya ekosistem",
   call_plugin_tool: "Alat pengaya ekosistem",
@@ -212,12 +212,11 @@ function renderEcosystemPlugins(plugins) {
   }
   box.hidden = false;
   plugins.forEach((plugin) => {
-    const label = `${plugin.name} v${plugin.version} · ${plugin.tool_count} alat`;
     if (plugin.can_open_panel) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "ecosystem-chip ecosystem-chip-btn";
-      btn.textContent = label;
+      btn.textContent = plugin.name;
       btn.title = `Buka panel ${plugin.name}`;
       btn.addEventListener("click", async () => {
         showNotice();
@@ -232,7 +231,7 @@ function renderEcosystemPlugins(plugins) {
     }
     const chip = document.createElement("span");
     chip.className = "ecosystem-chip";
-    chip.textContent = label;
+    chip.textContent = plugin.name;
     list.append(chip);
   });
 }
@@ -360,7 +359,7 @@ function parseCommand(value) {
     return ["set_camera", { view: viewNames[match[1].toLowerCase()], perspective }];
   }
   if (/^(render\s+preview|preview|pratinjau)$/i.test(value)) return ["render_view", {}];
-  if (/^(batal|undo)$/i.test(value)) return ["undo", {}];
+  if (/^(urungkan|batal|undo)$/i.test(value)) return ["undo", {}];
   if (/^status$/i.test(value)) return ["get_model_info", {}];
   return null;
 }
@@ -582,7 +581,7 @@ shortcuts.forEach((button) => button.addEventListener("click", () => {
   prompt.focus();
 }));
 
-byId("undo-quick").addEventListener("click", () => runCommand("undo", {}, "Batalkan langkah"));
+byId("undo-quick").addEventListener("click", () => runCommand("undo", {}, commandLabels.undo));
 
 composer.addEventListener("pointermove", (event) => {
   if (reduceMotion.matches || event.pointerType !== "mouse") return;

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="dark" data-layout="panel">
+<html lang="en" data-theme="light" data-layout="panel">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -10,54 +10,48 @@
   <script src="app.js" defer></script>
 </head>
 <body>
-  <!-- HORIZONTAL TOP RIBBON BAR (Opsi C) -->
-  <div id="ribbonBar" class="ribbon-bar" aria-label="CadOps Studio Ribbon">
-    <div class="ribbon-brand">
-      <span class="brand-mark" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M5 8.5 12 4.5 19 8.5v7L12 19.5 5 15.5z"></path>
-          <path d="M5 8.5 12 12.5 19 8.5"></path>
-          <path d="M12 12.5v7"></path>
+  <section id="ribbonBar" class="ribbon-bar" aria-label="CadOps Studio Ribbon">
+    <div class="ribbon-controls">
+      <nav class="ribbon-tabs" aria-label="Ribbon modules">
+        <button type="button" class="rtab-btn active" data-tab="bevel" aria-pressed="true">Bevel</button>
+        <button type="button" class="rtab-btn" data-tab="create" aria-pressed="false">Create</button>
+        <button type="button" class="rtab-btn" data-tab="deform" aria-pressed="false">Deform</button>
+        <button type="button" class="rtab-btn" data-tab="boolean" aria-pressed="false">Boolean</button>
+        <button type="button" class="rtab-btn" data-tab="tools" aria-pressed="false">Tools</button>
+      </nav>
+      <div id="ribbonPicker" class="ribbon-picker">
+        <select id="ribbonMode" class="ribbon-select" aria-label="Bevel profile"></select>
+        <svg class="ribbon-profile-icon" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+          <polyline id="ribbonProfileGlyph"></polyline>
         </svg>
-      </span>
-      <span class="version-pill" id="ribbonVersionPill">0.3</span>
+      </div>
+      <div id="ribbonParamsGroup" class="ribbon-params"></div>
+      <div class="ribbon-selection">
+        <button id="ribbonPickBtn" class="mini-btn" type="button" title="Pick in viewport" aria-pressed="false">Pick</button>
+        <div class="status-pill" role="status">
+          <span id="ribbonStatusDot" class="status-dot empty" aria-hidden="true"></span>
+          <span id="ribbonStatusText" class="ribbon-context-text">Select object or edges</span>
+        </div>
+      </div>
+      <div class="ribbon-actions">
+        <button id="ribbonApplyBtn" class="apply-mini-btn" type="button">Apply</button>
+        <button id="ribbonToPanelBtn" class="text-btn" type="button">Panel</button>
+      </div>
     </div>
-
-    <nav class="ribbon-tabs" role="tablist" aria-label="Ribbon Modules">
-      <button type="button" class="rtab-btn active" data-tab="bevel">Bevel</button>
-      <button type="button" class="rtab-btn" data-tab="create">Create</button>
-      <button type="button" class="rtab-btn" data-tab="deform">Deform</button>
-      <button type="button" class="rtab-btn" data-tab="boolean">Boolean</button>
-      <button type="button" class="rtab-btn" data-tab="tools">Tools</button>
-    </nav>
-
-    <div class="ribbon-divider"></div>
-
-    <div id="ribbonQuickGroup" class="ribbon-quick-cards"></div>
-
-    <div id="ribbonParamsGroup" class="ribbon-params"></div>
-
-    <div class="ribbon-actions">
-      <span id="ribbonStatusDot" class="status-dot empty" title="Selection status"></span>
-      <button id="ribbonPickBtn" class="mini-btn" type="button" title="Pick in Viewport">Pick</button>
-      <button id="ribbonApplyBtn" class="apply-mini-btn" type="button">Apply</button>
+    <div id="ribbonContext" class="ribbon-context hidden">
+      <div id="ribbonSharedGuard" class="ribbon-guard hidden">
+        <span id="ribbonSharedLabel" class="guard-label"></span>
+        <div role="group" aria-label="Shared component scope">
+          <button type="button" class="mini-btn" data-cmode="unique" title="Change only this instance" aria-pressed="false">Unique</button>
+          <button type="button" class="mini-btn" data-cmode="shared" title="Change all shared instances" aria-pressed="false">Shared</button>
+        </div>
+      </div>
+      <div id="ribbonWarning" class="ribbon-warning hidden">
+        <span id="ribbonWarningText" class="ribbon-context-text" role="status"></span>
+        <button id="ribbonFitSafeBtn" class="fit-btn hidden" type="button">Fit Safe</button>
+      </div>
     </div>
-
-    <div class="ribbon-window-btns">
-      <button id="ribbonToPanelBtn" class="icon-btn" type="button" title="Switch to Side Panel" aria-label="Switch to Panel">
-        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
-          <rect x="3" y="3" width="14" height="14" rx="2.5"></rect>
-          <line x1="11.5" y1="3" x2="11.5" y2="17"></line>
-        </svg>
-      </button>
-      <button id="ribbonThemeBtn" class="icon-btn" type="button" title="Toggle Dark / Light" aria-label="Toggle Theme">
-        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
-          <path d="M10 3V4.5M10 15.5V17M3 10H4.5M15.5 10H17M5.05 5.05L6.1 6.1M13.9 13.9L14.95 14.95M14.95 5.05L13.9 6.1M6.1 13.9L5.05 14.95"></path>
-          <circle cx="10" cy="10" r="3.2"></circle>
-        </svg>
-      </button>
-    </div>
-  </div>
+  </section>
 
   <!-- SIDE PANEL SHELL -->
   <div id="panelShell" class="app-shell">
@@ -71,7 +65,6 @@
           </svg>
         </span>
         <span class="brand-name">CadOps Studio</span>
-        <span class="version-pill" id="versionPill">0.3</span>
       </div>
       <div class="header-actions">
         <button id="layoutToggle" class="icon-btn" type="button" title="Switch to Top Ribbon" aria-label="Switch to Ribbon">
@@ -134,7 +127,6 @@
         <div class="preview-card">
           <div class="preview-head">
             <span class="section-label">Profile Preview</span>
-            <span id="activeProfileBadge" class="badge">Fillet</span>
           </div>
           <div class="svg-stage">
             <svg id="bevelPreviewSvg" viewBox="0 0 220 124" width="100%" height="124">

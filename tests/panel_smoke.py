@@ -23,7 +23,8 @@ def exercise(page: Page, output: Path) -> None:
     page.goto(PANEL.as_uri())
     expect(page.locator("#model-label")).to_have_text("Model uji · mm")
     expect(page.locator("#ecosystem-box")).to_have_js_property("hidden", False)
-    expect(page.locator("#ecosystem-list")).to_contain_text("Sket Namer v0.6.0")
+    expect(page.locator("#ecosystem-list")).to_have_text("Sket Namer")
+    page.screenshot(path=output / "opening-640x700.png", animations="disabled")
 
     connection = page.locator("#connection")
     expect(connection).to_have_attribute("aria-pressed", "false")
@@ -107,7 +108,7 @@ def exercise(page: Page, output: Path) -> None:
     command.press("Enter")
     expect(page.locator('#activity [data-state="done"]').first).to_contain_text("Model uji")
     expect(page.locator("#ecosystem-box")).to_have_js_property("hidden", False)
-    expect(page.locator("#ecosystem-list")).to_contain_text("Sket Namer v0.6.0")
+    expect(page.locator("#ecosystem-list")).to_have_text("Sket Namer")
 
     page.locator("h2").first.click()
     page.mouse.move(401, 635)
@@ -124,7 +125,7 @@ def exercise(page: Page, output: Path) -> None:
     expect(page.locator('#activity [data-state="error"]')).to_contain_text(
         "Grup atau material yang diminta tidak ditemukan"
     )
-    page.get_by_role("button", name="Batal", exact=True).click()
+    page.get_by_role("button", name="Urungkan", exact=True).click()
     expect(page.locator('#activity [data-state="done"]').first).to_contain_text(
         "Langkah terakhir dibatalkan"
     )
@@ -137,6 +138,8 @@ def exercise(page: Page, output: Path) -> None:
     expect(page.locator("#model")).to_be_visible()
     expect(page.locator("#ecosystem-box")).to_be_visible()
     expect(page.locator("#group-list li")).to_have_count(1)
+    page.get_by_role("button", name="Sket Namer", exact=True).click()
+    page.wait_for_function('window.lastOpenedPlugin === "pulgin_namer"')
     page.get_by_role("button", name="Muat berikutnya").click()
     expect(page.locator("#group-list li")).to_have_count(2)
     page.screenshot(path=output / "panel-model.png", animations="disabled")
@@ -145,8 +148,8 @@ def exercise(page: Page, output: Path) -> None:
     page.get_by_role("button", name="Muat ulang").click()
     expect(page.locator("#group-list li")).to_have_count(1)
 
-    page.get_by_role("button", name="Preview", exact=True).click()
-    expect(page.get_by_text("Belum ada preview.")).to_be_visible()
+    page.get_by_role("button", name="Pratinjau", exact=True).click()
+    expect(page.get_by_text("Belum ada gambar.")).to_be_visible()
     page.get_by_role("button", name="Render PNG").click()
     expect(page.locator("#preview-image")).to_be_visible()
     expect(page.locator("#preview-path")).to_have_value(
@@ -202,12 +205,18 @@ def exercise(page: Page, output: Path) -> None:
     )
 
 
-def check_layout(page: Page) -> None:
+def check_layout(page: Page, output: Path) -> None:
+    page.set_viewport_size({"width": 360, "height": 470})
     page.add_init_script(path=HOST)
     page.goto(PANEL.as_uri())
     expect(page.locator("#model-label")).to_have_text("Model uji · mm")
     expect(page.locator("#ecosystem-box")).to_have_js_property("hidden", False)
-    expect(page.locator("#ecosystem-list")).to_contain_text("Sket Namer v0.6.0")
+    expect(page.locator("#ecosystem-list")).to_have_text("Sket Namer")
+    empty = page.locator("#activity-empty").bounding_box()
+    dock = page.locator("#dock").bounding_box()
+    assert empty["y"] + empty["height"] <= dock["y"], (empty, dock)
+    expect(page.get_by_role("button", name="Jalankan")).to_be_in_viewport()
+    page.screenshot(path=output / "opening-360x470.png", animations="disabled")
     assert page.locator(".rail-indicator").evaluate(
         "(marker) => getComputedStyle(marker).transitionDuration === '0s'"
     )
@@ -220,7 +229,7 @@ def check_layout(page: Page) -> None:
                 .every(element => element.scrollWidth <= element.clientWidth)"""
             ), (width, button.inner_text())
     print(
-        "PASS all three views at 360, 445, 640 and 900 px. Reduced Motion removes the tab transition."
+        "PASS opening hint and action at 360×470. All views fit 360, 445, 640 and 900 px. Reduced Motion removes the tab transition."
     )
 
 
@@ -260,7 +269,7 @@ def main() -> None:
         if args.axe:
             check_accessibility(desktop, args.axe)
         reduced = browser.new_page(reduced_motion="reduce")
-        check_layout(reduced)
+        check_layout(reduced, args.output)
         browser.close()
 
 

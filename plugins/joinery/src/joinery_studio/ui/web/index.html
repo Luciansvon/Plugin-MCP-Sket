@@ -18,7 +18,7 @@
         <div class="app-mark" aria-hidden="true"><i></i><i></i></div>
         <div class="app-title">
           <h1>Joinery Studio</h1>
-          <p id="app-mode">Pilih tipe sambungan</p>
+          <p id="app-mode" hidden>Edit sambungan</p>
         </div>
         <div class="toolbar-actions">
           <button id="swap-roles" type="button" class="icon-button" title="Tukar peran" aria-label="Tukar peran" disabled>
@@ -32,15 +32,16 @@
     </header>
 
     <main>
-      <section class="joint-catalog" id="joint-catalog" aria-labelledby="family-heading" hidden>
-        <div class="family-strip" id="joint-kind" role="toolbar" aria-label="Jenis sambungan"></div>
+      <section class="joint-catalog" id="joint-catalog" aria-label="Sambungan" hidden>
         <div class="family-selection">
-          <h2 id="family-heading">Sambungan</h2>
-          <select id="joint-variant" aria-label="Varian sambungan"></select>
+          <label for="joint-kind">Jenis</label>
+          <label for="joint-variant">Varian</label>
+          <select id="joint-kind"></select>
+          <select id="joint-variant"></select>
         </div>
       </section>
 
-      <section aria-labelledby="parts-heading">
+      <section id="parts-section" aria-labelledby="parts-heading" hidden>
         <div class="section-title">
           <h2 id="parts-heading">Part terpilih</h2>
           <p id="pick-count">0 dari 2</p>
@@ -72,13 +73,13 @@
             <span data-operation="add"><i></i>Tambah</span>
           </div>
         </div>
-        <div class="result" role="status" aria-live="polite" aria-atomic="true">
+        <div id="contact-status" class="result" role="status" aria-live="polite" aria-atomic="true" hidden>
           <div class="result-heading">
             <span class="result-dot" aria-hidden="true"></span>
-            <h2 id="result-heading">Belum diperiksa</h2>
+            <h2 id="result-heading">Pemeriksaan sambungan</h2>
             <p id="gap-reading" class="gap-reading" hidden></p>
           </div>
-          <p id="result-detail">Pilih dua grup atau komponen di model SketchUp.</p>
+          <p id="result-detail" hidden></p>
         </div>
       </section>
 

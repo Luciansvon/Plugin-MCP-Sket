@@ -21,7 +21,7 @@
           <span class="glyph glyph-model" aria-hidden="true"></span>Model
         </button>
         <button type="button" data-view="preview" aria-controls="preview">
-          <span class="glyph glyph-preview" aria-hidden="true"></span>Preview
+          <span class="glyph glyph-preview" aria-hidden="true"></span>Pratinjau
         </button>
       </nav>
     </aside>
@@ -43,20 +43,16 @@
         </div>
       </header>
       <div id="notice" class="notice" role="status" hidden></div>
-      <section id="actions" class="page action-page" aria-labelledby="actions-title">
+      <section id="actions" class="page action-page" aria-labelledby="actions-title" tabindex="0">
         <div class="page-top">
           <h2 id="actions-title">Aktivitas model</h2>
-          <p>Perintah dari panel maupun asisten AI tampil langsung di sini.</p>
         </div>
-        <p id="activity-empty" class="empty-row">Pilih Balok untuk mengisi perintah pertama, atau aktifkan MCP untuk menerima perintah AI.</p>
+        <p id="activity-empty" class="empty-row">Pilih Balok atau ketik perintah.</p>
         <ol id="activity" class="activity" aria-live="polite" aria-relevant="additions text"></ol>
       </section>
       <section id="model" class="page" aria-labelledby="model-title" hidden>
         <div class="page-top page-top-row">
-          <div>
-            <h2 id="model-title">Grup model</h2>
-            <p>Grup tingkat teratas di dokumen aktif.</p>
-          </div>
+          <h2 id="model-title">Grup teratas</h2>
           <button type="button" id="refresh-groups" class="secondary">Muat ulang</button>
         </div>
         <p id="groups-meta" class="empty-row" role="status">Membaca grup…</p>
@@ -69,10 +65,7 @@
       </section>
       <section id="preview" class="page" aria-labelledby="preview-title" hidden>
         <div class="page-top page-top-row">
-          <div>
-            <h2 id="preview-title">Preview</h2>
-            <p>Pratinjau kamera SketchUp dan render studio Blender langsung di sini.</p>
-          </div>
+          <h2 id="preview-title">Gambar model</h2>
           <button type="button" id="render-preview" class="secondary">Render PNG</button>
         </div>
         <div id="render-progress" class="render-progress" hidden>
@@ -87,7 +80,7 @@
         <figure class="preview-frame">
           <div id="preview-empty" class="preview-empty">
             <span class="glyph glyph-preview" aria-hidden="true"></span>
-            <span>Belum ada preview.</span>
+            <span>Belum ada gambar.</span>
           </div>
           <img id="preview-image" width="1280" height="960" alt="Pratinjau model SketchUp yang dirender" hidden>
         </figure>
@@ -116,7 +109,7 @@
               <span class="glyph glyph-preview" aria-hidden="true"></span>PNG
             </button>
             <button type="button" id="undo-quick" class="shortcut-undo" title="Batalkan langkah terakhir di SketchUp">
-              <span class="glyph glyph-undo" aria-hidden="true"></span>Batal
+              <span class="glyph glyph-undo" aria-hidden="true"></span>Urungkan
             </button>
           </div>
           <div class="composer-top">
@@ -131,12 +124,12 @@
                 <p>Gandakan 42 200 x 0 x 0 x 3 · Hapus 42</p>
                 <p>Buat material Kayu #A66C47 [opasitas 0.8]</p>
                 <p>Pasang material Kayu ke 42</p>
-                <p>Kamera isometrik [perspektif] · Render preview · Batal</p>
+                <p>Kamera isometrik [perspektif] · Render preview · Urungkan</p>
               </div>
             </details>
           </div>
           <div class="composer-row">
-            <input id="prompt" name="prompt" type="text" autocomplete="off" maxlength="235" placeholder="Contoh: Buat balok 600 x 350 x 25" required>
+            <input id="prompt" name="prompt" type="text" autocomplete="off" maxlength="235" required>
             <button id="run" class="primary" type="submit">Jalankan</button>
           </div>
         </form>

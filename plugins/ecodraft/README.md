@@ -9,7 +9,7 @@ Papan gambar kerja 2D berstandar CAD lengkap pendamping SketchUp Desktop (pengga
 - **Dimensi, Simbol, & Alat Gambar 2D:** Dimensi linier/sejajar/berantai/bertingkat/koordinat bor (`DOR`)/sudut/radius/diameter/3-lapis otomatis bertoleransi dengan jangkar anti-putus `AnchorRef`, simbol arah serat kayu/pelapis tepi/engsel/elevasi, 11 mode OSNAP `< 1 ms`, alat gambar & ubah 2D lengkap, serta berkas proyek `.ecodraft`.
 - **Ekspor & Integrasi Ekosistem:** 10 lapisan standar (termasuk `99_DEFPOINTS` non-cetak), 12+ arsiran material otomatis, profil cetak (Monokrom, Abu-Abu, Berwarna), ekspor **Vector PDF**, **Clean DXF** (`ARC`/`CIRCLE` asli), **SVG**, dan **PNG**, serta pembaca gabungan 4 kamus metadata (`Namer`, `BOM`, `CadOps`, `Joinery`) + orkestrasi Hub MCP.
 
-## EcoDraft 0.3.1
+## EcoDraft 0.3.2
 
 EcoDraft mencakup M0–M4 dan tersedia sebagai RBZ Windows x64 dengan tombol toolbar khusus di SketchUp, palet alat 1 kolom berkelompok gaya AutoCAD/Photoshop (klik kanan atau tahan klik untuk menu alat sejenis), dan antarmuka bebas menu klik kanan web. Buka melalui ikon toolbar **EcoDraft** atau **Extensions → EcoDraft → Buka papan gambar**, lalu ikuti urutan berikut.
 
@@ -25,6 +25,8 @@ EcoDraft mencakup M0–M4 dan tersedia sebagai RBZ Windows x64 dengan tombol too
 **Seleksi.** Klik objek 2D untuk menampilkan aksi di Inspektor. Seret badan objek untuk menggeser. Kotak biru pada ujung garis atau sisi lingkaran mengubah ujung atau radius. Klik viewport untuk menampilkan 8 pegangan bingkai; saat **Kunci skala** aktif, menarik bingkai memotong area tampil tanpa mengubah skala gambar, dan **Reset bingkai** memulihkan batas penuh. Seret pada area kosong dari kiri ke kanan untuk memilih objek yang seluruhnya masuk kotak. Tarik sebaliknya untuk memilih objek yang tersentuh. Klik komponen pada viewport dan gunakan **Salin garis ke 2D** untuk mendapatkan garis yang bisa diedit di lembar.
 
 **Move** menerima pilihan objek 2D atau viewport. Klik titik pangkal, arahkan ke tujuan, lalu klik lagi. Kamu juga bisa menyeret dari titik pangkal. **DI** mengukur jarak dan **DLI** memasang dimensi. Aktifkan **OSNAP**, klik dua snap model dari viewport yang sama, lalu letakkan dimensi setelah melihat angka pratinjau. Tampak standar menampilkan ukuran proyeksi. Pandangan miring, perspektif, dan Scene memakai posisi 3D pada titik snap. Jika titik sumber dimensi terhapus setelah **Sync 3D**, pilih dimensi bertanda `△` lalu tekan **Sambungkan ulang** untuk menautkannya ke titik baru.
+
+**Trim, Ukur, dan Teks.** Aktifkan **Trim** lalu arahkan kursor ke ruas garis atau polyline 2D di antara garis batas. Klik ruas yang disorot untuk membuangnya. Alat yang meminta seleksi lebih dulu menyediakan tombol **Lanjut**. **Ukur** menampilkan jarak saat kursor digerakkan dari titik pertama dan menyimpan hasil terakhir di kanvas selama alat aktif. Untuk **Teks**, klik posisi, ketik isi, lalu tekan **Enter**. Tekan **Esc** untuk keluar dari alat yang aktif.
 
 Untuk radius atau diameter, klik tepi kurva lalu arahkan label ke luar. Pratinjau menunjukkan garis yang segaris dengan radius, satu panah pada kurva, dan garis pendek di bawah label. Klik kanan pada dimensi untuk menggeser letak angka atau menghapusnya. Roda mouse di Inspektor menggulir pengaturan. Roda di kanvas tetap mengatur zoom.
 

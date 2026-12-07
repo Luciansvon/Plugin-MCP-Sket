@@ -3,6 +3,7 @@
 
   var currentState = null;
   var toastTimer = null;
+  var lastRibbonHeight = 0;
 
   var CREATE_MODES = [
     { id: 'shell', label: 'Shell' },
@@ -154,7 +155,6 @@
     byId('dimHLine').setAttribute('y2', (oy + scaleH).toFixed(1));
     byId('dimHLabel').setAttribute('y', (oy + scaleH * 0.5 + 3).toFixed(1));
     byId('dimHLabel').textContent = 'H: ' + hMm + 'mm';
-    byId('activeProfileBadge').textContent = (bevel.profile_id || 'fillet').replace('_', '-');
   }
 
   function renderProfileCards(profiles, activeId) {
@@ -374,18 +374,38 @@
     });
   }
 
+  function renderRibbonPicker(items, activeId, name, action, key) {
+    var picker = byId('ribbonMode');
+    if (picker.options.length !== items.length || items.some(function (item, index) {
+      return picker.options[index].value !== item.id || picker.options[index].text !== (item.label ?? item.name);
+    })) {
+      picker.replaceChildren.apply(picker, items.map(function (item) {
+        return new Option(item.label ?? item.name, item.id);
+      }));
+    }
+    picker.setAttribute('aria-label', name);
+    picker.disabled = !items.length;
+    picker.value = activeId;
+    if (picker.selectedIndex === -1 && items.length) picker.selectedIndex = 0;
+    picker.onchange = function (event) {
+      callRuby(action, { [key]: event.target.value });
+    };
+  }
+
   function renderRibbon(state) {
     var activeTab = state.active_tab || 'bevel';
     document.querySelectorAll('.rtab-btn').forEach(function (btn) {
-      btn.classList.toggle('active', btn.getAttribute('data-tab') === activeTab);
+      var active = btn.getAttribute('data-tab') === activeTab;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', String(active));
     });
-    byId('ribbonVersionPill').textContent = state.version || '0.3';
-    byId('ribbonPickBtn').classList.toggle('active', !!state.tool_active);
-    byId('ribbonPickBtn').classList.toggle('hidden', !['bevel', 'boolean'].includes(activeTab));
+    var pick = byId('ribbonPickBtn');
+    pick.classList.toggle('active', !!state.tool_active);
+    pick.classList.toggle('hidden', !['bevel', 'boolean'].includes(activeTab));
+    pick.setAttribute('aria-pressed', String(!!state.tool_active));
 
-    var quick = byId('ribbonQuickGroup');
     var params = byId('ribbonParamsGroup');
-    quick.innerHTML = '';
+    var focusId = params.contains(document.activeElement) ? document.activeElement.id : '';
     params.innerHTML = '';
 
     var bevel = state.bevel || {};
@@ -393,110 +413,87 @@
     var deform = state.deform || {};
     var boolState = state.boolean || {};
     var tools = state.tools || {};
+    var showProfileGlyph = activeTab === 'bevel' && Boolean(state.profiles && state.profiles.length);
+    byId('ribbonPicker').classList.toggle('has-profile', showProfileGlyph);
 
     if (activeTab === 'bevel') {
-      (state.profiles || []).forEach(function (prof) {
-        var pts = computeProfilePts(prof.id, 6, false, false).map(function (p) {
-          return (4 + p[0] * 14).toFixed(1) + ',' + (2 + p[1] * 12).toFixed(1);
+      renderRibbonPicker(state.profiles || [], bevel.profile_id, 'Bevel profile', 'update_bevel', 'profile_id');
+      if (showProfileGlyph) {
+        var glyph = computeProfilePts(byId('ribbonMode').value, 6, false, false).map(function (point) {
+          return (2 + point[0] * 16).toFixed(1) + ',' + (2 + point[1] * 16).toFixed(1);
         }).join(' ');
-        var btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'rcard' + (prof.id === bevel.profile_id ? ' active' : '');
-        btn.innerHTML = '<svg viewBox="0 0 22 16" fill="none"><polyline points="' + pts + '" stroke="currentColor" stroke-width="2"/></svg><span>' + prof.name + '</span>';
-        btn.addEventListener('click', function () { callRuby('update_bevel', { profile_id: prof.id }); });
-        quick.appendChild(btn);
-      });
+        byId('ribbonProfileGlyph').setAttribute('points', glyph);
+      }
 
       params.innerHTML =
-        '<span class="ribbon-param-lbl">W</span>' +
-        '<input id="ribBevelW" class="ribbon-num" type="number" min="0.1" step="0.5" value="' + (bevel.width_mm || 3) + '" />' +
-        '<span class="ribbon-param-lbl">Seg</span>' +
+        '<label for="ribBevelW" class="ribbon-param-lbl">Width</label>' +
+        '<div class="ribbon-value">' +
+        '<input id="ribBevelW" class="ribbon-num" type="number" aria-label="Width (mm)" min="0.1" step="0.5" value="' + (bevel.width_mm || 3) + '" />' +
+        '<span class="ribbon-unit" aria-hidden="true">mm</span></div>' +
+        '<label for="ribBevelSeg" class="ribbon-param-lbl">Segments</label>' +
         '<input id="ribBevelSeg" class="ribbon-num" type="number" min="1" max="24" step="1" value="' + (bevel.segments || 6) + '" />';
+      byId('ribBevelSeg').disabled = bevel.supports_segments === false;
       byId('ribBevelW').addEventListener('change', function (e) { callRuby('update_bevel', { width_mm: Number(e.target.value) }); });
       byId('ribBevelSeg').addEventListener('change', function (e) { callRuby('update_bevel', { segments: Number(e.target.value) }); });
     } else if (activeTab === 'create') {
-      CREATE_MODES.forEach(function (item) {
-        var btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'rcard' + (item.id === create.mode ? ' active' : '');
-        btn.innerHTML = '<svg viewBox="0 0 22 16" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="2" width="16" height="12" rx="2"/></svg><span>' + item.label + '</span>';
-        btn.addEventListener('click', function () { callRuby('update_create', { mode: item.id }); });
-        quick.appendChild(btn);
-      });
+      var createMode = create.mode || 'shell';
+      renderRibbonPicker(CREATE_MODES, createMode, 'Create operation', 'update_create', 'mode');
 
-      if (create.mode === 'shell') {
+      if (createMode === 'shell') {
         params.innerHTML =
-          '<span class="ribbon-param-lbl">Wall</span>' +
+          '<label for="ribShellT" class="ribbon-param-lbl">Wall (mm)</label>' +
           '<input id="ribShellT" class="ribbon-num" type="number" min="0.5" step="0.5" value="' + (create.thickness_mm || 5) + '" />' +
-          '<select id="ribShellOpen" class="ribbon-select"><option value="top">Top Open</option><option value="front">Front Open</option><option value="bottom">Bot Open</option><option value="none">Closed</option></select>';
+          '<select id="ribShellOpen" class="ribbon-select" aria-label="Open face"><option value="top">Top Open</option><option value="front">Front Open</option><option value="bottom">Bot Open</option><option value="none">Closed</option></select>';
         byId('ribShellOpen').value = create.open_face || 'top';
         byId('ribShellT').addEventListener('change', function (e) { callRuby('update_create', { thickness_mm: Number(e.target.value) }); });
         byId('ribShellOpen').addEventListener('change', function (e) { callRuby('update_create', { open_face: e.target.value }); });
-      } else if (create.mode === 'thicken') {
+      } else if (createMode === 'thicken') {
         params.innerHTML =
-          '<span class="ribbon-param-lbl">Thick</span>' +
+          '<label for="ribThickV" class="ribbon-param-lbl">Thickness (mm)</label>' +
           '<input id="ribThickV" class="ribbon-num" type="number" min="0.5" step="0.5" value="' + (create.thicken_mm || 18) + '" />' +
-          '<select id="ribThickDir" class="ribbon-select"><option value="out">Out</option><option value="center">Center</option><option value="in">In</option></select>';
+          '<select id="ribThickDir" class="ribbon-select" aria-label="Thickness direction"><option value="out">Out</option><option value="center">Center</option><option value="in">In</option></select>';
         byId('ribThickDir').value = create.direction || 'out';
         byId('ribThickV').addEventListener('change', function (e) { callRuby('update_create', { thicken_mm: Number(e.target.value) }); });
         byId('ribThickDir').addEventListener('change', function (e) { callRuby('update_create', { direction: e.target.value }); });
       } else {
         params.innerHTML =
-          '<span class="ribbon-param-lbl">Seg</span>' +
+          '<label for="ribLoftSeg" class="ribbon-param-lbl">Segments</label>' +
           '<input id="ribLoftSeg" class="ribbon-num" type="number" min="1" max="24" step="1" value="' + (create.loft_segments || 6) + '" />';
         byId('ribLoftSeg').addEventListener('change', function (e) { callRuby('update_create', { loft_segments: Number(e.target.value) }); });
       }
     } else if (activeTab === 'deform') {
-      DEFORM_MODES.forEach(function (item) {
-        var btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'rcard' + (item.id === deform.mode ? ' active' : '');
-        btn.innerHTML = '<svg viewBox="0 0 22 16" fill="none" stroke="currentColor" stroke-width="1.8"><polygon points="6,2 16,2 19,14 3,14"/></svg><span>' + item.label + '</span>';
-        btn.addEventListener('click', function () { callRuby('update_deform', { mode: item.id }); });
-        quick.appendChild(btn);
-      });
+      renderRibbonPicker(DEFORM_MODES, deform.mode, 'Deform operation', 'update_deform', 'mode');
       var isSt = deform.mode === 'stretch';
+      var amount = isSt ? (deform.stretch_mm ?? 20) : (deform.amount ?? 8);
       params.innerHTML =
-        '<select id="ribDefAx" class="ribbon-select"><option value="X">X</option><option value="Y">Y</option><option value="Z">Z</option></select>' +
-        '<input id="ribDefAmt" class="ribbon-num" type="number" step="' + (isSt ? '5' : '1') + '" value="' + (isSt ? (deform.stretch_mm || 20) : (deform.amount || 8)) + '" />';
+        '<select id="ribDefAx" class="ribbon-select" aria-label="Deform axis"><option value="X">X</option><option value="Y">Y</option><option value="Z">Z</option></select>' +
+        '<label for="ribDefAmt" class="ribbon-param-lbl">' + (isSt ? 'Stretch (mm)' : 'Angle (°)') + '</label>' +
+        '<input id="ribDefAmt" class="ribbon-num" type="number" step="' + (isSt ? '5' : '1') + '" value="' + amount + '" />';
       byId('ribDefAx').value = deform.axis || 'Z';
       byId('ribDefAx').addEventListener('change', function (e) { callRuby('update_deform', { axis: e.target.value }); });
       byId('ribDefAmt').addEventListener('change', function (e) {
         callRuby('update_deform', isSt ? { stretch_mm: Number(e.target.value) } : { amount: Number(e.target.value) });
       });
     } else if (activeTab === 'boolean') {
-      BOOLEAN_OPS.forEach(function (item) {
-        var btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'rcard' + (item.id === boolState.operation ? ' active' : '');
-        btn.innerHTML = '<svg viewBox="0 0 22 16" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="9" height="10"/><circle cx="14" cy="8" r="5"/></svg><span>' + item.label + '</span>';
-        btn.addEventListener('click', function () { callRuby('update_boolean', { operation: item.id }); });
-        quick.appendChild(btn);
-      });
+      renderRibbonPicker(BOOLEAN_OPS, boolState.operation, 'Boolean operation', 'update_boolean', 'operation');
       if (boolState.operation === 'slice') {
         params.innerHTML =
-          '<select id="ribSlAx" class="ribbon-select"><option value="X">X</option><option value="Y">Y</option><option value="Z">Z</option></select>' +
+          '<select id="ribSlAx" class="ribbon-select" aria-label="Slice axis"><option value="X">X</option><option value="Y">Y</option><option value="Z">Z</option></select>' +
+          '<label for="ribSlPos" class="ribbon-param-lbl">Position (%)</label>' +
           '<input id="ribSlPos" class="ribbon-num" type="number" min="5" max="95" step="5" value="' + (boolState.slice_pos || 50) + '" />';
         byId('ribSlAx').value = boolState.slice_axis || 'X';
         byId('ribSlAx').addEventListener('change', function (e) { callRuby('update_boolean', { slice_axis: e.target.value }); });
         byId('ribSlPos').addEventListener('change', function (e) { callRuby('update_boolean', { slice_pos: Number(e.target.value) }); });
       } else {
         params.innerHTML =
-          '<button id="ribSwapBtn" class="mini-btn" type="button">' +
+          '<button id="ribSwapBtn" class="mini-btn" type="button" aria-label="Swap Target A and Cutter B">' +
           (boolState.target_name ? 'A' : '?') + ' &#8644; ' + (boolState.cutter_name ? 'B' : '?') + '</button>';
         byId('ribSwapBtn').addEventListener('click', function () { callRuby('swap_boolean_targets'); });
       }
     } else {
-      TOOLS_ITEMS.forEach(function (item) {
-        var btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'rcard' + (item.id === tools.action ? ' active' : '');
-        btn.innerHTML = '<svg viewBox="0 0 22 16" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="8" r="5.5"/></svg><span>' + item.label + '</span>';
-        btn.addEventListener('click', function () { callRuby('update_tools', { action: item.id }); });
-        quick.appendChild(btn);
-      });
+      renderRibbonPicker(TOOLS_ITEMS, tools.action, 'Tool', 'update_tools', 'action');
       if (tools.action === 'mirror') {
-        params.innerHTML = '<select id="ribMirAx" class="ribbon-select"><option value="X">X</option><option value="Y">Y</option><option value="Z">Z</option></select>';
+        params.innerHTML = '<select id="ribMirAx" class="ribbon-select" aria-label="Mirror axis"><option value="X">X</option><option value="Y">Y</option><option value="Z">Z</option></select>';
         byId('ribMirAx').value = tools.mirror_axis || 'X';
         byId('ribMirAx').addEventListener('change', function (e) { callRuby('update_tools', { mirror_axis: e.target.value }); });
       } else {
@@ -505,17 +502,13 @@
       }
     }
 
-    var rDot = byId('ribbonStatusDot');
-    rDot.className = byId('selectionDot').className;
+    if (focusId && byId(focusId)) byId(focusId).focus({ preventScroll: true });
   }
 
   function renderStatusAndGuard(state) {
     var dot = byId('selectionDot');
     var txt = byId('selectionText');
     var clearBtn = byId('clearSelectionBtn');
-    var guard = byId('sharedGuard');
-    var warnBox = byId('warningBanner');
-    var fitBtn = byId('fitSafeBtn');
     var bevel = state.bevel || {};
     var create = state.create || {};
     var boolState = state.boolean || {};
@@ -562,16 +555,25 @@
       clearBtn.disabled = true;
     }
 
+    byId('ribbonStatusDot').className = dot.className;
+    byId('ribbonStatusText').textContent = tab === 'bevel' && edgeCount > 0 ?
+      edgeCount + (edgeCount === 1 ? ' edge selected' : ' edges selected') : txt.textContent;
+    byId('ribbonStatusText').title = txt.textContent;
+
     var target = state.inspection && state.inspection.target;
-    if (target && target.shared_definition && target.instance_count > 1) {
-      guard.classList.remove('hidden');
-      byId('sharedLabel').textContent = 'Shared (' + target.instance_count + 'x)';
-      document.querySelectorAll('#componentModeGroup .seg-btn').forEach(function (b) {
-        b.classList.toggle('active', b.getAttribute('data-cmode') === state.component_mode);
-      });
-    } else {
-      guard.classList.add('hidden');
+    var isShared = Boolean(target && target.shared_definition && target.instance_count > 1);
+    byId('sharedGuard').classList.toggle('hidden', !isShared);
+    byId('ribbonSharedGuard').classList.toggle('hidden', !isShared);
+    if (isShared) {
+      var label = 'Shared (' + target.instance_count + 'x)';
+      byId('sharedLabel').textContent = label;
+      byId('ribbonSharedLabel').textContent = label;
     }
+    document.querySelectorAll('[data-cmode]').forEach(function (button) {
+      var active = button.getAttribute('data-cmode') === state.component_mode;
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-pressed', String(active));
+    });
 
     var warnMsg = '';
     var safeVal = null;
@@ -586,17 +588,28 @@
       }
     }
 
-    if (warnMsg) {
-      warnBox.classList.remove('hidden');
-      byId('warningText').textContent = warnMsg;
-      if (safeVal) {
-        fitBtn.classList.remove('hidden');
-        fitBtn.setAttribute('data-safe', String(safeVal));
-      } else {
-        fitBtn.classList.add('hidden');
-      }
-    } else {
-      warnBox.classList.add('hidden');
+    byId('warningBanner').classList.toggle('hidden', !warnMsg);
+    byId('ribbonWarning').classList.toggle('hidden', !warnMsg);
+    byId('ribbonContext').classList.toggle('hidden', !isShared && !warnMsg);
+    byId('warningText').textContent = warnMsg;
+    byId('ribbonWarningText').textContent = warnMsg;
+    byId('ribbonWarningText').title = warnMsg;
+    for (var id of ['fitSafeBtn', 'ribbonFitSafeBtn']) {
+      var fitBtn = byId(id);
+      fitBtn.classList.toggle('hidden', !safeVal);
+      if (safeVal) fitBtn.dataset.safe = String(safeVal);
+    }
+  }
+
+  function resizeRibbon() {
+    if (document.documentElement.getAttribute('data-layout') !== 'ribbon') {
+      lastRibbonHeight = 0;
+      return;
+    }
+    var height = byId('ribbonBar').offsetHeight;
+    if (height > 0 && height !== lastRibbonHeight) {
+      lastRibbonHeight = height;
+      callRuby('set_ribbon_height', height);
     }
   }
 
@@ -605,7 +618,6 @@
     currentState = state;
     document.documentElement.setAttribute('data-theme', state.theme === 'light' ? 'light' : 'dark');
     document.documentElement.setAttribute('data-layout', state.layout_mode === 'ribbon' ? 'ribbon' : 'panel');
-    byId('versionPill').textContent = state.version || '0.3';
 
     var activeTab = state.active_tab || 'bevel';
     document.querySelectorAll('.tab-btn').forEach(function (btn) {
@@ -720,6 +732,7 @@
 
     renderStatusAndGuard(state);
     renderRibbon(state);
+    resizeRibbon();
   }
 
   function showToast(msg, kind) {
@@ -739,7 +752,7 @@
       callRuby('set_theme', cur === 'dark' ? 'light' : 'dark');
     }
     byId('themeToggle').addEventListener('click', toggleTheme);
-    byId('ribbonThemeBtn').addEventListener('click', toggleTheme);
+    window.addEventListener('resize', resizeRibbon);
 
     byId('layoutToggle').addEventListener('click', function () {
       callRuby('set_layout_mode', 'ribbon');
@@ -758,7 +771,7 @@
     byId('ribbonPickBtn').addEventListener('click', function () { callRuby('pick_viewport'); });
     byId('clearSelectionBtn').addEventListener('click', function () { callRuby('clear_selection'); });
 
-    document.querySelectorAll('#componentModeGroup .seg-btn').forEach(function (btn) {
+    document.querySelectorAll('[data-cmode]').forEach(function (btn) {
       btn.addEventListener('click', function () { callRuby('set_component_mode', btn.getAttribute('data-cmode')); });
     });
 
@@ -794,9 +807,11 @@
     document.querySelectorAll('#cornerModeGroup .seg-btn').forEach(function (btn) {
       btn.addEventListener('click', function () { callRuby('update_bevel', { corner_mode: btn.getAttribute('data-corner') }); });
     });
-    byId('fitSafeBtn').addEventListener('click', function (e) {
-      var v = Number(e.currentTarget.getAttribute('data-safe'));
-      if (v > 0) callRuby('update_bevel', { width_mm: v, height_mm: v });
+    ['fitSafeBtn', 'ribbonFitSafeBtn'].forEach(function (id) {
+      byId(id).addEventListener('click', function (event) {
+        var safe = Number(event.currentTarget.dataset.safe);
+        if (safe > 0) callRuby('update_bevel', { width_mm: safe, height_mm: safe });
+      });
     });
 
     // Create tab events

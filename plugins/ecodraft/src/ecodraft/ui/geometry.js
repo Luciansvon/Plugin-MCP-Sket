@@ -280,7 +280,10 @@
     }
 
     near(p, radius) {
-      const query = [p[0] - radius, p[1] - radius, p[0] + radius, p[1] + radius];
+      return this.search([p[0] - radius, p[1] - radius, p[0] + radius, p[1] + radius]);
+    }
+
+    search(query) {
       const items = [];
       const stack = [this.root];
       while (stack.length) {

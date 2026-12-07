@@ -5,16 +5,20 @@ require_relative '../config/constants'
 require_relative '../api'
 require_relative '../tools/bevel_tool'
 require_relative '../tools/boolean_pick_tool'
+require_relative 'profile_preview_overlay'
 
 module Bima
   module CadOps
     class DialogController
+      RIBBON_MIN_HEIGHT = 46 unless const_defined?(:RIBBON_MIN_HEIGHT, false)
+      RIBBON_MAX_HEIGHT = 86 unless const_defined?(:RIBBON_MAX_HEIGHT, false)
+
       attr_reader :selection_mode, :component_mode, :boolean_target, :boolean_cutter
 
       def initialize
         @active_tab = 'bevel'
-        @layout_mode = 'panel'
-        @theme = 'dark'
+        @layout_mode = 'ribbon'
+        @theme = 'light'
         @selection_mode = 'edge'
         @component_mode = 'reject'
         @bevel = {
@@ -73,24 +77,19 @@ module Bima
           return
         end
 
-        w, h = @layout_mode == 'ribbon' ? [980, 86] : [364, 678]
         dialog = UI::HtmlDialog.new(
           dialog_title: NAME,
-          preferences_key: 'bima.cadops_studio.panel.v3',
-          width: w,
-          height: h,
-          min_width: @layout_mode == 'ribbon' ? 760 : 320,
-          min_height: @layout_mode == 'ribbon' ? 76 : 520,
           resizable: true,
           scrollable: false,
           use_content_size: true,
-          style: UI::HtmlDialog::STYLE_DIALOG
+          **dialog_layout
         )
         @dialog = dialog
         @ready = false
         bind_callbacks(dialog)
         dialog.set_file(panel_file)
         dialog.show
+        observe_model_activation
         observe_active_model
       end
 
@@ -127,12 +126,7 @@ module Bima
           model.select_tool(nil)
         end
         detach_observers
-        @ready = false
-        if @dialog
-          @dialog.set_on_closed {} if @dialog.respond_to?(:set_on_closed)
-          @dialog.close if @dialog.visible? && @dialog.respond_to?(:close)
-          @dialog = nil
-        end
+        close_dialog
       end
 
       def reload
@@ -198,8 +192,28 @@ module Bima
         @boolean_tool ||= Tools::BooleanPickTool.new(controller: self)
       end
 
+      def dialog_layout
+        if @layout_mode == 'ribbon'
+          { preferences_key: 'bima.cadops_studio.ribbon.v4', width: 980, height: 50,
+            min_width: 760, min_height: RIBBON_MIN_HEIGHT, max_height: RIBBON_MAX_HEIGHT, style: UI::HtmlDialog::STYLE_UTILITY }
+        else
+          { preferences_key: 'bima.cadops_studio.panel.v4', width: 364, height: 678,
+            min_width: 320, min_height: 520, style: UI::HtmlDialog::STYLE_DIALOG }
+        end
+      end
+
+      def close_dialog
+        previous = @dialog
+        @dialog = nil
+        @ready = false
+        clear_profile_preview
+        previous.close if previous&.visible?
+      end
+
       def bind_callbacks(dialog)
         dialog.add_action_callback('panel_ready') do |_ctx|
+          next unless @dialog.equal?(dialog)
+
           @ready = true
           sync_bevel_tool_selection
           push_state
@@ -208,16 +222,24 @@ module Bima
           @theme = %w[dark light].include?(theme.to_s) ? theme.to_s : 'dark'
           push_state
         end
+        dialog.add_action_callback('set_ribbon_height') do |_ctx, height|
+          next unless @dialog.equal?(dialog) && @layout_mode == 'ribbon'
+
+          requested = Integer(height, exception: false)
+          next unless requested
+
+          width, current_height = dialog.get_content_size
+          target_height = requested.clamp(RIBBON_MIN_HEIGHT, RIBBON_MAX_HEIGHT)
+          dialog.set_content_size(width, target_height) if width && current_height != target_height
+        end
         dialog.add_action_callback('set_layout_mode') do |_ctx, mode|
-          @layout_mode = %w[panel ribbon].include?(mode.to_s) ? mode.to_s : 'panel'
-          if @dialog && @dialog.visible? && @dialog.respond_to?(:set_size)
-            if @layout_mode == 'ribbon'
-              @dialog.set_size(980, 86)
-            else
-              @dialog.set_size(364, 678)
-            end
-          end
-          push_state
+          next unless @dialog.equal?(dialog)
+          next unless %w[panel ribbon].include?(mode) && mode != @layout_mode
+
+          @layout_mode = mode
+          # HtmlDialog size limits are set at construction.
+          close_dialog
+          show
         end
         dialog.add_action_callback('set_tab') do |_ctx, tab|
           @active_tab = %w[bevel create deform boolean tools].include?(tab.to_s) ? tab.to_s : 'bevel'
@@ -312,8 +334,11 @@ module Bima
           handle_tools_apply
         end
         dialog.set_on_closed do
+          next unless @dialog.equal?(dialog)
+
           @ready = false
           @dialog = nil
+          clear_profile_preview
           detach_observers
         end
       end
@@ -674,10 +699,41 @@ module Bima
       def push_state
         return unless @ready && @dialog && @dialog.visible?
 
-        payload = JSON.generate(build_state)
+        state = build_state
+        payload = JSON.generate(state)
         @dialog.execute_script("window.cadopsStudio && window.cadopsStudio.render(#{payload});")
+        sync_profile_preview(state)
       rescue StandardError
         nil
+      end
+
+      def sync_profile_preview(state)
+        model = Sketchup.active_model
+        show_preview = @layout_mode == 'ribbon' &&
+                       defined?(ProfilePreviewOverlay) && model&.valid? && model.respond_to?(:overlays)
+        clear_profile_preview if !show_preview || @profile_preview_model != model || !@profile_preview&.valid?
+        return unless show_preview
+
+        unless @profile_preview
+          preview = ProfilePreviewOverlay.new
+          return unless model.overlays.add(preview)
+
+          @profile_preview = preview
+          @profile_preview_model = model
+          preview.enabled = true
+        end
+        model.active_view.invalidate if @profile_preview.update(state, bevel_engine_params)
+      end
+
+      def clear_profile_preview
+        model = @profile_preview_model
+        preview = @profile_preview
+        @profile_preview_model = nil
+        @profile_preview = nil
+        return unless model&.valid? && preview&.valid?
+
+        model.overlays.remove(preview)
+        model.active_view.invalidate
       end
 
       def push_toast(message, kind = 'info')
@@ -699,7 +755,9 @@ module Bima
 
       def observe_active_model
         model = Sketchup.active_model
-        detach_observers if @observed_model && @observed_model != model
+        return if @observed_model == model
+
+        detach_model_observers
         return unless model && model.valid?
 
         @observed_model = model
@@ -709,7 +767,20 @@ module Bima
         model.add_observer(@model_observer) if model.respond_to?(:add_observer)
       end
 
+      def observe_model_activation
+        return if @app_observer
+
+        @app_observer = ActiveModelObserver.new { schedule_refresh }
+        Sketchup.add_observer(@app_observer)
+      end
+
       def detach_observers
+        detach_model_observers
+        Sketchup.remove_observer(@app_observer) if @app_observer
+        @app_observer = nil
+      end
+
+      def detach_model_observers
         if @observed_model && @observed_model.valid?
           @observed_model.selection.remove_observer(@selection_observer) if @selection_observer && @observed_model.selection.respond_to?(:remove_observer)
           @observed_model.remove_observer(@model_observer) if @model_observer && @observed_model.respond_to?(:remove_observer)
@@ -721,9 +792,25 @@ module Bima
         return unless defined?(UI) && UI.respond_to?(:start_timer)
 
         UI.start_timer(0.05, false) do
+          next unless visible?
+
+          observe_active_model
           sync_bevel_tool_selection
-          push_state if @ready && @dialog && @dialog.visible?
+          push_state
         end
+      end
+
+      class ActiveModelObserver < Sketchup::AppObserver
+        def initialize(&on_change)
+          @on_change = on_change
+        end
+
+        def onActivateModel(_model)
+          @on_change.call
+        end
+
+        alias onNewModel onActivateModel
+        alias onOpenModel onActivateModel
       end
 
       class SelectionObserver < Sketchup::SelectionObserver

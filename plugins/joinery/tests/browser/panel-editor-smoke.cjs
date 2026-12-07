@@ -240,8 +240,8 @@ async function verify() {
     await page.goto(panelUrl);
 
     const get = (id) => page.locator("#" + id);
-    const family = (id) => get("joint-kind").locator(`[data-kind="${id}"]`);
-    const familyCurrent = () => get("joint-kind").locator('[aria-pressed="true"]').getAttribute("data-kind");
+    const family = get("joint-kind");
+    const familyCurrent = () => family.inputValue();
     const drawn = (id) => page.waitForFunction((expected) => document.getElementById("contact-diagram").dataset.joint === expected, id);
     const field = (name) => page.locator(`[data-number="${name}"]`);
     const option = (name) => page.locator(`[data-option="${name}"]`);
@@ -267,18 +267,25 @@ async function verify() {
     assert.equal(await get("joint-editor").isHidden(), true);
     await drawn("mortise_tenon/blind");
     assert.equal(await get("contact-diagram").getAttribute("data-source"), "example");
-    assert.deepEqual(await get("joint-kind").locator("button").evaluateAll((buttons) => buttons.map(({ dataset }) => dataset.kind)),
+    assert.deepEqual(await family.locator("option").evaluateAll((options) => options.map(({ value }) => value)),
       Object.keys(contract.initial.types));
-    await family("mortise_tenon").press("ArrowRight");
-    assert.equal(await page.evaluate(() => document.activeElement.dataset.kind), "half_lap");
-    await family("half_lap").press("Enter");
+    assert.equal(await get("parts-section").isHidden(), true);
+    assert.equal(await get("contact-status").isHidden(), true);
+    assert.equal(await get("pick-label").textContent(), "Pilih 2 komponen");
+    await page.setViewportSize({ width: 344, height: 568 });
+    await screenshot("opening-344x568.png");
+    await page.setViewportSize({ width: 304, height: 350 });
+    await screenshot("opening-304x350.png");
+    await page.setViewportSize({ width: 330, height: 540 });
+    await family.press("ArrowDown");
+    await lastCall("set_joint_type", "half_lap", "corner");
     await drawn("half_lap/corner");
-    await text("result-detail", "Tumpangkan balok 90° dengan tebal dan elevasi sama.");
+    assert.equal(await get("result-detail").isHidden(), true);
 
     const illustrations = new Set();
     await get("joint-guide").locator("summary").click();
     for (const [id, variants] of Object.entries(contract.initial.types)) {
-      if (await familyCurrent() !== id) await family(id).click();
+      if (await familyCurrent() !== id) await family.selectOption(id);
       await drawn(`${id}/${variants[0]}`);
       for (const subtype of variants) {
         if (await get("joint-variant").inputValue() !== subtype) await get("joint-variant").selectOption(subtype);
@@ -300,14 +307,14 @@ async function verify() {
     assert.equal(illustrations.size, 24);
     assert.equal(await get("pick-count").innerText(), "0 dari 2");
     assert.equal(await apply.isHidden(), true);
-    await family("mortise_tenon").click();
+    await family.selectOption("mortise_tenon");
     await drawn("mortise_tenon/blind");
     await get("joint-guide").locator("summary").click();
-    checks.push("Semua 24 skema berbeda dan panduan per varian bisa dibuka sebelum memilih part. Toolbar mendukung navigasi panah dan Enter.");
+    checks.push("Semua 24 skema berbeda dan panduan per varian bisa dibuka sebelum memilih part. Pemilih jenis bernama mendukung keyboard.");
 
     await get("start-pick").press("Enter");
     await get("host-row").waitFor({ state: "visible" });
-    await text("result-heading", "Pilih penerima");
+    await text("result-heading", "Klik penerima di model");
     await page.evaluate(() => {
       window.editorFixture.pick("Tiang kiri");
       window.editorFixture.pick("Rel depan");
@@ -323,18 +330,18 @@ async function verify() {
     await screenshot("editor-review-330x540.png");
     checks.push("Dua pemilihan menampilkan editor Blind, dimensi awal, kontak, dan aksi Terapkan.");
 
-    await family("mortise_tenon").press("Tab");
+    await family.press("Tab");
     assert.equal(await focusId(), "joint-variant");
     await get("joint-variant").press("ArrowDown");
     await lastCall("set_joint_type", "mortise_tenon", "through");
-    await family("half_lap").click();
+    await family.selectOption("half_lap");
     await lastCall("set_joint_type", "half_lap", "corner");
     await text("result-heading", "Bidang bertumpang tindih");
     assert.equal(await get("joint-variant").inputValue(), "corner");
     assert.deepEqual(await get("joint-variant").locator("option").evaluateAll((options) => options.map(({ value }) => value)),
       contract.initial.types.half_lap);
     assert.equal(await field("width_mm").isHidden(), true);
-    await family("dado_rabbet").click();
+    await family.selectOption("dado_rabbet");
     await lastCall("set_joint_type", "dado_rabbet", "through");
     await get("joint-variant").selectOption("stopped");
     await lastCall("set_joint_type", "dado_rabbet", "stopped");
@@ -347,12 +354,12 @@ async function verify() {
     await get("joint-variant").selectOption("rabbet");
     await lastCall("set_joint_type", "dado_rabbet", "rabbet");
     assert.equal(await option("alignment").locator("option[value='custom']").isDisabled(), true);
-    await family("dowel_domino").click();
+    await family.selectOption("dowel_domino");
     await lastCall("set_joint_type", "dowel_domino", "dowel");
     await number("guest_depth_mm", "15");
     await lastCall("set_joint_parameter", "guest_depth_mm", 15);
     assert.equal(await field("offset_mm").isVisible(), true);
-    await family("dovetail").click();
+    await family.selectOption("dovetail");
     await lastCall("set_joint_type", "dovetail", "through");
     await page.evaluate(() => window.editorFixture.unit("in"));
     await number("angle_deg", "9,5");
@@ -360,7 +367,7 @@ async function verify() {
     assert.equal(await page.locator('[data-field="angle_deg"] .unit').innerText(), "°");
     await page.evaluate(() => window.editorFixture.unit("mm"));
     await settings.click();
-    await family("mortise_tenon").click();
+    await family.selectOption("mortise_tenon");
     await lastCall("set_joint_type", "mortise_tenon", "blind");
     checks.push("Callback, jenis, nama parameter, dan pilihan dicek terhadap controller dan katalog Ruby. Tab serta ArrowDown mengubah varian. Kontrol Half-Lap, Stopped Dado, Rabbet, Dowel, dan Dovetail mengikuti pilihan masing-masing.");
 
@@ -448,7 +455,8 @@ async function verify() {
     await text("joint-status", "Siap diterapkan");
     assert.equal(await get("joint-variant").inputValue(), "mitred");
     assert.equal(await field("depth_mm").inputValue(), "18");
-    assert.equal(await page.evaluate(() => document.activeElement.dataset.kind), "mortise_tenon");
+    assert.equal(await focusId(), "joint-kind");
+    assert.equal(await familyCurrent(), "mortise_tenon");
     assert.equal(await page.evaluate(() => window.editorFixture.calls.some(([name]) => name === "apply_joint")), false);
     await get("joint-variant").selectOption("blind");
     await lastCall("set_joint_type", "mortise_tenon", "blind");
@@ -546,7 +554,7 @@ async function verify() {
     await lastCall("import_presets");
     await get("export-presets").click();
     await lastCall("export_presets");
-    await text("result-heading", "Pilih penerima");
+    await text("result-heading", "Klik penerima di model");
     await page.evaluate(() => {
       window.editorFixture.pick("Tiang kiri");
       window.editorFixture.pick("Rel depan");
@@ -559,7 +567,7 @@ async function verify() {
     await apply.focus();
     await page.keyboard.press("Escape");
     await lastCall("reset_pick");
-    await text("result-heading", "Pilih penerima");
+    await text("result-heading", "Klik penerima di model");
     assert.equal(await apply.isHidden(), true);
     checks.push("Muat, simpan, impor, dan ekspor preset mengirim callback. Esc membatalkan preview dari aksi utama.");
 
