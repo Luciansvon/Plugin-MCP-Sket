@@ -35,6 +35,7 @@ SOURCE_MEMBERS = (LOADER,) + tuple(
         "assets/tool-thicken.svg",
         "config/constants.rb",
         "core/boolean_kernel.rb",
+        "core/forma_bridge.rb",
         "core/geometry_writer.rb",
         "core/instance_resolver.rb",
         "core/mesh_sanitizer.rb",

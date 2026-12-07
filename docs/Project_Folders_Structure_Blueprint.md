@@ -1,6 +1,6 @@
 # Struktur repo SketchUp MCP
 
-Buka folder `Plugin-MCP-Sket` untuk mengembangkan Hub dan keenam pengaya. Semua kode dilacak dari Git root yang sama. Tiap komponen menghasilkan RBZ sendiri sesuai aturan loader dan folder Ruby SketchUp. [Persyaratan ekstensi SketchUp](https://ruby.sketchup.com/file.extension_requirements.html)
+Buka folder `Plugin-MCP-Sket` untuk mengembangkan Hub dan ketujuh pengaya. Semua kode dilacak dari Git root yang sama. Tiap komponen menghasilkan RBZ sendiri sesuai aturan loader dan folder Ruby SketchUp. [Persyaratan ekstensi SketchUp](https://ruby.sketchup.com/file.extension_requirements.html)
 
 ```text
 Plugin-MCP-Sket/
@@ -9,9 +9,11 @@ Plugin-MCP-Sket/
 ├── plugins/
 │   ├── bom/          BOM Workshop
 │   ├── cadops/       CadOps Studio
+│   ├── ecodraft/     EcoDraft
 │   ├── joinery/      Joinery Studio
 │   ├── namer/        Sket Namer
 │   ├── palette/      plugin-palleteGen
+│   ├── sket-cnc/     Sket CNC
 │   └── stress-test/  StressTest Plugin
 ├── templates/        Template plugin dengan backend Rust
 ├── scripts/          Build Hub, installer dan cek ekosistem
@@ -23,9 +25,11 @@ Plugin-MCP-Sket/
 | --- | --- |
 | [`plugins/bom`](../plugins/bom/README.md) | `bima_bom` |
 | [`plugins/cadops`](../plugins/cadops/README.md) | `cadops_studio` |
+| [`plugins/ecodraft`](../plugins/ecodraft/README.md) | `ecodraft` |
 | [`plugins/joinery`](../plugins/joinery/README.md) | `joinery_studio` |
 | [`plugins/namer`](../plugins/namer/README.md) | `pulgin_namer` |
 | [`plugins/palette`](../plugins/palette/README.md) | `palette_craft_su` |
+| [`plugins/sket-cnc`](../plugins/sket-cnc/README.md) | `sket_cnc` |
 | [`plugins/stress-test`](../plugins/stress-test/README.md) | `luciansvon_stress_test` |
 
 Nama folder pengaya memakai huruf kecil dan tanda hubung. ID, loader, namespace Ruby, dan lokasi data SketchUp mengikuti kontrak paket masing-masing. Kode ada di `src/`, build dan installer di `scripts/`, serta uji di `tests/`. Untuk proyek Rust, source dan `Cargo.lock` ada di `native/`. Keluaran build dan bukti mentah lokal diabaikan Git.

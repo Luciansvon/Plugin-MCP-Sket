@@ -12,7 +12,7 @@ module Bima
           id: 'cadops_studio',
           name: NAME,
           version: VERSION,
-          description: 'Visual CAD studio: Bevel, Loft, Shell, Thicken, Deform, Boolean, Slice, Close Hole, Mirror, and Clean.',
+          description: 'Visual CAD studio: Bevel, Loft, Shell, Thicken, Deform, Boolean, Slice, Close Hole, Mirror, Clean, and Forma sidecar.',
           source_dir: __dir__,
           open_panel: open_panel,
           on_model_changed: on_model_changed,
@@ -222,6 +222,37 @@ module Bima
                 soften: 'Boolean (default true) to soften curved faces.',
               },
               handler: method(:handle_apply_loft)
+            },
+            {
+              name: 'forma_status',
+              description: 'Check availability, version, and SHA-256 status of out-of-process Forma CLI and MCP sidecar binaries.',
+              writes_model: false,
+              allow_in_edit_mode: true,
+              handler: method(:handle_forma_status)
+            },
+            {
+              name: 'forma_inspect_selection',
+              description: 'Analyze selected SketchUp group/component triangles via out-of-process Forma inspect + lint (watertight, non-manifold, wall thickness).',
+              writes_model: false,
+              allow_in_edit_mode: true,
+              parameters: {
+                target_path: 'Optional target persistent_id path.',
+                target_name: 'Optional target name.'
+              },
+              handler: method(:handle_forma_inspect_selection)
+            },
+            {
+              name: 'forma_generate_group',
+              description: 'Evaluate a Forma-Pipe script via out-of-process forma.exe and build a manifold Sketchup::Group with EcoCAD_Meta lock.',
+              writes_model: true,
+              auto_undo: true,
+              parameters: {
+                script: 'Forma-Pipe script source string.',
+                group_name: 'Optional group name (default Forma_Part).',
+                origin_mm: 'Optional [x, y, z] placement offset in mm (default [0, 0, 0]).',
+                unit: 'Optional model unit m|cm|mm|um|in|ft (default mm).'
+              },
+              handler: method(:handle_forma_generate_group)
             }
           ]
         }
@@ -436,6 +467,40 @@ module Bima
           soften: arguments.fetch('soften', true),
           manage_operation: false
         )
+      rescue ArgumentError => error
+        raise_command_error('invalid_arguments', error.message)
+      end
+
+      def handle_forma_status(_model, _arguments)
+        API.forma_status
+      end
+
+      def handle_forma_inspect_selection(model, arguments)
+        API.forma_inspect_selection(
+          model,
+          target_path: arguments['target_path'],
+          target_name: arguments['target_name']
+        )
+      rescue Core::FormaBridge::Error => error
+        raise_command_error(error.code, error.message)
+      rescue ArgumentError => error
+        raise_command_error('invalid_arguments', error.message)
+      end
+
+      def handle_forma_generate_group(model, arguments)
+        script = arguments['script']
+        raise ArgumentError, 'Parameter script is required.' if script.to_s.strip.empty?
+
+        API.forma_generate_group(
+          model,
+          script: script,
+          group_name: arguments.fetch('group_name', 'Forma_Part'),
+          origin_mm: arguments['origin_mm'],
+          unit: arguments.fetch('unit', 'mm'),
+          manage_operation: false
+        )
+      rescue Core::FormaBridge::Error => error
+        raise_command_error(error.code, error.message)
       rescue ArgumentError => error
         raise_command_error('invalid_arguments', error.message)
       end

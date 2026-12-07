@@ -1,6 +1,17 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::time::Instant;
+use std::io::Read;
+use std::path::Path;
+use std::process::{Command as ProcessCommand, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const MAX_CLI_CAPTURE_BYTES: usize = 4 * 1024 * 1024;
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const MAX_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
@@ -50,6 +61,12 @@ pub enum Command {
         a_queries: Vec<FaceQuery>,
         b_queries: Vec<FaceQuery>,
     },
+    CaptureCli {
+        exe_path: String,
+        args: Vec<String>,
+        working_dir: String,
+        timeout_ms: u64,
+    },
 }
 
 #[derive(Debug, Deserialize)]
@@ -90,6 +107,21 @@ pub struct ClassifyResult {
 }
 
 #[derive(Debug, Serialize)]
+pub struct CliCaptureResult {
+    pub exit_code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub timed_out: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum SolveResult {
+    Boolean(ClassifyResult),
+    Cli(CliCaptureResult),
+}
+
+#[derive(Debug, Serialize)]
 pub struct Response<'a> {
     pub schema_version: u32,
     pub job_id: &'a str,
@@ -100,7 +132,7 @@ pub struct Response<'a> {
 #[derive(Debug, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Outcome {
-    Succeeded { result: ClassifyResult },
+    Succeeded { result: SolveResult },
     Failed { error: JobError },
 }
 
@@ -653,6 +685,105 @@ pub fn classify_boolean(
     })
 }
 
+fn read_stream_capped<R: Read>(pipe: Option<R>) -> Vec<u8> {
+    let mut buf = Vec::new();
+    if let Some(mut handle) = pipe {
+        let mut chunk = [0u8; 16_384];
+        while let Ok(n) = handle.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            let rem = (MAX_CLI_CAPTURE_BYTES + 1).saturating_sub(buf.len());
+            if rem == 0 {
+                continue;
+            }
+            buf.extend_from_slice(&chunk[..n.min(rem)]);
+        }
+    }
+    buf
+}
+
+fn capture_cli_subprocess(
+    exe_path: &str,
+    args: &[String],
+    working_dir: &str,
+    timeout_ms: u64,
+) -> Result<CliCaptureResult, JobError> {
+    let exe = Path::new(exe_path);
+    let file_name = exe
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !exe.is_file() || !matches!(file_name.as_str(), "forma.exe" | "forma") {
+        return Err(JobError {
+            code: "invalid_executable",
+            message: "Executable CLI tidak diizinkan atau tidak ditemukan.",
+        });
+    }
+
+    let work_dir = Path::new(working_dir);
+    if !work_dir.is_dir() {
+        return Err(JobError {
+            code: "invalid_working_dir",
+            message: "Direktori kerja subprocess tidak ditemukan.",
+        });
+    }
+
+    let mut cmd = ProcessCommand::new(exe);
+    cmd.args(args)
+        .current_dir(work_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let mut child = cmd.spawn().map_err(|_| JobError {
+        code: "spawn_failed",
+        message: "Gagal menjalankan executable CLI eksternal.",
+    })?;
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let t_out = thread::spawn(move || read_stream_capped(stdout_pipe));
+    let t_err = thread::spawn(move || read_stream_capped(stderr_pipe));
+
+    let clamped_ms = timeout_ms.clamp(100, 120_000);
+    let deadline = Instant::now() + Duration::from_millis(clamped_ms);
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    timed_out = true;
+                    let _ = child.kill();
+                    break child.wait().ok();
+                }
+                thread::sleep(Duration::from_millis(2));
+            }
+            Err(_) => break None,
+        }
+    };
+
+    let out_bytes = t_out.join().unwrap_or_default();
+    let err_bytes = t_err.join().unwrap_or_default();
+    if out_bytes.len() > MAX_CLI_CAPTURE_BYTES {
+        return Err(JobError {
+            code: "output_too_large",
+            message: "Keluaran teks CLI melebihi batas ukuran aman.",
+        });
+    }
+
+    Ok(CliCaptureResult {
+        exit_code: status.and_then(|s| s.code()),
+        stdout: String::from_utf8_lossy(&out_bytes).into_owned(),
+        stderr: String::from_utf8_lossy(&err_bytes).into_owned(),
+        timed_out,
+    })
+}
+
 pub fn solve(request: &Request) -> Outcome {
     if request.schema_version != SCHEMA_VERSION {
         return Outcome::Failed {
@@ -670,7 +801,20 @@ pub fn solve(request: &Request) -> Outcome {
             a_queries,
             b_queries,
         } => match classify_boolean(a_mesh, b_mesh, a_queries, b_queries) {
-            Ok(result) => Outcome::Succeeded { result },
+            Ok(result) => Outcome::Succeeded {
+                result: SolveResult::Boolean(result),
+            },
+            Err(error) => Outcome::Failed { error },
+        },
+        Command::CaptureCli {
+            exe_path,
+            args,
+            working_dir,
+            timeout_ms,
+        } => match capture_cli_subprocess(exe_path, args, working_dir, *timeout_ms) {
+            Ok(result) => Outcome::Succeeded {
+                result: SolveResult::Cli(result),
+            },
             Err(error) => Outcome::Failed { error },
         },
     }
@@ -980,5 +1124,58 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn capture_cli_rejects_disallowed_executable_and_missing_dir() {
+        let req_bad_exe = Request {
+            schema_version: SCHEMA_VERSION,
+            job_id: "1".repeat(32),
+            command: Command::CaptureCli {
+                exe_path: std::env::current_exe()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+                args: vec![],
+                working_dir: std::env::temp_dir().to_string_lossy().into_owned(),
+                timeout_ms: 1000,
+            },
+        };
+        assert!(matches!(
+            solve(&req_bad_exe),
+            Outcome::Failed {
+                error: JobError {
+                    code: "invalid_executable",
+                    ..
+                }
+            }
+        ));
+
+        let fake_forma = std::env::temp_dir().join("forma.exe");
+        let _ = std::fs::write(&fake_forma, b"");
+        let req_bad_dir = Request {
+            schema_version: SCHEMA_VERSION,
+            job_id: "2".repeat(32),
+            command: Command::CaptureCli {
+                exe_path: fake_forma.to_string_lossy().into_owned(),
+                args: vec![],
+                working_dir: std::env::temp_dir()
+                    .join("nonexistent_cadops_cli_dir_xyz")
+                    .to_string_lossy()
+                    .into_owned(),
+                timeout_ms: 1000,
+            },
+        };
+        let outcome = solve(&req_bad_dir);
+        let _ = std::fs::remove_file(&fake_forma);
+        assert!(matches!(
+            outcome,
+            Outcome::Failed {
+                error: JobError {
+                    code: "invalid_working_dir",
+                    ..
+                }
+            }
+        ));
     }
 }

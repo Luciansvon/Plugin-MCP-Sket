@@ -75,6 +75,9 @@ class CadOpsExtensionTest < Minitest::Test
       apply_shell
       apply_thicken
       apply_loft
+      forma_status
+      forma_inspect_selection
+      forma_generate_group
     ], names
 
     cap_tool = spec[:tools].find { |t| t[:name] == 'get_capabilities' }
@@ -87,7 +90,7 @@ class CadOpsExtensionTest < Minitest::Test
       inspect_tool[:handler].call(@model, {})
     end
 
-    %w[lock_raw_stock sanitize_mesh apply_bevel apply_deform apply_boolean apply_mirror close_holes apply_slice apply_shell apply_thicken apply_loft].each do |wtool|
+    %w[lock_raw_stock sanitize_mesh apply_bevel apply_deform apply_boolean apply_mirror close_holes apply_slice apply_shell apply_thicken apply_loft forma_generate_group].each do |wtool|
       tool = spec[:tools].find { |t| t[:name] == wtool }
       assert tool[:writes_model], "#{wtool} must mark writes_model"
       assert tool[:auto_undo], "#{wtool} must mark auto_undo"

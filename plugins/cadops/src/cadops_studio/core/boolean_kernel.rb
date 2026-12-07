@@ -169,6 +169,56 @@ module Bima
           cleanup_job_dir(job_dir) if defined?(job_dir) && job_dir
         end
 
+        def capture_cli(exe_path:, args:, chdir:, timeout_s: TIMEOUT_SECONDS, worker_path: nil)
+          image, sha256 = resolve_worker!(worker_path: worker_path)
+          worker_exe = ensure_cached_executable!(image, sha256)
+          job_id = SecureRandom.hex(16)
+          timeout_val = Float(timeout_s)
+
+          payload = {
+            'schema_version' => SCHEMA_VERSION,
+            'job_id' => job_id,
+            'command' => {
+              'operation' => 'capture_cli',
+              'exe_path' => exe_path.to_s,
+              'args' => Array(args).map(&:to_s),
+              'working_dir' => chdir.to_s,
+              'timeout_ms' => (timeout_val * 1000.0).round
+            }
+          }
+
+          request_bytes = JSON.generate(payload)
+          raise Error.new('request_too_large', 'Ukuran perintah CLI melebihi batas 32 MiB.') if request_bytes.bytesize > MESSAGE_LIMIT
+
+          job_dir = Dir.mktmpdir('cadops_cli_job-')
+          input_path = File.join(job_dir, 'request.json')
+          output_path = File.join(job_dir, 'response.json')
+          File.binwrite(input_path, request_bytes)
+
+          pid = Process.spawn([worker_exe, worker_exe], input_path, output_path,
+                              chdir: job_dir, in: File::NULL, out: File::NULL, err: File::NULL, close_others: true)
+          status = wait_for_process!(pid, timeout_val + 2.0)
+          raise Error.new('backend_process_failed', 'Kernel Rust berhenti dengan status gagal.') unless status&.success?
+
+          raw = File.binread(output_path, MESSAGE_LIMIT + 1)
+          raise Error.new('invalid_response', 'Respons kernel Rust melebihi batas 32 MiB.') if raw.bytesize > MESSAGE_LIMIT
+
+          response = JSON.parse(raw)
+          if response['schema_version'] != SCHEMA_VERSION || response['job_id'] != job_id
+            raise Error.new('invalid_response', 'Envelope respons kernel Rust tidak valid.')
+          end
+          unless response['state'] == 'succeeded' && response['result'].is_a?(Hash)
+            err = response['error'].is_a?(Hash) ? response['error'] : {}
+            raise Error.new(err.fetch('code', 'cli_failed').to_s, err.fetch('message', 'Eksekusi CLI via kernel gagal.').to_s)
+          end
+
+          response['result']
+        rescue JSON::ParserError, SystemCallError, IOError, TypeError => error
+          raise Error.new('backend_io_failed', "Gagal menjalankan CLI via kernel Rust: #{error.message}")
+        ensure
+          cleanup_job_dir(job_dir) if defined?(job_dir) && job_dir
+        end
+
         def validate_executable_bytes!(image)
           unless image.is_a?(String) && image.start_with?('MZ') && image.bytesize <= BINARY_LIMIT
             raise Error.new('backend_digest_mismatch', 'Executable kernel Rust tidak valid atau melebihi batas ukuran.')

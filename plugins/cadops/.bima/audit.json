@@ -7,8 +7,10 @@
     "docs/MASTER-PLAN.md",
     "docs/ROADMAP.md",
     "docs/VERIFICATION.md",
+    "docs/FORMA-INTEGRATION.md",
     "src/cadops_studio.rb",
     "src/cadops_studio/core/boolean_kernel.rb",
+    "src/cadops_studio/core/forma_bridge.rb",
     "src/cadops_studio/main.rb",
     "native/cadops_kernel/Cargo.toml",
     "native/cadops_kernel/Cargo.lock",
@@ -16,7 +18,10 @@
     "native/cadops_kernel/src/main.rs",
     "scripts/build_rbz.py",
     "scripts/install_local.py",
-    "tests/test_core.rb"
+    "scripts/setup_forma.py",
+    "tests/test_core.rb",
+    "tests/test_forma_bridge.rb",
+    "tests/test_setup_forma.py"
   ],
   "max_file_bytes": 1048576
 }

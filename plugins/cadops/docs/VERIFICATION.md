@@ -73,3 +73,16 @@ Pengujian dijalankan di luar SketchUp Desktop setelah menghubungkan mesin pekerj
 | **Tolok Ukur 10.008 Segitiga/Objek** | `ruby tests/benchmark_boolean_kernel.rb` | Ruby `1.149,00 ms` vs Rust total `291,52 ms` (inti Rust `5,23 ms`) — **3,94x lebih cepat**, hasil klasifikasi 100% identik. |
 | **Tolok Ukur 39.996 Segitiga/Objek** | `ruby tests/benchmark_boolean_kernel.rb` | Ruby `3.829,56 ms` vs Rust total `850,83 ms` (inti Rust `24,40 ms`) — **4,50x lebih cepat**, hasil klasifikasi 100% identik. |
 | **Uji Langsung SketchUp Desktop** | — | **TIDAK DIJALANKAN ULANG**: Sengaja dilewati agar pemasangan SketchUp 2027 yang sedang aktif tidak disentuh. |
+
+## 4. Integrasi Sidecar `wrong-nebula/forma` (Uji Luar Aplikasi)
+
+Biner native Windows x64 `wrong-nebula/forma` (`v0.4.5`, commit `fe9e2886e33d8c5ec50b74b6c34364dbba582e89`, lisensi `GPL-3.0-or-later`) dipasang terpisah di `%LOCALAPPDATA%\Luciansvon\forma\bin\` dan dihubungkan secara *out-of-process* oleh `Bima::CadOps::Core::FormaBridge` (`18` alat MCP total).
+
+| Pemeriksaan | Perintah | Hasil Aktual |
+| --- | --- | --- |
+| **Verifikasi Setup Sidecar** | `python scripts/setup_forma.py --check` | **PASS** (`FORMA_SETUP_OK`, memverifikasi `forma.exe` SHA-256 `ca8fc05b5a1e5b8da2871a30d24db75e054c75ceffdbf77f0a75c9856f561d7e`, `forma-mcp.exe` SHA-256 `0a854f3f6a4e53243c56b7ffdbc61d542cd334b8d354b61a0e3e1636717a1f1a`, `LICENSE`, `README-LICENSE.txt`, dan `manifest.json`). |
+| **Uji Biner CLI & MCP Stdio Langsung** | `forma.exe spec`, `eval --strict --unit mm`, `lint --json`, `inspect --unit mm --json`, serta `forma-mcp.exe` (`initialize`, `tools/list`, `tools/call` `eval`/`inspect`/`export`) | **PASS** — `box(100, 50, 20) \| cut(cyl(10, 30))` menghasilkan `.glb`, `.stl`, `.png`, `.svg` valid (`WT=true`, `NM=0`, `clean=true`); `forma-mcp.exe` merespons 5 JSON-RPC stdio (`eval`, `inspect`, `export` termasuk blok gambar PNG). |
+| **Unit & Integrasi FormaBridge** | `ruby tests/test_forma_bridge.rb` | **PASS** (5 runs, 91 assertions, 0 failures, 0 errors, 0 skips — resolusi env override, penolakan script kosong/timeout, round-trip STL biner/ASCII, integrasi `forma.exe` `eval`/`inspect`/`lint`/`render`, deteksi non-watertight, dan kontrak `EcosystemBridge` `forma_status`, `forma_inspect_selection`, `forma_generate_group`). |
+| **Unit Test Ekstensi & Bridge** | `ruby tests/test_extension.rb` | **PASS** (3 runs, 65 assertions, 0 failures, 0 errors — memverifikasi **18 alat MCP** termasuk 3 alat Forma dan kontrak `writes_model` / `auto_undo`). |
+| **Unit Test Python (Packaging + Setup)** | `python -m unittest discover -s tests -v` | **PASS** (5 tests OK — `test_installer.py` + `test_setup_forma.py`). |
+| **Kemas Paket `.rbz`** | `python scripts/build_rbz.py` | **PASS** (45 berkas terverifikasi termasuk `core/forma_bridge.rb`, `cadops_studio-backend.exe`, dan `manifest.json`). |
