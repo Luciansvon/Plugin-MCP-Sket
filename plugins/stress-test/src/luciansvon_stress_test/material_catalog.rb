@@ -605,7 +605,7 @@ module Luciansvon
         effective_total_n = if all_explicit_positive
                               explicit_loads.sum
                             elsif !l_picks.empty? && explicit_loads.any? { |f| f && f.positive? }
-                              fallback_each = (parsed_force && parsed_force.positive?) ? (parsed_force / l_picks.length.to_f) : 0.0
+                              fallback_each = (parsed_force && parsed_force.positive?) ? parsed_force : 0.0
                               explicit_loads.sum { |f| (f && f.positive?) ? f : fallback_each }
                             else
                               parsed_force
@@ -934,10 +934,25 @@ module Luciansvon
           build_constraint_entry(sup, fallback_suffix: (idx + 1).to_s, include_part_id: true, idx_prefix: raw_supports.length > 1 ? "#{idx + 1}-" : '')
         end
 
-        split_force = force / raw_loads.length.to_f
-        loads_payload = raw_loads.each_with_index.map do |ld, idx|
+        explicit_values = raw_loads.map do |ld|
           explicit_f = ld[:force_n] || ld['force_n']
-          entry_force = explicit_f && explicit_f.to_f.positive? ? explicit_f.to_f : split_force
+          (explicit_f && explicit_f.to_f.positive?) ? explicit_f.to_f : nil
+        end
+
+        fallback_missing = if explicit_values.none?
+                             force / raw_loads.length.to_f
+                           else
+                             missing_count = explicit_values.count(nil)
+                             if missing_count.positive?
+                               explicit_pos_sum = explicit_values.compact.sum
+                               force > explicit_pos_sum ? [(force - explicit_pos_sum) / missing_count.to_f, 196.13].max : 196.13
+                             else
+                               0.0
+                             end
+                           end
+
+        loads_payload = raw_loads.each_with_index.map do |ld, idx|
+          entry_force = explicit_values[idx] || fallback_missing
           entry_dir = ld[:load_direction] || ld['load_direction'] || ld[:direction] || ld['direction'] || load_direction
           build_load_entry(
             ld,

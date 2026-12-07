@@ -1723,4 +1723,118 @@ class StressCoreTests < Minitest::Test
       Luciansvon::StressTest::Backend.instance_variable_set(:@job, orig_job)
     end
   end
+
+  def test_multi_load_force_isolation_and_no_split
+    box_a, = make_box_group(lx_mm: 100.0, ly_mm: 40.0, lz_mm: 20.0, pid: 9201, name: 'kiri')
+    box_b, = make_box_group(lx_mm: 100.0, ly_mm: 40.0, lz_mm: 20.0, pid: 9202, name: 'kanan')
+    tx_b = IDENTITY.clone
+    tx_b.matrix = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 100.0 / 25.4, 0.0, 0.0, 1.0]
+    box_b.instance_variable_set(:@transformation, tx_b)
+    model = FakeModel.new(title: 'MultiLoadIsolation', entities: [box_a, box_b], selection: [box_a, box_b])
+    studio = Luciansvon::StressTest::SolidExporter.extract_studio_assembly(model: model, entities: [box_a, box_b])
+
+    st = Luciansvon::StressTest::PanelDialog.state
+    prev = {
+      studio: st[:studio_model], ver: st[:studio_model_version], mat: st[:material_id],
+      pmats: st[:part_materials].dup, jmodes: st[:joint_modes].dup, ign: st[:ignored_part_ids].dup,
+      mjoints: st[:manual_joints].dup, l_picks: st[:load_picks].dup, s_picks: st[:support_picks].dup,
+      fu: st[:force_unit], ft: st[:force_text], fdt: st[:force_display_text],
+      ck: st[:cached_joints_key], cj: st[:cached_joints]
+    }
+    begin
+      Luciansvon::StressTest::PanelDialog.send(:apply_imported_studio_model, studio, model: model)
+      st[:force_unit] = 'kg'
+      st[:force_text] = '2451.6625'
+      st[:force_display_text] = '250'
+
+      face_a_sup = studio[:parts][0][:pickable_faces].min_by { |f| f[:centroid_mm][2] }
+      face_a_top = studio[:parts][0][:pickable_faces].max_by { |f| f[:centroid_mm][2] }
+      face_b_top = studio[:parts][1][:pickable_faces].max_by { |f| f[:centroid_mm][2] }
+
+      Luciansvon::StressTest::PanelDialog.send(:handle_select_studio_region, JSON.generate({
+        'mode' => 'support', 'pick' => face_a_sup.merge('part_id' => 'part-1')
+      }))
+      Luciansvon::StressTest::PanelDialog.send(:handle_select_studio_region, JSON.generate({
+        'mode' => 'load', 'pick' => face_a_top.merge('id' => 'ld-1', 'entity_pid' => 'ld-1', 'part_id' => 'part-1')
+      }))
+      assert_equal 1, st[:load_picks].length
+      assert_in_delta 2451.6625, st[:load_picks][0][:force_n], 0.05
+
+      # Changing main force input with 1 pick must NOT overwrite existing load_picks[0]
+      Luciansvon::StressTest::PanelDialog.send(:apply_force_input, '30')
+      assert_in_delta 2451.6625, st[:load_picks][0][:force_n], 0.05
+
+      # Picking load 2 uses the new main force (30 kg) while keeping load 1 at 250 kg
+      Luciansvon::StressTest::PanelDialog.send(:handle_select_studio_region, JSON.generate({
+        'mode' => 'load', 'pick' => face_b_top.merge('id' => 'ld-2', 'entity_pid' => 'ld-2', 'part_id' => 'part-2')
+      }))
+      assert_equal 2, st[:load_picks].length
+      assert_in_delta 2451.6625, st[:load_picks][0][:force_n], 0.05
+      assert_in_delta 30.0 * 9.80665, st[:load_picks][1][:force_n], 0.05
+
+      # Updating a single chip force must NOT overwrite state[:force_text]
+      force_text_before_chip = st[:force_text].dup
+      Luciansvon::StressTest::PanelDialog.send(:handle_set_load_pick_force, JSON.generate({
+        'id' => 'ld-2', 'value' => '75', 'unit' => 'kg', 'sync_ui' => false
+      }))
+      assert_in_delta 75.0 * 9.80665, st[:load_picks][1][:force_n], 0.05
+      assert_in_delta 2451.6625, st[:load_picks][0][:force_n], 0.05
+      assert_equal force_text_before_chip, st[:force_text]
+
+      # Removing ld-2 leaves ld-1 isolated at ~2451.6625
+      Luciansvon::StressTest::PanelDialog.send(:handle_remove_pick, :load, 'ld-2')
+      assert_equal 1, st[:load_picks].length
+      assert_equal 'ld-1', st[:load_picks][0][:id]
+      assert_in_delta 2451.6625, st[:load_picks][0][:force_n], 0.05
+
+      # Updating the single remaining chip must also NOT overwrite state[:force_text]
+      Luciansvon::StressTest::PanelDialog.send(:handle_set_load_pick_force, JSON.generate({
+        'id' => 'ld-1', 'value' => '180', 'unit' => 'kg', 'sync_ui' => false
+      }))
+      assert_in_delta 180.0 * 9.80665, st[:load_picks][0][:force_n], 0.05
+      assert_equal force_text_before_chip, st[:force_text]
+
+      # Explicit force on load 1 with missing force_n on load 2 must NOT split evenly
+      req = Luciansvon::StressTest::MaterialCatalog.build_assembly_analysis_request(
+        exported: {
+          parts: [
+            {
+              id: 'part-1',
+              name: 'Papan',
+              vertices_mm: [[0, 0, 0], [100, 0, 0], [100, 100, 0], [0, 100, 0]],
+              triangles: [[0, 1, 2]]
+            }
+          ],
+          supports: [
+            { entity_type: 'Face', entity_pid: 's1', part_id: 'part-1', polygon_mm: [[0, 0, 0], [10, 0, 0], [10, 10, 0]], plane_normal: [0, 0, -1] }
+          ],
+          loads: [
+            { entity_type: 'Face', entity_pid: 'ld-1', part_id: 'part-1', force_n: 2451.6625, polygon_mm: [[0, 0, 10], [10, 0, 10], [10, 10, 10]], plane_normal: [0, 0, 1] },
+            { entity_type: 'Face', entity_pid: 'ld-2', part_id: 'part-1', polygon_mm: [[20, 0, 10], [30, 0, 10], [30, 10, 10]], plane_normal: [0, 0, 1] }
+          ],
+          joints: []
+        },
+        default_material_id: 'multipleks_20',
+        force_n: 2451.6625 + (30.0 * 9.80665)
+      )
+      assert_in_delta 2451.6625, req.dig('loads', 0, 'force_n'), 0.05
+      assert_in_delta 30.0 * 9.80665, req.dig('loads', 1, 'force_n'), 0.05
+    ensure
+      st[:studio_model] = prev[:studio]
+      st[:studio_model_version] = prev[:ver]
+      st[:material_id] = prev[:mat]
+      st[:part_materials] = prev[:pmats]
+      st[:joint_modes] = prev[:jmodes]
+      st[:ignored_part_ids] = prev[:ign]
+      st[:manual_joints] = prev[:mjoints]
+      st[:load_picks] = prev[:l_picks]
+      st[:support_picks] = prev[:s_picks]
+      st[:force_unit] = prev[:fu]
+      st[:force_text] = prev[:ft]
+      st[:force_display_text] = prev[:fdt]
+      st[:cached_joints_key] = prev[:ck]
+      st[:cached_joints] = prev[:cj]
+      Luciansvon::StressTest::PanelDialog.send(:sync_legacy_single_picks!)
+    end
+  end
 end

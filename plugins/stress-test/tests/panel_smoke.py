@@ -1100,6 +1100,28 @@ def run_assembly_overload_fracture_and_timeline_flow(browser) -> None:
     assert len(per_force_calls) >= 2, f"Expected per-pick force calls, got {per_force_calls}"
     assert equalize_calls, "Expected apply_force_to_all_load_picks call"
     page.screenshot(path=str(ARTIFACTS / "studio-v060-1220-per-pick-dir.png"))
+
+    # Regression: with 1 load_pick (250 kg) and stale force_display_text="40",
+    # chip force must remain "250" and typing/preset changes on #inp-force must not overwrite it.
+    isolation_payload = json.loads(json.dumps(payload))
+    isolation_payload["setup"]["force_unit"] = "kg"
+    isolation_payload["setup"]["force_display_text"] = "40"
+    isolation_payload["setup"]["force_n"] = 40.0 * 9.80665
+    isolation_payload["setup"]["force_kg"] = 40.0
+    isolation_payload["setup"]["load_picks"] = [
+        dict(payload["setup"]["load_picks"][0], force_n=250.0 * 9.80665)
+    ]
+    page.evaluate(f"window.StressTestPanel.render({json.dumps(isolation_payload)})")
+    expect(page.locator("#lbl-force-label")).to_have_text("Berat Beban Baru")
+    expect(page.locator("#load-new-force-hint")).to_be_visible()
+    assert "is-hidden" not in (page.locator("#load-new-force-hint").get_attribute("class") or "")
+    expect(page.locator("#load-picks-list .pick-chip")).to_have_count(1)
+    expect(page.locator("#load-picks-list .pick-chip-force")).to_have_value("250")
+    page.locator("#inp-force").fill("30")
+    page.locator("#inp-force").dispatch_event("input")
+    page.locator('.preset-chip-btn[data-force-kg="60"]').click()
+    expect(page.locator("#load-picks-list .pick-chip-force")).to_have_value("250")
+
     page.locator("#support-picks-list .pick-chip-remove").nth(1).click()
     page.locator("#load-picks-list .pick-chip-remove").first.click()
     page.locator("#tab-step-1").click()

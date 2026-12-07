@@ -109,6 +109,7 @@
   var inpForce = document.getElementById('inp-force');
   var forceUnitBadge = document.getElementById('force-unit-badge');
   var forceEquivNote = document.getElementById('force-equiv-note');
+  var loadNewForceHint = document.getElementById('load-new-force-hint');
   var presetChipBtns = Array.prototype.slice.call(document.querySelectorAll('.preset-chip-btn[data-force-kg]'));
   var selLoadDirection = document.getElementById('sel-load-direction');
   var supportStatus = document.getElementById('support-status');
@@ -528,6 +529,9 @@
         var payload = pick && typeof pick === 'object' ? Object.assign({}, pick) : pick;
         if (mode === 'load' && payload && typeof payload === 'object') {
           payload.load_direction = (selLoadDirection && selLoadDirection.value) || activeLoadDir || '-Z';
+          if (Number.isFinite(activeForceN) && activeForceN > 0) {
+            payload.force_n = activeForceN;
+          }
         }
         callRuby('select_studio_region', JSON.stringify({ mode: mode, pick: payload }));
       },
@@ -753,13 +757,6 @@
       activeForceKg = raw / GRAVITY;
       forceEquivNote.textContent = 'Setara ' + formatCleanNumber(activeForceKg) + ' kg';
     }
-    if (activeLoadPicks.length === 1) {
-      activeLoadPicks[0].force_n = activeForceN;
-      var singleInp = loadPicksList && loadPicksList.querySelector('.pick-chip-force');
-      if (singleInp && document.activeElement !== singleInp) {
-        singleInp.value = formatCleanNumber(activeForceUnit === 'kg' ? activeForceKg : activeForceN);
-      }
-    }
     updateLoadTotalSummary();
     presetChipBtns.forEach(function (b) {
       var targetKg = Number(b.dataset.forceKg || 0);
@@ -777,7 +774,7 @@
     activeForceUnit = 'kg';
     btnUnitKg.classList.add('is-active');
     btnUnitN.classList.remove('is-active');
-    lblForceLabel.textContent = activeLoadPicks.length >= 2 ? 'Berat Beban Baru' : 'Berat Beban';
+    lblForceLabel.textContent = activeLoadPicks.length >= 1 ? 'Berat Beban Baru' : 'Berat Beban';
     forceUnitBadge.textContent = 'kg';
     inpForce.value = formatCleanNumber(activeForceKg);
     updateForceDisplayHelper();
@@ -791,7 +788,7 @@
     activeForceUnit = 'n';
     btnUnitN.classList.add('is-active');
     btnUnitKg.classList.remove('is-active');
-    lblForceLabel.textContent = activeLoadPicks.length >= 2 ? 'Gaya Beban Baru' : 'Gaya Beban';
+    lblForceLabel.textContent = activeLoadPicks.length >= 1 ? 'Gaya Beban Baru' : 'Gaya Beban';
     forceUnitBadge.textContent = 'N';
     inpForce.value = formatCleanNumber(activeForceN);
     updateForceDisplayHelper();
@@ -806,7 +803,7 @@
       activeForceUnit = 'kg';
       btnUnitKg.classList.add('is-active');
       btnUnitN.classList.remove('is-active');
-      lblForceLabel.textContent = activeLoadPicks.length >= 2 ? 'Berat Beban Baru' : 'Berat Beban';
+      lblForceLabel.textContent = activeLoadPicks.length >= 1 ? 'Berat Beban Baru' : 'Berat Beban';
       forceUnitBadge.textContent = 'kg';
       inpForce.value = String(kg);
       updateForceDisplayHelper();
@@ -1322,8 +1319,7 @@
     if (pick && pick.force_n != null && Number(pick.force_n) > 0) {
       return Number(pick.force_n);
     }
-    var baseN = Number(activeForceN > 0 ? activeForceN : 196.13);
-    return count > 0 ? (baseN / count) : baseN;
+    return Number(activeForceN > 0 ? activeForceN : 196.13);
   }
 
   function computeTotalLoadForceN(picks) {
@@ -1343,11 +1339,14 @@
     activeTotalForceKg = activeTotalForceN / GRAVITY;
 
     if (lblForceLabel) {
-      if (list.length >= 2) {
+      if (list.length >= 1) {
         lblForceLabel.textContent = activeForceUnit === 'kg' ? 'Berat Beban Baru' : 'Gaya Beban Baru';
       } else {
         lblForceLabel.textContent = activeForceUnit === 'kg' ? 'Berat Beban' : 'Gaya Beban';
       }
+    }
+    if (loadNewForceHint) {
+      loadNewForceHint.classList.toggle('is-hidden', list.length < 1);
     }
 
     if (!loadTotalBar || !loadTotalText) return;
@@ -1471,14 +1470,6 @@
           var num = Number(String(forceInp.value || '').replace(',', '.'));
           if (Number.isFinite(num) && num > 0) {
             curPick.force_n = activeForceUnit === 'kg' ? (num * GRAVITY) : num;
-            if (picks.length === 1) {
-              activeForceN = curPick.force_n;
-              activeForceKg = activeForceN / GRAVITY;
-              if (inpForce && document.activeElement !== inpForce) {
-                inpForce.value = formatCleanNumber(activeForceUnit === 'kg' ? activeForceKg : activeForceN);
-                updateForceDisplayHelper();
-              }
-            }
             updateLoadTotalSummary();
             callRuby('set_load_pick_force', JSON.stringify({
               id: String(pickId),

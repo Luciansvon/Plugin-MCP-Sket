@@ -1000,8 +1000,10 @@ module Luciansvon
         if mode == 'load'
           pick_data[:load_direction] = (raw_pick['load_direction'] || raw_pick['direction'] || state[:load_direction] || '-Z').to_s
           raw_f = raw_pick['force_n'] || raw_pick[:force_n]
-          parsed_f = raw_f ? raw_f.to_f : (MaterialCatalog.parse_force(state[:force_text]) || 196.13)
-          pick_data[:force_n] = (parsed_f.finite? && parsed_f.positive? ? parsed_f : 196.13).round(4)
+          parsed_raw = MaterialCatalog.parse_force(raw_f)
+          fallback_f = MaterialCatalog.parse_force(state[:force_text]) || 196.13
+          fallback_f = 196.13 unless fallback_f.positive?
+          pick_data[:force_n] = (parsed_raw && parsed_raw.positive? ? parsed_raw : fallback_f).round(4)
         end
 
         target_list = mode == 'support' ? state[:support_picks] : state[:load_picks]
@@ -1088,12 +1090,6 @@ module Luciansvon
         return unless force_n && force_n.finite? && force_n.positive? && force_n <= MaterialCatalog::MAX_FORCE_N
 
         target[:force_n] = force_n.round(4)
-        if list.length == 1
-          state[:force_text] = format('%.2f', force_n).sub(/0+\z/, '').sub(/\.\z/, '')
-          disp = state[:force_unit] == 'n' ? force_n : MaterialCatalog.n_to_kg(force_n)
-          rounded = disp >= 10.0 ? disp.round(1) : disp.round(2)
-          state[:force_display_text] = format('%.2f', rounded).sub(/0+\z/, '').sub(/\.\z/, '')
-        end
         sync_legacy_single_picks!
         state[:validation] = nil
         sync_ui = data['sync_ui'] != false && data[:sync_ui] != false
@@ -1129,10 +1125,10 @@ module Luciansvon
         default_n = MaterialCatalog.parse_force(state[:force_text]) || 0.0
         return default_n if picks.empty?
 
-        fallback_split = picks.length.positive? ? (default_n / picks.length.to_f) : default_n
+        default_each = default_n.positive? ? default_n : 196.13
         picks.sum do |p|
           explicit = p[:force_n] || p['force_n']
-          (explicit && explicit.to_f.positive?) ? explicit.to_f : fallback_split
+          (explicit && explicit.to_f.positive?) ? explicit.to_f : default_each
         end
       end
       private_class_method :effective_total_force_n
@@ -1434,10 +1430,6 @@ module Luciansvon
         force_n = MaterialCatalog.parse_force_in_unit(str, unit)
         if force_n
           state[:force_text] = format('%.2f', force_n).sub(/0+\z/, '').sub(/\.\z/, '')
-          if state[:load_picks].length == 1
-            state[:load_picks][0][:force_n] = force_n.round(4)
-            sync_legacy_single_picks!
-          end
         else
           state[:force_text] = str
         end
@@ -1666,12 +1658,14 @@ module Luciansvon
         selection_data, target_entity = inspect_active_model(model)
         sync_picks_with_target(target_entity)
 
+        single_load_force = state[:load_pick] && (state[:load_pick][:force_n] || state[:load_pick]['force_n'])
+        effective_force = (single_load_force && single_load_force.to_f.positive?) ? single_load_force.to_f : state[:force_text]
         state[:validation] = MaterialCatalog.validate_setup(
           entity_result: selection_data,
           target_pid: target_entity&.persistent_id,
           material_id: state[:material_id],
           support_type_id: state[:support_type_id],
-          force_n: state[:force_text],
+          force_n: effective_force,
           support_pick: state[:support_pick],
           load_pick: state[:load_pick]
         )
@@ -1724,12 +1718,14 @@ module Luciansvon
                          joints: cached_joints
                        )
                      else
+                       single_load_force = state[:load_pick] && (state[:load_pick][:force_n] || state[:load_pick]['force_n'])
+                       effective_force = (single_load_force && single_load_force.to_f.positive?) ? single_load_force.to_f : state[:force_text]
                        MaterialCatalog.validate_setup(
                          entity_result: selection_data,
                          target_pid: target_pid,
                          material_id: state[:material_id],
                          support_type_id: state[:support_type_id],
-                         force_n: state[:force_text],
+                         force_n: effective_force,
                          support_pick: state[:support_pick],
                          load_pick: state[:load_pick],
                          studio_model: studio
