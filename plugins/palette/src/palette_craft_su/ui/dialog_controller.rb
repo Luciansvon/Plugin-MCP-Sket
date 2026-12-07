@@ -155,14 +155,16 @@ module Luciansvon
 
       def publish_selection
         @model = Sketchup.active_model
-        raw_ids = @model ? SelectionContext.resolve_targets(@model).map(&:id) : []
-        sig = [@model&.object_id, raw_ids]
         opts = mapping_options
+        snapshot = SelectionContext.build_snapshot(@model, opts)
+        raw_ids = snapshot.fetch('targets').map { |target| target.fetch('id') }
+        sig = [@model&.object_id, raw_ids]
         if sig != @selection_signature
           @selection_signature = sig
           opts['family_overrides'] = {}
+          snapshot = SelectionContext.build_snapshot(@model, opts)
         end
-        state = SelectionContext.describe(@model, mapping_options: opts)
+        state = SelectionContext.describe(@model, mapping_options: opts, snapshot: snapshot)
         @target_ids = Array(state['targets']).map { |target| target.fetch('id') }
         @revision = @revision.to_i + 1
         send_to_panel('receiveSelection', state.merge('revision' => @revision, 'mapping_options' => opts))

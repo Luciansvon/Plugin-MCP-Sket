@@ -113,53 +113,66 @@ module Luciansvon
         collected
       end
 
-      def paintable_targets(model, mapping_options = {})
-        return [] unless status(model) == 'ready'
+      def build_snapshot(model, mapping_options = {})
+        selection_count = model ? model.selection.length : 0
+        current_status = if !model
+                           'no_model'
+                         elsif model.active_path
+                           'edit_context'
+                         elsif selected_roots(model).empty?
+                           'selection_required'
+                         end
 
-        resolve_targets(model, mapping_options).reject(&:locked)
-      end
+        targets = []
+        skipped_hw = 0
+        if current_status.nil?
+          skipped_counter = { count: 0 }
+          targets = resolve_targets(model, mapping_options, skipped_counter: skipped_counter)
+          skipped_hw = skipped_counter[:count]
+          current_status = if targets.empty?
+                             'selection_required'
+                           elsif targets.all?(&:locked)
+                             'locked'
+                           else
+                             'ready'
+                           end
+        end
 
-      def status(model, _legacy_instance = nil)
-        return 'no_model' unless model
-        return 'edit_context' if model.active_path
-
-        roots = selected_roots(model)
-        return 'selection_required' if roots.empty?
-
-        targets = resolve_targets(model)
-        return 'selection_required' if targets.empty?
-        return 'locked' if targets.all?(&:locked)
-
-        'ready'
-      end
-
-      def describe(model, _legacy_instance = nil, mapping_options: {})
-        skipped_counter = { count: 0 }
-        targets = if status(model) == 'no_model' || model.active_path
-                    []
-                  else
-                    resolve_targets(model, mapping_options, skipped_counter: skipped_counter)
-                  end
-        current_status = status(model)
         paintable = targets.reject(&:locked)
         target_hashes = targets.map(&:to_h)
-        role_preview = RoleMapper.summarize_roles(target_hashes)
-        families = RoleMapper.summarize_families(target_hashes)
         first = targets.first
-        skipped_hw = skipped_counter[:count]
-
         {
           'status' => current_status,
-          'count' => model ? model.selection.length : 0,
+          'count' => selection_count,
           'paintable_count' => paintable.length,
           'target_count' => targets.length,
           'skipped_hardware_count' => skipped_hw,
-          'summary' => build_summary(current_status, model ? model.selection.length : 0, targets, paintable, skipped_hw),
-          'role_preview' => role_preview,
-          'families' => families,
+          'summary' => build_summary(current_status, selection_count, targets, paintable, skipped_hw),
+          'role_preview' => RoleMapper.summarize_roles(target_hashes),
+          'families' => RoleMapper.summarize_families(target_hashes),
           'target' => first ? { 'id' => first.id, 'name' => first.name, 'kind' => first.kind } : nil,
-          'targets' => target_hashes
+          'targets' => target_hashes,
+          :target_objects => targets
         }
+      end
+
+      def paintable_targets(model, mapping_options = {}, snapshot: nil)
+        snapshot ||= build_snapshot(model, mapping_options)
+        return [] unless snapshot.fetch('status') == 'ready'
+
+        snapshot.fetch(:target_objects).reject(&:locked)
+      end
+
+      def status(model, _legacy_instance = nil, snapshot: nil)
+        return snapshot.fetch('status') if snapshot
+        return 'no_model' unless model
+
+        build_snapshot(model).fetch('status')
+      end
+
+      def describe(model, _legacy_instance = nil, mapping_options: {}, snapshot: nil)
+        snapshot ||= build_snapshot(model, mapping_options)
+        snapshot.reject { |key, _| key == :target_objects }
       end
 
       def describe_instance(instance)
