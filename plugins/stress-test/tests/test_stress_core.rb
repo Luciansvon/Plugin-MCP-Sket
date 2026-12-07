@@ -1540,4 +1540,187 @@ class StressCoreTests < Minitest::Test
       st[:ignored_part_ids] = prev_ignored
     end
   end
+
+  def test_chunked_export_joint_cache_and_per_pick_load_forces
+    box_a, = make_box_group(lx_mm: 100.0, ly_mm: 40.0, lz_mm: 20.0, pid: 9101, name: 'kiri')
+    box_b, = make_box_group(lx_mm: 100.0, ly_mm: 40.0, lz_mm: 20.0, pid: 9102, name: 'kanan')
+    tx_b = IDENTITY.clone
+    tx_b.matrix = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 100.0 / 25.4, 0.0, 0.0, 1.0]
+    box_b.instance_variable_set(:@transformation, tx_b)
+    model = FakeModel.new(title: 'ChunkCache', entities: [box_a, box_b], selection: [box_a, box_b])
+
+    # 1. Chunked SolidExporter helpers match extract_studio_assembly
+    sync_studio = Luciansvon::StressTest::SolidExporter.extract_studio_assembly(model: model, entities: [box_a, box_b])
+    leaves = Luciansvon::StressTest::SolidExporter.prepare_studio_assembly_leaves(model: model, entities: [box_a, box_b])
+    assert_equal 2, leaves.length
+    recs = leaves.each_with_index.map do |(ent, tx), idx|
+      Luciansvon::StressTest::SolidExporter.extract_single_leaf_part(
+        leaf_entity: ent, leaf_tx: tx, part_index: idx, multi_part: true
+      )
+    end
+    parts_only = recs.map { |r| r[:part] }
+    _active, part_by_id, cand_pairs = Luciansvon::StressTest::SolidExporter.collect_joint_candidate_pairs(parts: parts_only, tolerance_mm: 1.5)
+    assert_equal 1, cand_pairs.length
+    joints_by_pair = {}
+    cand_pairs.each do |pa, pb|
+      rec = Luciansvon::StressTest::SolidExporter.detect_pair_joint(part_a: pa, part_b: pb, tol: 1.5, modes_hash: {})
+      joints_by_pair[[pa[:id], pb[:id]].sort] = rec if rec
+    end
+    joints = Luciansvon::StressTest::SolidExporter.finalize_assembly_joints(
+      joints_by_pair: joints_by_pair, part_by_id: part_by_id, tol: 1.5, ignored_set: {}, modes_hash: {}, manual_joints: []
+    )
+    chunk_studio = Luciansvon::StressTest::SolidExporter.finalize_studio_assembly(part_records: recs, joints: joints)
+    assert_equal sync_studio[:vertices_mm].length, chunk_studio[:vertices_mm].length
+    assert_equal sync_studio[:triangles].length, chunk_studio[:triangles].length
+    assert_equal sync_studio[:joints].length, chunk_studio[:joints].length
+    assert_equal sync_studio[:joints][0][:gap_mm], chunk_studio[:joints][0][:gap_mm]
+
+    # 2. PanelDialog joint cache avoids re-running detect_assembly_joints on mode/material/pick updates
+    st = Luciansvon::StressTest::PanelDialog.state
+    prev = {
+      studio: st[:studio_model], ver: st[:studio_model_version], mat: st[:material_id],
+      pmats: st[:part_materials].dup, jmodes: st[:joint_modes].dup, ign: st[:ignored_part_ids].dup,
+      mjoints: st[:manual_joints].dup, l_picks: st[:load_picks].dup, s_picks: st[:support_picks].dup,
+      fu: st[:force_unit], ft: st[:force_text], fdt: st[:force_display_text],
+      ck: st[:cached_joints_key], cj: st[:cached_joints]
+    }
+    detect_calls = 0
+    orig_detect = Luciansvon::StressTest::SolidExporter.method(:detect_assembly_joints)
+    begin
+      Luciansvon::StressTest::PanelDialog.send(:apply_imported_studio_model, chunk_studio, model: model)
+      Luciansvon::StressTest::SolidExporter.define_singleton_method(:detect_assembly_joints) do |**kw|
+        detect_calls += 1
+        orig_detect.call(**kw)
+      end
+
+      Luciansvon::StressTest::PanelDialog.send(:build_studio_payload, include_mesh: false)
+      Luciansvon::StressTest::PanelDialog.send(:handle_set_all_joints_mode, 'bracket')
+      Luciansvon::StressTest::PanelDialog.send(:handle_set_all_parts_material, 'kayu_mahoni')
+      assert_equal 0, detect_calls, 'Expected 0 detect_assembly_joints calls when joint cache is seeded'
+
+      # 3. Per-pick load forces: 100 kg on pick 1 and 30 kg on pick 2 (not split 50/50!)
+      face_a_sup = chunk_studio[:parts][0][:pickable_faces].min_by { |f| f[:centroid_mm][2] }
+      face_a_top = chunk_studio[:parts][0][:pickable_faces].max_by { |f| f[:centroid_mm][2] }
+      face_b_top = chunk_studio[:parts][1][:pickable_faces].max_by { |f| f[:centroid_mm][2] }
+      Luciansvon::StressTest::PanelDialog.send(:handle_select_studio_region, JSON.generate({
+        'mode' => 'support', 'pick' => face_a_sup.merge('part_id' => 'part-1')
+      }))
+      Luciansvon::StressTest::PanelDialog.send(:handle_select_studio_region, JSON.generate({
+        'mode' => 'load', 'pick' => face_a_top.merge('id' => 'ld-1', 'entity_pid' => 'ld-1', 'part_id' => 'part-1')
+      }))
+      Luciansvon::StressTest::PanelDialog.send(:handle_select_studio_region, JSON.generate({
+        'mode' => 'load', 'pick' => face_b_top.merge('id' => 'ld-2', 'entity_pid' => 'ld-2', 'part_id' => 'part-2')
+      }))
+      Luciansvon::StressTest::PanelDialog.send(:handle_set_load_pick_force, JSON.generate({
+        'id' => 'ld-1', 'value' => '100', 'unit' => 'kg', 'sync_ui' => false
+      }))
+      Luciansvon::StressTest::PanelDialog.send(:handle_set_load_pick_force, JSON.generate({
+        'id' => 'ld-2', 'value' => '30', 'unit' => 'kg', 'sync_ui' => false
+      }))
+
+      total_n = Luciansvon::StressTest::PanelDialog.send(:effective_total_force_n)
+      assert_in_delta 130.0 * 9.80665, total_n, 0.1
+
+      val = Luciansvon::StressTest::MaterialCatalog.validate_assembly_setup(
+        studio_model: st[:studio_model],
+        default_material_id: st[:material_id],
+        force_n: st[:force_text],
+        support_picks: st[:support_picks],
+        load_picks: st[:load_picks],
+        joints: Luciansvon::StressTest::PanelDialog.send(:cached_or_detect_joints, st[:studio_model])
+      )
+      assert val[:valid], "Expected assembly setup valid, got errors: #{val[:errors]}"
+      assert_in_delta total_n, val.dig(:draft_payload, :force_n), 0.1
+
+      exported = Luciansvon::StressTest::SolidExporter.extract_assembly_from_snapshot(
+        snapshot: st[:studio_model],
+        support_picks: st[:support_picks],
+        load_picks: st[:load_picks],
+        joints: Luciansvon::StressTest::PanelDialog.send(:cached_or_detect_joints, st[:studio_model]),
+        skip_heal: true
+      )
+      req = Luciansvon::StressTest::MaterialCatalog.build_assembly_analysis_request(
+        exported: exported,
+        default_material_id: st[:material_id],
+        force_n: total_n
+      )
+      assert_in_delta 100.0 * 9.80665, req.dig('loads', 0, 'force_n'), 0.1
+      assert_in_delta 30.0 * 9.80665, req.dig('loads', 1, 'force_n'), 0.1
+
+      # 4. Equalize all load picks to 50 kg
+      st[:force_unit] = 'kg'
+      Luciansvon::StressTest::PanelDialog.send(:handle_apply_force_to_all_load_picks, '50')
+      assert_in_delta 100.0 * 9.80665, Luciansvon::StressTest::PanelDialog.send(:effective_total_force_n), 0.1
+    ensure
+      Luciansvon::StressTest::SolidExporter.define_singleton_method(:detect_assembly_joints, orig_detect)
+      st[:studio_model] = prev[:studio]
+      st[:studio_model_version] = prev[:ver]
+      st[:material_id] = prev[:mat]
+      st[:part_materials] = prev[:pmats]
+      st[:joint_modes] = prev[:jmodes]
+      st[:ignored_part_ids] = prev[:ign]
+      st[:manual_joints] = prev[:mjoints]
+      st[:load_picks] = prev[:l_picks]
+      st[:support_picks] = prev[:s_picks]
+      st[:force_unit] = prev[:fu]
+      st[:force_text] = prev[:ft]
+      st[:force_display_text] = prev[:fdt]
+      st[:cached_joints_key] = prev[:ck]
+      st[:cached_joints] = prev[:cj]
+      Luciansvon::StressTest::PanelDialog.send(:sync_legacy_single_picks!)
+    end
+  end
+
+  def test_backend_timeout_detail_and_solver_options_forwarding
+    req = Luciansvon::StressTest::MaterialCatalog.build_assembly_analysis_request(
+      exported: {
+        parts: [
+          {
+            id: 'part-1',
+            name: 'Papan',
+            vertices_mm: [[0, 0, 0], [100, 0, 0], [100, 100, 0], [0, 100, 0]],
+            triangles: [[0, 1, 2]]
+          }
+        ],
+        supports: [
+          { entity_type: 'Face', entity_pid: 's1', part_id: 'part-1', polygon_mm: [[0, 0, 0], [10, 0, 0], [10, 10, 0]], plane_normal: [0, 0, -1] }
+        ],
+        loads: [
+          { entity_type: 'Face', entity_pid: 'l1', part_id: 'part-1', force_n: 200.0, polygon_mm: [[0, 0, 10], [10, 0, 10], [10, 10, 10]], plane_normal: [0, 0, 1] }
+        ],
+        joints: []
+      },
+      default_material_id: 'multipleks_20',
+      force_n: 200.0,
+      solver_options: { 'timeout_seconds' => 210 }
+    )
+    assert_equal 210, req.dig('solver_options', 'timeout_seconds')
+
+    owner = Object.new
+    job = Luciansvon::StressTest::Backend::Job.new(
+      id: 'timeout-job-1',
+      owner: owner,
+      directory: Dir.tmpdir,
+      pid: nil,
+      deadline: 0.0,
+      state: 'running'
+    )
+    orig_job = Luciansvon::StressTest::Backend.instance_variable_get(:@job)
+    begin
+      Luciansvon::StressTest::Backend.instance_variable_set(:@job, job)
+      Luciansvon::StressTest::Backend.send(:request_stop, 'timed_out')
+      assert_equal 'cancelling', job.state
+      assert_equal 'timed_out', job.detail['code']
+      refute_empty job.detail['message']
+
+      Luciansvon::StressTest::Backend.send(:finish, false)
+      assert_equal 'timed_out', job.state
+      snap = Luciansvon::StressTest::Backend.status(owner, 'timeout-job-1')
+      assert_equal 'timed_out', snap['state']
+      assert_equal 'timed_out', snap.dig('error', 'code')
+      assert_includes snap.dig('error', 'message'), 'batas waktu'
+    ensure
+      Luciansvon::StressTest::Backend.instance_variable_set(:@job, orig_job)
+    end
+  end
 end

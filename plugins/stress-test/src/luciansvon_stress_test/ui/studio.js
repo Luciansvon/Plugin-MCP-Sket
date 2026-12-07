@@ -28,7 +28,15 @@
   var viewportPickBanner = document.getElementById('viewport-pick-banner');
   var viewportPickText = document.getElementById('viewport-pick-text');
   var btnPickCancel = document.getElementById('btn-pick-cancel');
+  var viewportBusyPill = document.getElementById('viewport-busy-pill');
+  var viewportBusyText = document.getElementById('viewport-busy-text');
   var viewportEmpty = document.getElementById('viewport-empty');
+  var viewportImportOverlay = document.getElementById('viewport-import-overlay');
+  var importProgressTitle = document.getElementById('import-progress-title');
+  var importProgressPercent = document.getElementById('import-progress-percent');
+  var importProgressFill = document.getElementById('import-progress-fill');
+  var importProgressDetail = document.getElementById('import-progress-detail');
+  var btnCancelImport = document.getElementById('btn-cancel-import');
   var viewportErrorBanner = document.getElementById('viewport-error-banner');
   var viewportErrorText = document.getElementById('viewport-error-text');
   var btnDismissError = document.getElementById('btn-dismiss-error');
@@ -107,6 +115,9 @@
   var loadStatus = document.getElementById('load-status');
   var supportPicksList = document.getElementById('support-picks-list');
   var loadPicksList = document.getElementById('load-picks-list');
+  var loadTotalBar = document.getElementById('load-total-bar');
+  var loadTotalText = document.getElementById('load-total-text');
+  var btnApplyAllLoadForce = document.getElementById('btn-apply-all-load-force');
   var btnPickSupport = document.getElementById('btn-pick-support');
   var btnPickLoad = document.getElementById('btn-pick-load');
   var btnPickSupportSu = document.getElementById('btn-pick-support-su');
@@ -266,9 +277,18 @@
   var activeForceUnit = 'kg';
   var activeForceN = 196.13;
   var activeForceKg = 20.0;
+  var activeTotalForceN = 196.13;
+  var activeTotalForceKg = 20.0;
   var activeLoadDir = '-Z';
   var activeSupportPicks = [];
   var activeLoadPicks = [];
+  var loadingMode = null;
+  var analysisStartMs = 0;
+  var analysisTimerId = 0;
+  var analysisLastPhase = 'Menghitung kekuatan struktur...';
+  var busyFailsafeId = 0;
+  var matlibTemplateSig = '';
+  var matlibTemplateFrag = null;
   var activeMetric = 'von_mises_mpa';
   var activeScaleMode = 'auto';
   var ghostVisible = false;
@@ -351,6 +371,125 @@
     hudCrackPill.classList.toggle('is-hidden', !crackVisible);
   }
 
+  function showBusyPill(text) {
+    if (!viewportBusyPill || !viewportBusyText) return;
+    if (busyFailsafeId) {
+      window.clearTimeout(busyFailsafeId);
+      busyFailsafeId = 0;
+    }
+    viewportBusyText.textContent = text || 'Memproses...';
+    viewportBusyPill.classList.remove('is-hidden');
+    busyFailsafeId = window.setTimeout(function () {
+      busyFailsafeId = 0;
+      if (viewportBusyPill) viewportBusyPill.classList.add('is-hidden');
+    }, 15000);
+  }
+
+  function hideBusyPill() {
+    if (busyFailsafeId) {
+      window.clearTimeout(busyFailsafeId);
+      busyFailsafeId = 0;
+    }
+    if (viewportBusyPill) viewportBusyPill.classList.add('is-hidden');
+  }
+
+  function setImportButtonsDisabled(disabled) {
+    var flag = Boolean(disabled);
+    if (btnImportSketchUp) btnImportSketchUp.disabled = flag;
+    if (btnEmptyImportSu) btnEmptyImportSu.disabled = flag;
+    if (btnImportStl) btnImportStl.disabled = flag;
+    if (btnEmptyImportStl) btnEmptyImportStl.disabled = flag;
+  }
+
+  function showLoadingOverlay(mode, opts) {
+    if (!viewportImportOverlay) return;
+    opts = opts || {};
+    loadingMode = mode;
+    viewportEmpty.classList.add('is-hidden');
+    viewportImportOverlay.classList.remove('is-hidden');
+    importProgressTitle.textContent = opts.title || 'Memproses...';
+    importProgressDetail.textContent = opts.detail || '';
+    if (opts.indeterminate) {
+      importProgressFill.classList.add('is-indeterminate');
+      importProgressFill.style.width = '42%';
+      importProgressPercent.textContent = opts.percentText || 'Proses';
+    } else {
+      importProgressFill.classList.remove('is-indeterminate');
+      var pct = Math.max(0, Math.min(100, Math.round(Number(opts.percent || 0))));
+      importProgressFill.style.width = pct + '%';
+      importProgressPercent.textContent = pct + '%';
+    }
+    if (btnCancelImport) {
+      btnCancelImport.classList.toggle('is-hidden', opts.cancelable === false);
+    }
+    if (mode === 'import') setImportButtonsDisabled(true);
+  }
+
+  function stopAnalysisElapsedTimer() {
+    if (analysisTimerId) {
+      window.clearInterval(analysisTimerId);
+      analysisTimerId = 0;
+    }
+  }
+
+  function startAnalysisElapsedTimer() {
+    stopAnalysisElapsedTimer();
+    analysisStartMs = Date.now();
+    analysisTimerId = window.setInterval(function () {
+      if (loadingMode !== 'analysis') {
+        stopAnalysisElapsedTimer();
+        return;
+      }
+      var sec = Math.max(0, Math.floor((Date.now() - analysisStartMs) / 1000));
+      importProgressPercent.textContent = sec + ' dtk';
+    }, 500);
+  }
+
+  function hideLoadingOverlay() {
+    stopAnalysisElapsedTimer();
+    loadingMode = null;
+    if (viewportImportOverlay) viewportImportOverlay.classList.add('is-hidden');
+    if (importProgressFill) {
+      importProgressFill.classList.remove('is-indeterminate');
+      importProgressFill.style.width = '0%';
+    }
+    setImportButtonsDisabled(false);
+    if (!hasStudioModel && viewportEmpty) viewportEmpty.classList.remove('is-hidden');
+  }
+
+  function handleImportProgress(info) {
+    if (!info || !info.active) {
+      if (loadingMode === 'import' || loadingMode === null) hideLoadingOverlay();
+      return;
+    }
+    stopAnalysisElapsedTimer();
+    showLoadingOverlay('import', {
+      percent: info.percent != null ? info.percent : 0,
+      indeterminate: false,
+      title: info.phase || 'Mengimpor model dari SketchUp...',
+      detail: info.detail || 'Harap tunggu, jendela tetap aktif.',
+      cancelable: true
+    });
+  }
+
+  function handleAnalysisProgress(info) {
+    if (!info || !info.active) {
+      if (loadingMode === 'analysis') hideLoadingOverlay();
+      return;
+    }
+    if (info.phase) analysisLastPhase = info.phase;
+    var secText = info.elapsed_sec != null
+      ? (Math.floor(Number(info.elapsed_sec)) + ' dtk')
+      : (Math.max(0, Math.floor((Date.now() - (analysisStartMs || Date.now())) / 1000)) + ' dtk');
+    showLoadingOverlay('analysis', {
+      indeterminate: true,
+      percentText: secText,
+      title: analysisLastPhase || 'Menghitung kekuatan struktur...',
+      detail: info.detail || 'Mesin hitung sedang memproses beban & tegangan 3D...',
+      cancelable: true
+    });
+  }
+
   function renderStudioErrorBanner(errorMsg) {
     lastStudioError = errorMsg ? String(errorMsg) : '';
     if (!lastStudioError) dismissedErrorText = null;
@@ -385,6 +524,7 @@
         if (viewport) viewport.setPickMode(activePickMode);
         renderPickBanner();
         renderStudioErrorBanner(lastStudioError);
+        showBusyPill(mode === 'load' ? 'Memasang titik beban...' : 'Memasang bidang tumpuan...');
         var payload = pick && typeof pick === 'object' ? Object.assign({}, pick) : pick;
         if (mode === 'load' && payload && typeof payload === 'object') {
           payload.load_direction = (selLoadDirection && selLoadDirection.value) || activeLoadDir || '-Z';
@@ -422,6 +562,7 @@
           renderPickBanner();
           renderStudioErrorBanner(lastStudioError);
           if (partAId != null && part && part.part_id != null) {
+            showBusyPill('Menyambungkan bagian...');
             callRuby('add_manual_joint', JSON.stringify({ part_a_id: partAId, part_b_id: part.part_id }));
           }
         }
@@ -527,8 +668,36 @@
     }
   }
 
-  btnImportSketchUp.addEventListener('click', function () { callRuby('import_from_sketchup'); });
-  btnEmptyImportSu.addEventListener('click', function () { callRuby('import_from_sketchup'); });
+  if (btnCancelImport) {
+    btnCancelImport.addEventListener('click', function () {
+      var curMode = loadingMode;
+      hideLoadingOverlay();
+      if (curMode === 'analysis') {
+        callRuby('cancel_analysis');
+      } else {
+        callRuby('cancel_import');
+      }
+    });
+  }
+
+  btnImportSketchUp.addEventListener('click', function () {
+    showLoadingOverlay('import', {
+      percent: 2,
+      title: 'Menghubungi SketchUp...',
+      detail: 'Memeriksa komponen terpilih...',
+      cancelable: true
+    });
+    callRuby('import_from_sketchup');
+  });
+  btnEmptyImportSu.addEventListener('click', function () {
+    showLoadingOverlay('import', {
+      percent: 2,
+      title: 'Menghubungi SketchUp...',
+      detail: 'Memeriksa komponen terpilih...',
+      cancelable: true
+    });
+    callRuby('import_from_sketchup');
+  });
   btnImportStl.addEventListener('click', function () { callRuby('import_stl_file'); });
   btnEmptyImportStl.addEventListener('click', function () { callRuby('import_stl_file'); });
 
@@ -584,6 +753,14 @@
       activeForceKg = raw / GRAVITY;
       forceEquivNote.textContent = 'Setara ' + formatCleanNumber(activeForceKg) + ' kg';
     }
+    if (activeLoadPicks.length === 1) {
+      activeLoadPicks[0].force_n = activeForceN;
+      var singleInp = loadPicksList && loadPicksList.querySelector('.pick-chip-force');
+      if (singleInp && document.activeElement !== singleInp) {
+        singleInp.value = formatCleanNumber(activeForceUnit === 'kg' ? activeForceKg : activeForceN);
+      }
+    }
+    updateLoadTotalSummary();
     presetChipBtns.forEach(function (b) {
       var targetKg = Number(b.dataset.forceKg || 0);
       b.classList.toggle('is-active', activeForceUnit === 'kg' && Math.abs(raw - targetKg) < 0.1);
@@ -600,10 +777,12 @@
     activeForceUnit = 'kg';
     btnUnitKg.classList.add('is-active');
     btnUnitN.classList.remove('is-active');
-    lblForceLabel.textContent = 'Berat Beban';
+    lblForceLabel.textContent = activeLoadPicks.length >= 2 ? 'Berat Beban Baru' : 'Berat Beban';
     forceUnitBadge.textContent = 'kg';
     inpForce.value = formatCleanNumber(activeForceKg);
     updateForceDisplayHelper();
+    renderPickChips(loadPicksList, activeLoadPicks, 'remove_load_pick', 'beban', { allowPerPickDirection: true, allowPerPickForce: true });
+    updateLoadTotalSummary();
     callRuby('set_force_unit', 'kg');
   });
 
@@ -612,10 +791,12 @@
     activeForceUnit = 'n';
     btnUnitN.classList.add('is-active');
     btnUnitKg.classList.remove('is-active');
-    lblForceLabel.textContent = 'Gaya Beban';
+    lblForceLabel.textContent = activeLoadPicks.length >= 2 ? 'Gaya Beban Baru' : 'Gaya Beban';
     forceUnitBadge.textContent = 'N';
     inpForce.value = formatCleanNumber(activeForceN);
     updateForceDisplayHelper();
+    renderPickChips(loadPicksList, activeLoadPicks, 'remove_load_pick', 'beban', { allowPerPickDirection: true, allowPerPickForce: true });
+    updateLoadTotalSummary();
     callRuby('set_force_unit', 'n');
   });
 
@@ -625,7 +806,7 @@
       activeForceUnit = 'kg';
       btnUnitKg.classList.add('is-active');
       btnUnitN.classList.remove('is-active');
-      lblForceLabel.textContent = 'Berat Beban';
+      lblForceLabel.textContent = activeLoadPicks.length >= 2 ? 'Berat Beban Baru' : 'Berat Beban';
       forceUnitBadge.textContent = 'kg';
       inpForce.value = String(kg);
       updateForceDisplayHelper();
@@ -633,6 +814,13 @@
       callRuby('set_force', String(kg));
     });
   });
+
+  if (btnApplyAllLoadForce) {
+    btnApplyAllLoadForce.addEventListener('click', function () {
+      showBusyPill('Menyamakan berat beban...');
+      callRuby('apply_force_to_all_load_picks', inpForce.value);
+    });
+  }
 
   selLoadDirection.addEventListener('change', function () {
     activeLoadDir = selLoadDirection.value || '-Z';
@@ -645,18 +833,21 @@
     if (tolTimerId) window.clearTimeout(tolTimerId);
     tolTimerId = window.setTimeout(function () {
       tolTimerId = 0;
+      showBusyPill('Menghitung ulang sambungan...');
       callRuby('set_joint_tolerance', String(inpJointTolerance.value));
     }, 140);
   });
   inpJointTolerance.addEventListener('change', function () {
     if (tolTimerId) { window.clearTimeout(tolTimerId); tolTimerId = 0; }
     jointToleranceVal.textContent = formatCleanNumber(inpJointTolerance.value) + ' mm';
+    showBusyPill('Menghitung ulang sambungan...');
     callRuby('set_joint_tolerance', String(inpJointTolerance.value));
   });
 
   if (btnApplyAllMaterials && selAllPartMaterials) {
     btnApplyAllMaterials.addEventListener('click', function () {
       if (!selAllPartMaterials.value) return;
+      showBusyPill('Menerapkan bahan ke semua bagian...');
       callRuby('set_all_parts_material', selAllPartMaterials.value);
     });
   }
@@ -664,6 +855,7 @@
   if (btnApplyAllJoints && selAllJointModes) {
     btnApplyAllJoints.addEventListener('click', function () {
       if (!selAllJointModes.value) return;
+      showBusyPill('Menerapkan mode ke semua sambungan...');
       callRuby('set_all_joints_mode', selAllJointModes.value);
     });
   }
@@ -695,9 +887,21 @@
 
   btnAnalyze.addEventListener('click', function () {
     if (activePickMode) cancelActivePickMode();
+    analysisLastPhase = 'Menyiapkan data simulasi...';
+    showLoadingOverlay('analysis', {
+      indeterminate: true,
+      percentText: '0 dtk',
+      title: 'Menyiapkan data simulasi...',
+      detail: 'Mengirim model & beban ke mesin hitung FEM...',
+      cancelable: true
+    });
+    startAnalysisElapsedTimer();
     callRuby('run_analysis');
   });
-  btnCancelAnalyze.addEventListener('click', function () { callRuby('cancel_analysis'); });
+  btnCancelAnalyze.addEventListener('click', function () {
+    hideLoadingOverlay();
+    callRuby('cancel_analysis');
+  });
 
   chkOverlayVisible.addEventListener('change', function () {
     callRuby('set_overlay_visible', chkOverlayVisible.checked ? 'true' : 'false');
@@ -762,7 +966,7 @@
         hudStatusPill.textContent = (isAman ? '✓ AMAN' : '⚠ TIDAK KUAT') + ' · SF ' + sfTxt;
 
         var dCur = (Number(s.max_displacement_mm || 0) * clamped).toFixed(2);
-        var curKg = formatCleanNumber(activeForceKg * clamped);
+        var curKg = formatCleanNumber(activeTotalForceKg * clamped);
         hudMetricsPill.classList.remove('is-hidden');
         hudMetricsPill.textContent = curKg + ' kg · Lentur ' + dCur + ' mm (' + pct + '%)';
       }
@@ -1051,6 +1255,7 @@
     }
     videoNotice.className = 'notice-box';
     videoNotice.textContent = 'Menyusun laporan ' + fmt.toUpperCase() + '...';
+    showBusyPill('Menyusun laporan ' + fmt.toUpperCase() + '...');
     callRuby('export_report', JSON.stringify({
       format: fmt,
       part_name: activeStudioName,
@@ -1062,47 +1267,98 @@
   btnCancelVideo.addEventListener('click', function () { if (cancelVideoFn) cancelVideoFn(); });
   btnExportReport.addEventListener('click', function () { startReportExport(); });
 
+  function buildMaterialTemplateFragment(items, sig) {
+    if (matlibTemplateSig === sig && matlibTemplateFrag) return matlibTemplateFrag;
+    var frag = document.createDocumentFragment();
+    var grouped = {};
+    items.forEach(function (item) {
+      var gk = item.group_key || (item.builtin === false ? 'pustaka_pribadi' : 'papan_olahan');
+      if (!grouped[gk]) grouped[gk] = [];
+      grouped[gk].push(item);
+    });
+
+    var renderedKeys = {};
+    GROUP_ORDER.forEach(function (gMeta) {
+      var list = grouped[gMeta.key];
+      if (!list || !list.length) return;
+      renderedKeys[gMeta.key] = true;
+      var og = document.createElement('optgroup');
+      og.label = gMeta.label;
+      list.forEach(function (item) {
+        var opt = document.createElement('option');
+        opt.value = item.id;
+        opt.textContent = item.builtin === false ? ('★ ' + item.name) : item.name;
+        og.appendChild(opt);
+      });
+      frag.appendChild(og);
+    });
+
+    Object.keys(grouped).forEach(function (gk) {
+      if (renderedKeys[gk]) return;
+      grouped[gk].forEach(function (item) {
+        var opt = document.createElement('option');
+        opt.value = item.id;
+        opt.textContent = item.name;
+        frag.appendChild(opt);
+      });
+    });
+    matlibTemplateSig = sig;
+    matlibTemplateFrag = frag;
+    return frag;
+  }
+
   function populateMaterialsGrouped(selectEl, items, currentId) {
     if (!Array.isArray(items) || items.length === 0) return;
     var sig = items.map(function (item) { return item.id + ':' + item.name + ':' + (item.group_key || ''); }).join('|');
     if (selectEl.dataset.sig !== sig) {
       selectEl.innerHTML = '';
-      var grouped = {};
-      items.forEach(function (item) {
-        var gk = item.group_key || (item.builtin === false ? 'pustaka_pribadi' : 'papan_olahan');
-        if (!grouped[gk]) grouped[gk] = [];
-        grouped[gk].push(item);
-      });
-
-      var renderedKeys = {};
-      GROUP_ORDER.forEach(function (gMeta) {
-        var list = grouped[gMeta.key];
-        if (!list || !list.length) return;
-        renderedKeys[gMeta.key] = true;
-        var og = document.createElement('optgroup');
-        og.label = gMeta.label;
-        list.forEach(function (item) {
-          var opt = document.createElement('option');
-          opt.value = item.id;
-          opt.textContent = item.builtin === false ? ('★ ' + item.name) : item.name;
-          og.appendChild(opt);
-        });
-        selectEl.appendChild(og);
-      });
-
-      Object.keys(grouped).forEach(function (gk) {
-        if (renderedKeys[gk]) return;
-        grouped[gk].forEach(function (item) {
-          var opt = document.createElement('option');
-          opt.value = item.id;
-          opt.textContent = item.name;
-          selectEl.appendChild(opt);
-        });
-      });
-
+      selectEl.appendChild(buildMaterialTemplateFragment(items, sig).cloneNode(true));
       selectEl.dataset.sig = sig;
     }
-    if (currentId) selectEl.value = currentId;
+    if (currentId && selectEl.value !== currentId) selectEl.value = currentId;
+  }
+
+  function pickForceN(pick, count) {
+    if (pick && pick.force_n != null && Number(pick.force_n) > 0) {
+      return Number(pick.force_n);
+    }
+    var baseN = Number(activeForceN > 0 ? activeForceN : 196.13);
+    return count > 0 ? (baseN / count) : baseN;
+  }
+
+  function computeTotalLoadForceN(picks) {
+    if (!Array.isArray(picks) || picks.length === 0) {
+      return Number(activeForceN > 0 ? activeForceN : 196.13);
+    }
+    var sum = 0;
+    for (var i = 0; i < picks.length; i++) {
+      sum += pickForceN(picks[i], picks.length);
+    }
+    return sum;
+  }
+
+  function updateLoadTotalSummary() {
+    var list = activeLoadPicks || [];
+    activeTotalForceN = computeTotalLoadForceN(list);
+    activeTotalForceKg = activeTotalForceN / GRAVITY;
+
+    if (lblForceLabel) {
+      if (list.length >= 2) {
+        lblForceLabel.textContent = activeForceUnit === 'kg' ? 'Berat Beban Baru' : 'Gaya Beban Baru';
+      } else {
+        lblForceLabel.textContent = activeForceUnit === 'kg' ? 'Berat Beban' : 'Gaya Beban';
+      }
+    }
+
+    if (!loadTotalBar || !loadTotalText) return;
+    if (list.length < 2) {
+      loadTotalBar.classList.add('is-hidden');
+      return;
+    }
+    loadTotalBar.classList.remove('is-hidden');
+    var dispTotal = activeForceUnit === 'kg' ? activeTotalForceKg : activeTotalForceN;
+    var unitTxt = activeForceUnit === 'kg' ? 'kg' : 'N';
+    loadTotalText.textContent = 'Total: ' + formatCleanNumber(dispTotal) + ' ' + unitTxt + ' · ' + list.length + ' titik';
   }
 
   function normalizePicksList(singlePick, multiPicks) {
@@ -1122,16 +1378,50 @@
   ];
 
   function renderPickChips(containerEl, picks, callbackName, emptyAriaVerb, opts) {
-    containerEl.innerHTML = '';
     if (!Array.isArray(picks) || picks.length === 0) {
+      containerEl.innerHTML = '';
+      containerEl.dataset.chipsSig = '';
       containerEl.classList.add('is-hidden');
+      containerEl.classList.remove('is-load-list');
       return;
     }
     var allowDir = Boolean(opts && opts.allowPerPickDirection);
+    var allowForce = Boolean(opts && opts.allowPerPickForce);
     containerEl.classList.remove('is-hidden');
+    containerEl.classList.toggle('is-load-list', allowForce);
+
+    var structSig = picks.map(function (pick, idx) {
+      var pickId = pick.id != null ? pick.id : (pick.pick_id != null ? pick.pick_id : (pick.entity_pid != null ? pick.entity_pid : idx));
+      var prefix = pick.part_name ? (pick.part_name + ': ') : '';
+      return String(pickId) + ':' + prefix + (pick.label || ('Titik ' + (idx + 1)));
+    }).join('|') + '||' + (allowForce ? activeForceUnit : '');
+
+    if (allowForce && containerEl.dataset.chipsSig === structSig && containerEl.children.length === picks.length) {
+      for (var ui = 0; ui < picks.length; ui++) {
+        var rowEl = containerEl.children[ui];
+        var pItem = picks[ui];
+        rowEl._pickRef = pItem;
+        var fInp = rowEl.querySelector('.pick-chip-force');
+        if (fInp && document.activeElement !== fInp) {
+          var pN = pickForceN(pItem, picks.length);
+          var dispV = activeForceUnit === 'kg' ? (pN / GRAVITY) : pN;
+          fInp.value = formatCleanNumber(dispV);
+        }
+        var dSel = rowEl.querySelector('.pick-chip-dir');
+        if (dSel && document.activeElement !== dSel) {
+          dSel.value = (pItem.load_direction || pItem.direction || activeLoadDir || '-Z');
+        }
+      }
+      return;
+    }
+
+    containerEl.innerHTML = '';
+    containerEl.dataset.chipsSig = structSig;
+
     picks.forEach(function (pick, idx) {
       var chip = document.createElement('span');
-      chip.className = 'pick-chip';
+      chip.className = 'pick-chip' + (allowForce ? ' is-load-item' : '');
+      chip._pickRef = pick;
       var text = document.createElement('span');
       text.className = 'pick-chip-label';
       var prefix = pick.part_name ? (pick.part_name + ': ') : '';
@@ -1140,28 +1430,6 @@
 
       var pickId = pick.id != null ? pick.id : (pick.pick_id != null ? pick.pick_id : (pick.entity_pid != null ? pick.entity_pid : idx));
 
-      chip.appendChild(text);
-
-      if (allowDir) {
-        var dirSel = document.createElement('select');
-        dirSel.className = 'pick-chip-dir';
-        dirSel.setAttribute('aria-label', 'Arah dorongan untuk ' + text.textContent);
-        dirSel.title = 'Ubah arah dorongan titik beban ini saja';
-        CHIP_DIR_OPTIONS.forEach(function (pair) {
-          var o = document.createElement('option');
-          o.value = pair[0];
-          o.textContent = pair[1];
-          dirSel.appendChild(o);
-        });
-        dirSel.value = (pick.load_direction || pick.direction || activeLoadDir || '-Z');
-        dirSel.addEventListener('change', function () {
-          pick.load_direction = dirSel.value;
-          if (viewport) viewport.setPicks(activeSupportPicks, activeLoadPicks);
-          callRuby('set_load_pick_direction', JSON.stringify({ id: String(pickId), direction: dirSel.value }));
-        });
-        chip.appendChild(dirSel);
-      }
-
       var delBtn = document.createElement('button');
       delBtn.type = 'button';
       delBtn.className = 'pick-chip-remove';
@@ -1169,10 +1437,117 @@
       delBtn.setAttribute('aria-label', 'Hapus ' + emptyAriaVerb + ' ' + text.textContent);
       delBtn.title = 'Hapus titik ini';
       delBtn.addEventListener('click', function () {
+        showBusyPill('Menghapus titik...');
         callRuby(callbackName, String(pickId));
       });
 
-      chip.appendChild(delBtn);
+      if (allowForce) {
+        var topRow = document.createElement('div');
+        topRow.className = 'pick-chip-top';
+        topRow.appendChild(text);
+        topRow.appendChild(delBtn);
+
+        var ctrlRow = document.createElement('div');
+        ctrlRow.className = 'pick-chip-controls';
+
+        var forceWrap = document.createElement('label');
+        forceWrap.className = 'pick-chip-force-wrap';
+        var forceInp = document.createElement('input');
+        forceInp.type = 'number';
+        forceInp.min = '0.1';
+        forceInp.step = '5';
+        forceInp.className = 'pick-chip-force';
+        forceInp.setAttribute('aria-label', 'Berat beban untuk ' + text.textContent);
+        var pForceN = pickForceN(pick, picks.length);
+        var dispVal = activeForceUnit === 'kg' ? (pForceN / GRAVITY) : pForceN;
+        forceInp.value = formatCleanNumber(dispVal);
+
+        var unitSpan = document.createElement('span');
+        unitSpan.className = 'pick-chip-unit';
+        unitSpan.textContent = activeForceUnit === 'kg' ? 'kg' : 'N';
+
+        forceInp.addEventListener('input', function () {
+          var curPick = chip._pickRef || pick;
+          var num = Number(String(forceInp.value || '').replace(',', '.'));
+          if (Number.isFinite(num) && num > 0) {
+            curPick.force_n = activeForceUnit === 'kg' ? (num * GRAVITY) : num;
+            if (picks.length === 1) {
+              activeForceN = curPick.force_n;
+              activeForceKg = activeForceN / GRAVITY;
+              if (inpForce && document.activeElement !== inpForce) {
+                inpForce.value = formatCleanNumber(activeForceUnit === 'kg' ? activeForceKg : activeForceN);
+                updateForceDisplayHelper();
+              }
+            }
+            updateLoadTotalSummary();
+            callRuby('set_load_pick_force', JSON.stringify({
+              id: String(pickId),
+              value: forceInp.value,
+              unit: activeForceUnit,
+              sync_ui: false
+            }));
+          }
+        });
+        forceInp.addEventListener('change', function () {
+          callRuby('set_load_pick_force', JSON.stringify({
+            id: String(pickId),
+            value: forceInp.value,
+            unit: activeForceUnit,
+            sync_ui: true
+          }));
+        });
+
+        forceWrap.appendChild(forceInp);
+        forceWrap.appendChild(unitSpan);
+        ctrlRow.appendChild(forceWrap);
+
+        if (allowDir) {
+          var dirSel = document.createElement('select');
+          dirSel.className = 'pick-chip-dir';
+          dirSel.setAttribute('aria-label', 'Arah dorongan untuk ' + text.textContent);
+          dirSel.title = 'Ubah arah dorongan titik beban ini saja';
+          CHIP_DIR_OPTIONS.forEach(function (pair) {
+            var o = document.createElement('option');
+            o.value = pair[0];
+            o.textContent = pair[1];
+            dirSel.appendChild(o);
+          });
+          dirSel.value = (pick.load_direction || pick.direction || activeLoadDir || '-Z');
+          dirSel.addEventListener('change', function () {
+            var curPick = chip._pickRef || pick;
+            curPick.load_direction = dirSel.value;
+            if (viewport) viewport.setPicks(activeSupportPicks, activeLoadPicks);
+            callRuby('set_load_pick_direction', JSON.stringify({ id: String(pickId), direction: dirSel.value }));
+          });
+          ctrlRow.appendChild(dirSel);
+        }
+
+        chip.appendChild(topRow);
+        chip.appendChild(ctrlRow);
+      } else {
+        chip.appendChild(text);
+        if (allowDir) {
+          var dirSelSimple = document.createElement('select');
+          dirSelSimple.className = 'pick-chip-dir';
+          dirSelSimple.setAttribute('aria-label', 'Arah dorongan untuk ' + text.textContent);
+          dirSelSimple.title = 'Ubah arah dorongan titik beban ini saja';
+          CHIP_DIR_OPTIONS.forEach(function (pair) {
+            var o2 = document.createElement('option');
+            o2.value = pair[0];
+            o2.textContent = pair[1];
+            dirSelSimple.appendChild(o2);
+          });
+          dirSelSimple.value = (pick.load_direction || pick.direction || activeLoadDir || '-Z');
+          dirSelSimple.addEventListener('change', function () {
+            pick.load_direction = dirSelSimple.value;
+            if (viewport) viewport.setPicks(activeSupportPicks, activeLoadPicks);
+            callRuby('set_load_pick_direction', JSON.stringify({ id: String(pickId), direction: dirSelSimple.value }));
+          });
+          chip.appendChild(dirSelSimple);
+        }
+        chip.appendChild(delBtn);
+      }
+
       containerEl.appendChild(chip);
     });
   }
@@ -1225,73 +1600,110 @@
       if (selAllPartMaterials && document.activeElement !== selAllPartMaterials) {
         populateMaterialsGrouped(selAllPartMaterials, activeMaterialsCatalog, selAllPartMaterials.value || setup.material_id);
       }
-      assemblyPartsList.innerHTML = '';
-      parts.forEach(function (part, idx) {
+      var matCatSig = activeMaterialsCatalog.map(function (m) { return m.id + ':' + m.name; }).join('|');
+      var asmStructSig = parts.map(function (part, idx) {
         var pid = part.part_id != null ? part.part_id : (part.id != null ? part.id : (part.pid != null ? part.pid : idx));
         var pname = part.name || part.part_name || ('Bagian ' + (idx + 1));
-        var isIgnored = Boolean(part.ignored);
-        var isFloating = Boolean(
+        var isIgn = Boolean(part.ignored);
+        var isFlt = Boolean(
           connectivity && connectivity.connected === false &&
           (disconnectedSet[String(pid)] || part.floating || part.disconnected || part.connected === false || part.is_connected === false)
         );
-        if (isFloating && floatingNames.indexOf(pname) < 0) floatingNames.push(pname);
+        return String(pid) + ':' + pname + ':' + (isIgn ? '1' : '0') + ':' + (isFlt ? '1' : '0');
+      }).join('||') + '###' + matCatSig;
 
-        var row = document.createElement('div');
-        row.className = 'assembly-part-row' + (isFloating ? ' is-floating' : '') + (isIgnored ? ' is-ignored' : '');
-
-        var top = document.createElement('div');
-        top.className = 'assembly-part-top';
-
-        var nameWrap = document.createElement('div');
-        nameWrap.className = 'assembly-part-name-wrap';
-        var nameEl = document.createElement('span');
-        nameEl.className = 'assembly-part-name';
-        nameEl.textContent = pname;
-        nameEl.title = pname;
-        nameWrap.appendChild(nameEl);
-
-        if (isFloating) {
-          var floatBadge = document.createElement('span');
-          floatBadge.className = 'mini-pill is-warn';
-          floatBadge.textContent = 'Melayang';
-          nameWrap.appendChild(floatBadge);
-        } else if (isIgnored) {
-          var ignBadge = document.createElement('span');
-          ignBadge.className = 'mini-pill';
-          ignBadge.textContent = 'Hiasan';
-          nameWrap.appendChild(ignBadge);
-        }
-
-        var ignoreLabel = document.createElement('label');
-        ignoreLabel.className = 'assembly-part-ignore';
-        var ignoreChk = document.createElement('input');
-        ignoreChk.type = 'checkbox';
-        ignoreChk.checked = isIgnored;
-        ignoreChk.setAttribute('aria-label', 'Abaikan atau jadikan hiasan untuk ' + pname);
-        ignoreChk.addEventListener('change', function () {
-          callRuby('set_part_ignored', JSON.stringify({ part_id: pid, ignored: ignoreChk.checked }));
+      if (assemblyPartsList.dataset.structSig === asmStructSig && assemblyPartsList.children.length === parts.length) {
+        parts.forEach(function (part, idx) {
+          var rowEl = assemblyPartsList.children[idx];
+          var pname = part.name || part.part_name || ('Bagian ' + (idx + 1));
+          var isIgn = Boolean(part.ignored);
+          var pid = part.part_id != null ? part.part_id : (part.id != null ? part.id : (part.pid != null ? part.pid : idx));
+          var isFlt = Boolean(
+            connectivity && connectivity.connected === false &&
+            (disconnectedSet[String(pid)] || part.floating || part.disconnected || part.connected === false || part.is_connected === false)
+          );
+          if (isFlt && floatingNames.indexOf(pname) < 0) floatingNames.push(pname);
+          var matSel = rowEl.querySelector('.assembly-part-select');
+          if (matSel) {
+            matSel.disabled = isIgn;
+            var targetMat = part.material_id || setup.material_id;
+            if (targetMat && document.activeElement !== matSel && matSel.value !== targetMat) {
+              matSel.value = targetMat;
+            }
+          }
         });
-        var ignoreText = document.createElement('span');
-        ignoreText.textContent = 'Abaikan/Hiasan';
-        ignoreLabel.appendChild(ignoreChk);
-        ignoreLabel.appendChild(ignoreText);
+      } else {
+        assemblyPartsList.innerHTML = '';
+        assemblyPartsList.dataset.structSig = asmStructSig;
+        parts.forEach(function (part, idx) {
+          var pid = part.part_id != null ? part.part_id : (part.id != null ? part.id : (part.pid != null ? part.pid : idx));
+          var pname = part.name || part.part_name || ('Bagian ' + (idx + 1));
+          var isIgnored = Boolean(part.ignored);
+          var isFloating = Boolean(
+            connectivity && connectivity.connected === false &&
+            (disconnectedSet[String(pid)] || part.floating || part.disconnected || part.connected === false || part.is_connected === false)
+          );
+          if (isFloating && floatingNames.indexOf(pname) < 0) floatingNames.push(pname);
 
-        top.appendChild(nameWrap);
-        top.appendChild(ignoreLabel);
+          var row = document.createElement('div');
+          row.className = 'assembly-part-row' + (isFloating ? ' is-floating' : '') + (isIgnored ? ' is-ignored' : '');
 
-        var matSelect = document.createElement('select');
-        matSelect.className = 'assembly-part-select';
-        matSelect.setAttribute('aria-label', 'Bahan untuk ' + pname);
-        matSelect.disabled = isIgnored;
-        populateMaterialsGrouped(matSelect, activeMaterialsCatalog, part.material_id || setup.material_id);
-        matSelect.addEventListener('change', function () {
-          callRuby('set_part_material', JSON.stringify({ part_id: pid, material_id: matSelect.value }));
+          var top = document.createElement('div');
+          top.className = 'assembly-part-top';
+
+          var nameWrap = document.createElement('div');
+          nameWrap.className = 'assembly-part-name-wrap';
+          var nameEl = document.createElement('span');
+          nameEl.className = 'assembly-part-name';
+          nameEl.textContent = pname;
+          nameEl.title = pname;
+          nameWrap.appendChild(nameEl);
+
+          if (isFloating) {
+            var floatBadge = document.createElement('span');
+            floatBadge.className = 'mini-pill is-warn';
+            floatBadge.textContent = 'Melayang';
+            nameWrap.appendChild(floatBadge);
+          } else if (isIgnored) {
+            var ignBadge = document.createElement('span');
+            ignBadge.className = 'mini-pill';
+            ignBadge.textContent = 'Hiasan';
+            nameWrap.appendChild(ignBadge);
+          }
+
+          var ignoreLabel = document.createElement('label');
+          ignoreLabel.className = 'assembly-part-ignore';
+          var ignoreChk = document.createElement('input');
+          ignoreChk.type = 'checkbox';
+          ignoreChk.checked = isIgnored;
+          ignoreChk.setAttribute('aria-label', 'Abaikan atau jadikan hiasan untuk ' + pname);
+          ignoreChk.addEventListener('change', function () {
+            showBusyPill('Memperbarui daftar bagian...');
+            callRuby('set_part_ignored', JSON.stringify({ part_id: pid, ignored: ignoreChk.checked }));
+          });
+          var ignoreText = document.createElement('span');
+          ignoreText.textContent = 'Abaikan/Hiasan';
+          ignoreLabel.appendChild(ignoreChk);
+          ignoreLabel.appendChild(ignoreText);
+
+          top.appendChild(nameWrap);
+          top.appendChild(ignoreLabel);
+
+          var matSelect = document.createElement('select');
+          matSelect.className = 'assembly-part-select';
+          matSelect.setAttribute('aria-label', 'Bahan untuk ' + pname);
+          matSelect.disabled = isIgnored;
+          populateMaterialsGrouped(matSelect, activeMaterialsCatalog, part.material_id || setup.material_id);
+          matSelect.addEventListener('change', function () {
+            showBusyPill('Mengganti bahan bagian...');
+            callRuby('set_part_material', JSON.stringify({ part_id: pid, material_id: matSelect.value }));
+          });
+
+          row.appendChild(top);
+          row.appendChild(matSelect);
+          assemblyPartsList.appendChild(row);
         });
-
-        row.appendChild(top);
-        row.appendChild(matSelect);
-        assemblyPartsList.appendChild(row);
-      });
+      }
     }
 
     if (showJointsDrawer) {
@@ -1327,81 +1739,107 @@
 
       jointsList.innerHTML = '';
       if (joints.length === 0) {
+        jointsList.innerHTML = '';
+        jointsList.dataset.structSig = '';
         jointsList.classList.add('is-hidden');
         jointsEmpty.classList.remove('is-hidden');
       } else {
         jointsList.classList.remove('is-hidden');
         jointsEmpty.classList.add('is-hidden');
-        joints.forEach(function (joint, jIdx) {
+        var jointsStructSig = joints.map(function (joint, jIdx) {
           var jid = joint.joint_id != null ? joint.joint_id : (joint.id != null ? joint.id : jIdx);
           var pairTitle = (joint.part_a_name || joint.part_a_id || 'Bagian A') + ' ↔ ' + (joint.part_b_name || joint.part_b_id || 'Bagian B');
-          var isManual = Boolean(joint.is_manual || joint.manual || joint.source === 'manual');
+          var isMan = Boolean(joint.is_manual || joint.manual || joint.source === 'manual');
+          var gTxt = joint.gap_mm != null ? String(joint.gap_mm) : '';
+          return String(jid) + ':' + pairTitle + ':' + (isMan ? '1' : '0') + ':' + gTxt;
+        }).join('||');
 
-          var jRow = document.createElement('div');
-          jRow.className = 'joint-row';
-
-          var jHead = document.createElement('div');
-          jHead.className = 'joint-head';
-          var pairSpan = document.createElement('span');
-          pairSpan.className = 'joint-pair';
-          pairSpan.textContent = pairTitle;
-          pairSpan.title = pairTitle;
-          jHead.appendChild(pairSpan);
-
-          var headRight = document.createElement('span');
-          headRight.className = 'joint-head-right';
-          if (isManual) {
-            var manualTag = document.createElement('span');
-            manualTag.className = 'mini-pill';
-            manualTag.textContent = 'Manual';
-            headRight.appendChild(manualTag);
-
-            var delJointBtn = document.createElement('button');
-            delJointBtn.type = 'button';
-            delJointBtn.className = 'joint-del-btn';
-            delJointBtn.textContent = '×';
-            delJointBtn.setAttribute('aria-label', 'Hapus sambungan manual ' + pairTitle);
-            delJointBtn.title = 'Hapus sambungan manual';
-            delJointBtn.addEventListener('click', function () { callRuby('remove_manual_joint', String(jid)); });
-            headRight.appendChild(delJointBtn);
-          }
-          jHead.appendChild(headRight);
-
-          var jCtrl = document.createElement('div');
-          jCtrl.className = 'joint-controls-row';
-          var metaSpan = document.createElement('span');
-          metaSpan.className = 'joint-meta';
-          if (joint.gap_mm != null) {
-            var g = Number(joint.gap_mm);
-            metaSpan.textContent = g <= 0.05 ? 'Menempel' : ('Celah ' + formatCleanNumber(g) + ' mm');
-          } else {
-            metaSpan.textContent = isManual ? 'Sambungan manual' : 'Otomatis';
-          }
-
-          var modeSel = document.createElement('select');
-          modeSel.className = 'joint-mode-select';
-          modeSel.setAttribute('aria-label', 'Jenis sambungan ' + pairTitle);
-          [
-            { id: 'bonded', name: 'Lem / Sekrup Penuh' },
-            { id: 'knockdown', name: 'Bongkar-Pasang' },
-            { id: 'bracket', name: 'Siku Penguat Sudut' }
-          ].forEach(function (optMeta) {
-            var opt = document.createElement('option');
-            opt.value = optMeta.id;
-            opt.textContent = optMeta.name;
-            modeSel.appendChild(opt);
+        if (jointsList.dataset.structSig === jointsStructSig && jointsList.children.length === joints.length) {
+          joints.forEach(function (joint, jIdx) {
+            var mSel = jointsList.children[jIdx].querySelector('.joint-mode-select');
+            var targetMode = joint.mode || 'bonded';
+            if (mSel && document.activeElement !== mSel && mSel.value !== targetMode) {
+              mSel.value = targetMode;
+            }
           });
-          modeSel.value = joint.mode || 'bonded';
-          modeSel.addEventListener('change', function () {
-            callRuby('set_joint_mode', JSON.stringify({ joint_id: jid, mode: modeSel.value }));
-          });
+        } else {
+          jointsList.innerHTML = '';
+          jointsList.dataset.structSig = jointsStructSig;
+          joints.forEach(function (joint, jIdx) {
+            var jid = joint.joint_id != null ? joint.joint_id : (joint.id != null ? joint.id : jIdx);
+            var pairTitle = (joint.part_a_name || joint.part_a_id || 'Bagian A') + ' ↔ ' + (joint.part_b_name || joint.part_b_id || 'Bagian B');
+            var isManual = Boolean(joint.is_manual || joint.manual || joint.source === 'manual');
 
-          jCtrl.appendChild(metaSpan);
-          jCtrl.appendChild(modeSel);
-          jRow.appendChild(jHead);
-          jRow.appendChild(jCtrl);
-          jointsList.appendChild(jRow);
-        });
+            var jRow = document.createElement('div');
+            jRow.className = 'joint-row';
+
+            var jHead = document.createElement('div');
+            jHead.className = 'joint-head';
+            var pairSpan = document.createElement('span');
+            pairSpan.className = 'joint-pair';
+            pairSpan.textContent = pairTitle;
+            pairSpan.title = pairTitle;
+            jHead.appendChild(pairSpan);
+
+            var headRight = document.createElement('span');
+            headRight.className = 'joint-head-right';
+            if (isManual) {
+              var manualTag = document.createElement('span');
+              manualTag.className = 'mini-pill';
+              manualTag.textContent = 'Manual';
+              headRight.appendChild(manualTag);
+
+              var delJointBtn = document.createElement('button');
+              delJointBtn.type = 'button';
+              delJointBtn.className = 'joint-del-btn';
+              delJointBtn.textContent = '×';
+              delJointBtn.setAttribute('aria-label', 'Hapus sambungan manual ' + pairTitle);
+              delJointBtn.title = 'Hapus sambungan manual';
+              delJointBtn.addEventListener('click', function () {
+                showBusyPill('Menghapus sambungan...');
+                callRuby('remove_manual_joint', String(jid));
+              });
+              headRight.appendChild(delJointBtn);
+            }
+            jHead.appendChild(headRight);
+
+            var jCtrl = document.createElement('div');
+            jCtrl.className = 'joint-controls-row';
+            var metaSpan = document.createElement('span');
+            metaSpan.className = 'joint-meta';
+            if (joint.gap_mm != null) {
+              var g = Number(joint.gap_mm);
+              metaSpan.textContent = g <= 0.05 ? 'Menempel' : ('Celah ' + formatCleanNumber(g) + ' mm');
+            } else {
+              metaSpan.textContent = isManual ? 'Sambungan manual' : 'Otomatis';
+            }
+
+            var modeSel = document.createElement('select');
+            modeSel.className = 'joint-mode-select';
+            modeSel.setAttribute('aria-label', 'Jenis sambungan ' + pairTitle);
+            [
+              { id: 'bonded', name: 'Lem / Sekrup Penuh' },
+              { id: 'knockdown', name: 'Bongkar-Pasang' },
+              { id: 'bracket', name: 'Siku Penguat Sudut' }
+            ].forEach(function (optMeta) {
+              var opt = document.createElement('option');
+              opt.value = optMeta.id;
+              opt.textContent = optMeta.name;
+              modeSel.appendChild(opt);
+            });
+            modeSel.value = joint.mode || 'bonded';
+            modeSel.addEventListener('change', function () {
+              showBusyPill('Mengubah mode sambungan...');
+              callRuby('set_joint_mode', JSON.stringify({ joint_id: jid, mode: modeSel.value }));
+            });
+
+            jCtrl.appendChild(metaSpan);
+            jCtrl.appendChild(modeSel);
+            jRow.appendChild(jHead);
+            jRow.appendChild(jCtrl);
+            jointsList.appendChild(jRow);
+          });
+        }
       }
     }
 
@@ -1598,12 +2036,12 @@
       var si = result.solver_info || {};
       resSolverMeta.textContent = (si.mesher || 'Gmsh') + ' + ' + (si.engine || 'CalculiX') + (si.runtime_ms ? (' (' + (si.runtime_ms / 1000).toFixed(1) + ' dtk)') : '');
 
-      var capKg = activeForceKg * sfVal;
+      var capKg = activeTotalForceKg * sfVal;
       if (sfVal < 1.0 || s.status_aman === 'KRITIS') {
         resultVerdictCard.className = 'verdict-card is-kritis';
         resultVerdictBadge.textContent = '⚠ TIDAK KUAT — AKAN PATAH';
         resultVerdictText.textContent =
-          'Beban uji (' + formatCleanNumber(activeForceKg) + ' kg) melampaui kekuatan bahan. Mulai patah saat baru mencapai ~' +
+          'Beban uji (' + formatCleanNumber(activeTotalForceKg) + ' kg) melampaui kekuatan bahan. Mulai patah saat baru mencapai ~' +
           formatCleanNumber(capKg) + ' kg (' + formatCleanNumber(critPct) + '% beban).';
         resCriticalBanner.textContent = 'Mulai kritis pada ' + formatCleanNumber(critPct) + '% beban (~' + formatCleanNumber(capKg) + ' kg). Gambar 3D menampilkan ilustrasi retak & patah agar mudah diperiksa.';
         resCriticalBanner.classList.remove('is-hidden');
@@ -1611,14 +2049,14 @@
         resultVerdictCard.className = 'verdict-card is-warn';
         resultVerdictBadge.textContent = '⚠ HATI-HATI — MENDEKATI BATAS';
         resultVerdictText.textContent =
-          'Masih mampu menahan ' + formatCleanNumber(activeForceKg) + ' kg, tetapi cadangan kekuatannya tipis (' + sfVal.toFixed(2) + '×). Disarankan menebalkan papan.';
+          'Masih mampu menahan ' + formatCleanNumber(activeTotalForceKg) + ' kg, tetapi cadangan kekuatannya tipis (' + sfVal.toFixed(2) + '×). Disarankan menebalkan papan.';
         resCriticalBanner.textContent = '';
         resCriticalBanner.classList.add('is-hidden');
       } else {
         resultVerdictCard.className = 'verdict-card';
         resultVerdictBadge.textContent = '✓ AMAN DIPAKAI';
         resultVerdictText.textContent =
-          'Struktur kuat menahan ' + formatCleanNumber(activeForceKg) + ' kg dengan perkiraan daya tahan hingga ~' + formatCleanNumber(capKg) + ' kg (' + sfVal.toFixed(2) + '× batas aman).';
+          'Struktur kuat menahan ' + formatCleanNumber(activeTotalForceKg) + ' kg dengan perkiraan daya tahan hingga ~' + formatCleanNumber(capKg) + ' kg (' + sfVal.toFixed(2) + '× batas aman).';
         resCriticalBanner.textContent = '';
         resCriticalBanner.classList.add('is-hidden');
       }
@@ -1652,9 +2090,29 @@
         viewport.setGhostVisible(ghostVisible);
         if (surfMesh && isFreshResult) {
           loadedResultId = resId;
-          viewport.setSurfaceMesh(surfMesh, result);
-          viewport.setLoadFactor(1.0);
-          timelineIndex = 0;
+          if (loadingMode === 'analysis') {
+            stopAnalysisElapsedTimer();
+            showLoadingOverlay('analysis', {
+              percent: 94,
+              indeterminate: false,
+              title: 'Merender tampilan kontur 3D...',
+              detail: 'Menyiapkan warna tegangan & animasi lendutan...',
+              cancelable: false
+            });
+            window.requestAnimationFrame(function () {
+              viewport.setSurfaceMesh(surfMesh, result);
+              viewport.setLoadFactor(1.0);
+              timelineIndex = 0;
+              hideLoadingOverlay();
+              syncCrackHud();
+            });
+          } else {
+            viewport.setSurfaceMesh(surfMesh, result);
+            viewport.setLoadFactor(1.0);
+            timelineIndex = 0;
+          }
+        } else if (loadingMode === 'analysis' && state !== 'running') {
+          hideLoadingOverlay();
         }
         var timelinePts = getTimelinePoints();
         viewport.setTimelinePoints(timelinePts);
@@ -1668,6 +2126,8 @@
         } else {
           updatePlayFactorDom(viewport.getLoadFactor(), gpuPlaying);
         }
+      } else if (loadingMode === 'analysis' && state !== 'running') {
+        hideLoadingOverlay();
       }
       syncCrackHud();
       if (isFreshResult) {
@@ -1711,14 +2171,30 @@
     if (isRunning) {
       analyzeNotice.className = 'notice-box';
       analyzeNotice.textContent = analysis.status_text || 'Menghitung kekuatan struktur...';
-    } else if (analysis.error) {
-      analyzeNotice.className = 'notice-box is-warn';
-      analyzeNotice.textContent = analysis.error;
-    } else if (analysis.status_text && state === 'cancelled') {
-      analyzeNotice.className = 'notice-box';
-      analyzeNotice.textContent = analysis.status_text;
+      if (loadingMode !== 'analysis') {
+        analysisLastPhase = analysis.status_text || 'Menghitung kekuatan struktur...';
+        showLoadingOverlay('analysis', {
+          indeterminate: true,
+          percentText: 'Proses',
+          title: analysisLastPhase,
+          detail: 'Mesin hitung sedang memproses beban & tegangan 3D...',
+          cancelable: true
+        });
+        startAnalysisElapsedTimer();
+      }
     } else {
-      renderValidationErrorsOnly(validation, overlapWarn);
+      if (loadingMode === 'analysis' && !(hasResult && surfMesh && isFreshResult)) {
+        hideLoadingOverlay();
+      }
+      if (analysis.error) {
+        analyzeNotice.className = 'notice-box is-warn';
+        analyzeNotice.textContent = analysis.error;
+      } else if (analysis.status_text && state === 'cancelled') {
+        analyzeNotice.className = 'notice-box';
+        analyzeNotice.textContent = analysis.status_text;
+      } else {
+        renderValidationErrorsOnly(validation, overlapWarn);
+      }
     }
   }
 
@@ -1788,15 +2264,25 @@
     btnSelectAll.disabled = totalCount === 0 || Boolean(naming.all_selected);
     btnClearSelect.disabled = selectedValidCount === 0;
 
-    partsList.innerHTML = '';
     var parts = Array.isArray(naming.parts) ? naming.parts : [];
     if (parts.length === 0) {
+      partsList.innerHTML = '';
+      partsList.dataset.sig = '';
       partsList.classList.add('is-hidden');
       partsEmpty.classList.remove('is-hidden');
       return;
     }
     partsList.classList.remove('is-hidden');
     partsEmpty.classList.add('is-hidden');
+
+    var namingListSig = parts.map(function (p) {
+      return String(p.pid) + ':' + (p.name || '') + ':' + (p.has_name ? '1' : '0') + ':' + (p.dimensions_label || '') + ':' + (p.is_selected ? '1' : '0');
+    }).join('||');
+    if (partsList.dataset.sig === namingListSig && partsList.children.length === parts.length) {
+      return;
+    }
+    partsList.innerHTML = '';
+    partsList.dataset.sig = namingListSig;
 
     parts.forEach(function (part) {
       var wrap = document.createElement('div');
@@ -2372,7 +2858,6 @@
       activeForceUnit = nextUnit;
       btnUnitKg.classList.toggle('is-active', activeForceUnit === 'kg');
       btnUnitN.classList.toggle('is-active', activeForceUnit === 'n');
-      lblForceLabel.textContent = activeForceUnit === 'kg' ? 'Berat Beban' : 'Gaya Beban';
       forceUnitBadge.textContent = activeForceUnit === 'kg' ? 'kg' : 'N';
       if (setup.force_n != null) activeForceN = Number(setup.force_n);
       if (setup.force_kg != null) activeForceKg = Number(setup.force_kg);
@@ -2381,7 +2866,6 @@
       if (dispText && document.activeElement !== inpForce) {
         inpForce.value = dispText;
       }
-      updateForceDisplayHelper();
 
       if (typeof setup.load_direction === 'string') {
         activeLoadDir = setup.load_direction;
@@ -2394,6 +2878,7 @@
       var loadPicks = normalizePicksList(setup.load_pick, setup.load_picks);
       activeSupportPicks = supportPicks;
       activeLoadPicks = loadPicks;
+      updateForceDisplayHelper();
       var hasMultiSupport = Array.isArray(setup.support_picks);
       var hasMultiLoad = Array.isArray(setup.load_picks);
 
@@ -2413,7 +2898,12 @@
       );
 
       renderPickChips(supportPicksList, hasMultiSupport ? supportPicks : [], 'remove_support_pick', 'tumpuan');
-      renderPickChips(loadPicksList, hasMultiLoad ? loadPicks : [], 'remove_load_pick', 'beban', { allowPerPickDirection: true });
+      renderPickChips(loadPicksList, hasMultiLoad ? loadPicks : [], 'remove_load_pick', 'beban', { allowPerPickDirection: true, allowPerPickForce: true });
+      updateLoadTotalSummary();
+      if (setup.total_force_n != null && loadPicks.length > 0 && loadPicks.every(function (p) { return p.force_n == null; })) {
+        activeTotalForceN = Number(setup.total_force_n);
+        activeTotalForceKg = setup.total_force_kg != null ? Number(setup.total_force_kg) : (activeTotalForceN / GRAVITY);
+      }
 
       var anyPicks = Boolean(setup.has_picks || supportPicks.length || loadPicks.length);
       btnClearPicks.classList.toggle('is-hidden', !anyPicks);
@@ -2435,9 +2925,11 @@
       if (!matlibModal.classList.contains('is-hidden')) {
         renderMatlibList();
       }
+      hideBusyPill();
     },
 
     onLifetimeUpdated: function (lt) {
+      hideBusyPill();
       if (!lt || !activeResultData) return;
       activeResultData.lifetime = lt;
       var pts = getTimelinePoints();
@@ -2487,6 +2979,10 @@
 
     setStep: setActiveStep,
     openMaterialLibrary: openMaterialLibraryModal,
+    onImportProgress: handleImportProgress,
+    onAnalysisProgress: handleAnalysisProgress,
+    showBusy: showBusyPill,
+    hideBusy: hideBusyPill,
 
     updateSimulation: function (overlay) {
       if (!overlay) return;
@@ -2503,6 +2999,7 @@
     onVideoExportDone: function (res) { if (uploader) uploader.handleDoneReply(res); },
 
     onReportExportDone: function (res) {
+      hideBusyPill();
       if (!res || typeof res !== 'object') return;
       if (res.cancelled) {
         videoNotice.className = 'notice-box is-hidden';

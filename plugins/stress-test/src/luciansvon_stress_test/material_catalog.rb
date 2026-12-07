@@ -552,7 +552,7 @@ module Luciansvon
                                   support_picks:, load_picks:, load_direction: '-Z',
                                   part_materials: {}, ignored_part_ids: [],
                                   joint_modes: {}, manual_joints: [],
-                                  gap_tolerance_mm: 1.5)
+                                  gap_tolerance_mm: 1.5, joints: nil)
         errors = []
         all_parts = extract_studio_parts(studio_model)
         if all_parts.empty?
@@ -584,14 +584,36 @@ module Luciansvon
         end
 
         parsed_force = parse_force(force_n)
-        if parsed_force.nil? || parsed_force <= 0.0 || parsed_force > MAX_FORCE_N
-          errors << "Isi gaya beban berupa angka lebih dari 0 dan maksimal #{MAX_FORCE_N.to_i} N."
-        end
-
         s_picks = normalize_pick_list(support_picks)
         l_picks = normalize_pick_list(load_picks)
         errors << 'Tandai minimal 1 bidang tumpuan pada bagian aktif model 3D.' if s_picks.empty?
         errors << 'Tandai minimal 1 tepi atau bidang lokasi beban pada bagian aktif model 3D.' if l_picks.empty?
+
+        explicit_loads = l_picks.map { |p| parse_force(p[:force_n] || p['force_n']) }
+        any_explicit_invalid = l_picks.any? do |p|
+          raw_f = p[:force_n] || p['force_n']
+          next false if raw_f.nil? || raw_f.to_s.strip.empty?
+
+          pf = parse_force(raw_f)
+          pf.nil? || pf <= 0.0 || pf > MAX_FORCE_N
+        end
+        if any_explicit_invalid
+          errors << "Isi berat setiap titik beban dengan angka lebih dari 0 dan maksimal #{MAX_FORCE_N.to_i} N."
+        end
+
+        all_explicit_positive = !l_picks.empty? && explicit_loads.all? { |f| f && f.positive? }
+        effective_total_n = if all_explicit_positive
+                              explicit_loads.sum
+                            elsif !l_picks.empty? && explicit_loads.any? { |f| f && f.positive? }
+                              fallback_each = (parsed_force && parsed_force.positive?) ? (parsed_force / l_picks.length.to_f) : 0.0
+                              explicit_loads.sum { |f| (f && f.positive?) ? f : fallback_each }
+                            else
+                              parsed_force
+                            end
+
+        if effective_total_n.nil? || effective_total_n <= 0.0 || effective_total_n > MAX_FORCE_N
+          errors << "Isi gaya beban berupa angka lebih dari 0 dan maksimal #{MAX_FORCE_N.to_i} N."
+        end
 
         valid_supports = []
         s_picks.each do |pick|
@@ -644,21 +666,25 @@ module Luciansvon
         end
         overlap_msgs.uniq.each { |msg| errors << msg }
 
-        joints = []
+        resolved_joints = []
         connectivity = nil
         if active_parts.any?
-          joints = SolidExporter.detect_assembly_joints(
-            parts: active_parts,
-            tolerance_mm: gap_tolerance_mm,
-            ignored_part_ids: ignored_part_ids,
-            joint_modes: joint_modes,
-            manual_joints: manual_joints
-          )
+          resolved_joints = if joints.is_a?(Array)
+                              SolidExporter.apply_joint_modes(joints: joints, joint_modes: joint_modes)
+                            else
+                              SolidExporter.detect_assembly_joints(
+                                parts: active_parts,
+                                tolerance_mm: gap_tolerance_mm,
+                                ignored_part_ids: ignored_part_ids,
+                                joint_modes: joint_modes,
+                                manual_joints: manual_joints
+                              )
+                            end
 
           if valid_supports.any?
             connectivity = SolidExporter.check_assembly_connectivity(
               parts: active_parts,
-              joints: joints,
+              joints: resolved_joints,
               support_picks: valid_supports,
               load_picks: valid_loads,
               ignored_part_ids: ignored_part_ids
@@ -672,7 +698,7 @@ module Luciansvon
             valid: false,
             errors: errors,
             summary: 'Masukan analisis perakitan belum lengkap.',
-            joints: joints,
+            joints: resolved_joints,
             connectivity: connectivity
           }
         end
@@ -681,9 +707,9 @@ module Luciansvon
           valid: true,
           errors: [],
           summary: "Paket perakitan siap untuk mesin hitung FEM: #{active_parts.length} bagian aktif · " \
-                   "#{joints.length} sambungan · #{valid_supports.length} tumpuan · " \
-                   "#{format_force(parsed_force)} N (#{valid_loads.length} beban).",
-          joints: joints,
+                   "#{resolved_joints.length} sambungan · #{valid_supports.length} tumpuan · " \
+                   "#{format_force(effective_total_n)} N (#{valid_loads.length} beban).",
+          joints: resolved_joints,
           connectivity: connectivity,
           active_parts_count: active_parts.length,
           draft_payload: {
@@ -691,10 +717,10 @@ module Luciansvon
             active_parts_count: active_parts.length,
             default_material: default_mat,
             load_direction: load_direction,
-            force_n: parsed_force,
+            force_n: effective_total_n,
             support_count: valid_supports.length,
             load_count: valid_loads.length,
-            joint_count: joints.length
+            joint_count: resolved_joints.length
           }
         }
       end
@@ -781,6 +807,8 @@ module Luciansvon
 
         support = exported.fetch(:support)
         load = exported.fetch(:load)
+        explicit_single_f = load[:force_n] || load['force_n']
+        effective_force = (explicit_single_f && explicit_single_f.to_f.positive?) ? explicit_single_f.to_f : force
 
         cmd = {
           'operation' => 'analyze_stress',
@@ -794,7 +822,7 @@ module Luciansvon
           'loads' => [
             build_load_entry(
               load,
-              force: force,
+              force: effective_force,
               load_direction: load[:load_direction] || load['load_direction'] || load[:direction] || load['direction'] || load_direction,
               fallback_suffix: '1',
               include_part_id: false
@@ -825,7 +853,15 @@ module Luciansvon
         default_mat = normalize_material(material || default_material || default_material_id)
         raise ArgumentError, 'Material utama tidak ditemukan.' if default_mat.nil?
 
+        raw_loads = normalize_pick_list(
+          load_picks || exported[:loads] || exported['loads'] || exported[:load] || exported['load']
+        )
+        raise ArgumentError, 'Minimal 1 beban harus tersedia.' if raw_loads.empty?
+
+        explicit_sum = raw_loads.sum { |ld| (ld[:force_n] || ld['force_n']).to_f }
+        all_explicit = raw_loads.all? { |ld| (ld[:force_n] || ld['force_n']).to_f.positive? }
         force = force_n.to_f
+        force = explicit_sum if (!force.finite? || force <= 0.0) && all_explicit
         raise ArgumentError, 'Beban (N) harus lebih besar dari 0.' unless force.finite? && force.positive?
 
         mat_overrides = part_materials.is_a?(Hash) ? part_materials : {}
@@ -893,11 +929,6 @@ module Luciansvon
           support_picks || exported[:supports] || exported['supports'] || exported[:support] || exported['support']
         )
         raise ArgumentError, 'Minimal 1 tumpuan harus tersedia.' if raw_supports.empty?
-
-        raw_loads = normalize_pick_list(
-          load_picks || exported[:loads] || exported['loads'] || exported[:load] || exported['load']
-        )
-        raise ArgumentError, 'Minimal 1 beban harus tersedia.' if raw_loads.empty?
 
         constraints_payload = raw_supports.each_with_index.map do |sup, idx|
           build_constraint_entry(sup, fallback_suffix: (idx + 1).to_s, include_part_id: true, idx_prefix: raw_supports.length > 1 ? "#{idx + 1}-" : '')

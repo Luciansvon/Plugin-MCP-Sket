@@ -210,7 +210,22 @@ module Luciansvon::StressTest
 
       @job.stop_reason = reason
       @job.state = 'cancelling'
-      Process.kill('KILL', @job.pid)
+      if reason == 'timed_out'
+        @job.detail = {
+          'code' => 'timed_out',
+          'message' => 'Perhitungan melebihi batas waktu. Model sangat kompleks; coba sederhanakan bagian kecil atau jalankan ulang.'
+        }
+      end
+      kill_process_tree(@job.pid)
+    end
+
+    def kill_process_tree(pid)
+      return unless pid
+
+      if RbConfig::CONFIG.fetch('host_os', '').match?(/mswin|mingw|windows/i)
+        system('taskkill', '/PID', pid.to_s, '/T', '/F', in: File::NULL, out: File::NULL, err: File::NULL)
+      end
+      Process.kill('KILL', pid)
     rescue Errno::ESRCH
       # The next poll still reaps a process that exited concurrently.
     rescue SystemCallError
@@ -221,6 +236,12 @@ module Luciansvon::StressTest
       @job.pid = nil
       if @job.stop_reason
         @job.state = @job.stop_reason
+        if @job.stop_reason == 'timed_out' && @job.detail.nil?
+          @job.detail = {
+            'code' => 'timed_out',
+            'message' => 'Perhitungan melebihi batas waktu. Model sangat kompleks; coba sederhanakan bagian kecil atau jalankan ulang.'
+          }
+        end
       elsif success
         apply_response!
       else

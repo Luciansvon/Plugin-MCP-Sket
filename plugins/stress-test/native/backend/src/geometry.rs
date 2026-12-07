@@ -1,6 +1,6 @@
 use crate::JobError;
 use crate::contract::SurfaceGeometryInput;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
@@ -367,6 +367,125 @@ pub fn validate_solid(input: &SurfaceGeometryInput) -> Result<ValidatedSolid, Jo
         size_mm,
         volume_mm3,
     })
+}
+
+/// Watertightly subdivides triangles whose longest edge exceeds `max_edge_mm`
+/// while protecting ultra-thin sliver/bevel triangles from fragmentation.
+pub fn subdivide_long_edges(
+    solid: &ValidatedSolid,
+    max_edge_mm: f64,
+    max_triangles: usize,
+) -> ValidatedSolid {
+    if !max_edge_mm.is_finite() || max_edge_mm <= 1e-3 || solid.triangles.len() >= max_triangles {
+        return solid.clone();
+    }
+
+    let mut verts = solid.shifted_vertices_mm.clone();
+    let mut tris = solid.triangles.clone();
+    let min_tri_height = 1.5_f64.min(max_edge_mm * 0.08).max(0.25);
+    let edge_key = |u: usize, v: usize| if u < v { (u, v) } else { (v, u) };
+
+    for _pass in 0..6 {
+        if tris.len() >= max_triangles {
+            break;
+        }
+        let mut protected_edges: HashSet<(usize, usize)> = HashSet::new();
+        for &[a, b, c] in &tris {
+            let va = verts[a];
+            let vb = verts[b];
+            let vc = verts[c];
+            let longest = norm(sub(vb, va))
+                .max(norm(sub(vc, vb)))
+                .max(norm(sub(va, vc)));
+            let area2 = norm(cross(sub(vb, va), sub(vc, va)));
+            let height = area2 / longest.max(1e-12);
+            if height < min_tri_height {
+                protected_edges.insert(edge_key(a, b));
+                protected_edges.insert(edge_key(b, c));
+                protected_edges.insert(edge_key(c, a));
+            }
+        }
+
+        let mut edge_mid: HashMap<(usize, usize), usize> = HashMap::new();
+        'collect_edges: for &[a, b, c] in &tris {
+            for (u, v) in [(a, b), (b, c), (c, a)] {
+                let key = edge_key(u, v);
+                if protected_edges.contains(&key) || edge_mid.contains_key(&key) {
+                    continue;
+                }
+                if norm(sub(verts[v], verts[u])) > max_edge_mm {
+                    let mid = scale(add(verts[u], verts[v]), 0.5);
+                    let mid_idx = verts.len();
+                    verts.push(mid);
+                    edge_mid.insert(key, mid_idx);
+                    if tris.len() + edge_mid.len() * 2 >= max_triangles {
+                        break 'collect_edges;
+                    }
+                }
+            }
+        }
+        if edge_mid.is_empty() {
+            break;
+        }
+
+        let mut next_tris = Vec::with_capacity(tris.len() + edge_mid.len() * 2);
+
+        for &[a, b, c] in &tris {
+            let mab = edge_mid.get(&edge_key(a, b)).copied();
+            let mbc = edge_mid.get(&edge_key(b, c)).copied();
+            let mca = edge_mid.get(&edge_key(c, a)).copied();
+
+            match (mab, mbc, mca) {
+                (None, None, None) => next_tris.push([a, b, c]),
+                (Some(m01), Some(m12), Some(m20)) => {
+                    next_tris.push([a, m01, m20]);
+                    next_tris.push([m01, b, m12]);
+                    next_tris.push([m20, m12, c]);
+                    next_tris.push([m01, m12, m20]);
+                }
+                (Some(m), None, None) => {
+                    next_tris.push([a, m, c]);
+                    next_tris.push([m, b, c]);
+                }
+                (None, Some(m), None) => {
+                    next_tris.push([a, b, m]);
+                    next_tris.push([a, m, c]);
+                }
+                (None, None, Some(m)) => {
+                    next_tris.push([a, b, m]);
+                    next_tris.push([m, b, c]);
+                }
+                _ => {
+                    // Rotate so v1 sits between the two split edges (v0, v1) and (v1, v2).
+                    let (v0, v1, v2, m01, m12) = match (mab, mbc, mca) {
+                        (Some(m01), Some(m12), None) => (a, b, c, m01, m12),
+                        (None, Some(m01), Some(m12)) => (b, c, a, m01, m12),
+                        (Some(m12), None, Some(m01)) => (c, a, b, m01, m12),
+                        _ => unreachable!(),
+                    };
+                    next_tris.push([m01, v1, m12]);
+                    let d0 = sub(verts[m12], verts[v0]);
+                    let d2 = sub(verts[m01], verts[v2]);
+                    if dot(d0, d0) <= dot(d2, d2) {
+                        next_tris.push([v0, m01, m12]);
+                        next_tris.push([v0, m12, v2]);
+                    } else {
+                        next_tris.push([v0, m01, v2]);
+                        next_tris.push([m01, m12, v2]);
+                    }
+                }
+            }
+        }
+        tris = next_tris;
+    }
+
+    ValidatedSolid {
+        origin_mm: solid.origin_mm,
+        shifted_vertices_mm: verts,
+        triangles: tris,
+        size_mm: solid.size_mm,
+        volume_mm3: solid.volume_mm3,
+    }
 }
 
 pub fn write_ascii_stl(solid: &ValidatedSolid, path: &Path) -> Result<(), JobError> {
@@ -798,6 +917,117 @@ mod tests {
             let w = barycentric_coords_3d(pt, pa, pb, pc);
             assert!(w.iter().all(|&wi| wi >= -1e-6 && wi <= 1.0 + 1e-6));
             assert!((w[0] + w[1] + w[2] - 1.0).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn subdivide_long_edges_preserves_watertight_manifold_and_volume() {
+        let verts = vec![
+            [0.0, 0.0, 0.0],
+            [36.0, 0.0, 0.0],
+            [36.0, 540.0, 0.0],
+            [0.0, 540.0, 0.0],
+            [0.0, 0.0, 640.0],
+            [36.0, 0.0, 640.0],
+            [36.0, 540.0, 640.0],
+            [0.0, 540.0, 640.0],
+        ];
+        let tris = vec![
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [2, 3, 7],
+            [2, 7, 6],
+            [0, 4, 7],
+            [0, 7, 3],
+            [1, 2, 6],
+            [1, 6, 5],
+        ];
+        let solid = validate_solid(&SurfaceGeometryInput {
+            vertices_mm: verts,
+            triangles: tris,
+            part_name: None,
+        })
+        .unwrap();
+
+        let sub_solid = subdivide_long_edges(&solid, 40.0, 12_000);
+        assert!(sub_solid.triangles.len() > solid.triangles.len());
+
+        let mut directed: HashMap<(usize, usize), usize> = HashMap::new();
+        let mut signed_vol6 = 0.0;
+        let mut max_edge = 0.0_f64;
+        for &[a, b, c] in &sub_solid.triangles {
+            let pa = sub_solid.shifted_vertices_mm[a];
+            let pb = sub_solid.shifted_vertices_mm[b];
+            let pc = sub_solid.shifted_vertices_mm[c];
+            signed_vol6 += dot(pa, cross(pb, pc));
+            for (u, v) in [(a, b), (b, c), (c, a)] {
+                *directed.entry((u, v)).or_insert(0) += 1;
+                max_edge = max_edge.max(norm(sub(
+                    sub_solid.shifted_vertices_mm[v],
+                    sub_solid.shifted_vertices_mm[u],
+                )));
+            }
+        }
+        assert!(max_edge <= 40.0 + 1e-6, "max_edge={max_edge}");
+        for (&(u, v), &cnt) in &directed {
+            assert_eq!(cnt, 1, "edge ({u},{v}) count={cnt}");
+            assert_eq!(directed.get(&(v, u)).copied(), Some(1));
+        }
+        let vol = (signed_vol6 / 6.0).abs();
+        assert!((vol - solid.volume_mm3).abs() < 1e-3);
+    }
+
+    #[test]
+    fn subdivide_long_edges_protects_slivers_and_keeps_manifold() {
+        // Box [0..24] x [0..100] x [0..450] with a 0.05 mm sliver vertex on x=0, y=0.05, z=225.
+        let verts = vec![
+            [0.0, 0.0, 0.0],     // 0
+            [24.0, 0.0, 0.0],    // 1
+            [24.0, 100.0, 0.0],  // 2
+            [0.0, 100.0, 0.0],   // 3
+            [0.0, 0.0, 450.0],   // 4
+            [24.0, 0.0, 450.0],  // 5
+            [24.0, 100.0, 450.0],// 6
+            [0.0, 100.0, 450.0], // 7
+            [0.0, 0.05, 225.0],  // 8 sliver vertex (height = 0.05 mm across 450 mm span)
+        ];
+        let tris = vec![
+            [0, 3, 2], [0, 2, 1],             // z=0
+            [4, 5, 6], [4, 6, 7],             // z=450
+            [2, 3, 7], [2, 7, 6],             // y=100
+            [1, 2, 6], [1, 6, 5],             // x=24
+            [0, 1, 5], [0, 5, 8], [8, 5, 4],  // y=0 split at v8
+            [4, 7, 3], [4, 3, 0], [0, 8, 4],  // x=0 + sliver [0, 8, 4]
+        ];
+        let solid = validate_solid(&SurfaceGeometryInput {
+            vertices_mm: verts,
+            triangles: tris,
+            part_name: None,
+        })
+        .unwrap();
+
+        let sub_solid = subdivide_long_edges(&solid, 40.0, 6_000);
+        assert!(sub_solid.triangles.len() <= 6_000);
+        assert!(sub_solid.triangles.len() > solid.triangles.len());
+        // Sliver triangle [0, 8, 4] itself must remain unsplit/protected while normal walls subdivide.
+        assert!(
+            sub_solid.triangles.contains(&[0, 8, 4]),
+            "Expected sliver triangle [0, 8, 4] to remain protected without fragmentation"
+        );
+
+        let mut directed: HashMap<(usize, usize), usize> = HashMap::new();
+        for &[a, b, c] in &sub_solid.triangles {
+            for (u, v) in [(a, b), (b, c), (c, a)] {
+                *directed.entry((u, v)).or_insert(0) += 1;
+            }
+        }
+        for (&(u, v), &cnt) in &directed {
+            assert_eq!(cnt, 1, "edge ({u},{v}) count={cnt}");
+            assert_eq!(directed.get(&(v, u)).copied(), Some(1));
         }
     }
 }

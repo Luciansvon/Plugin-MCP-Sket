@@ -85,11 +85,17 @@ module Luciansvon
           analysis_target_pid: nil,
           studio_model: nil,
           studio_model_version: 0,
-          studio_error: nil
+          studio_error: nil,
+          import_state: 'idle',
+          import_progress: nil,
+          cached_joints_key: nil,
+          cached_joints: []
         }
         @state[:force_unit] ||= 'kg'
         @state[:force_display_text] ||= '20'
         @state[:grain_direction] ||= 'auto'
+        @state[:cached_joints] ||= []
+        @state[:import_state] ||= 'idle'
         @state
       end
 
@@ -107,12 +113,17 @@ module Luciansvon
       end
 
       def reload_ui!
+        stop_import_timer
         stop_analysis_timer
         stop_solver_poll_timer
         detach_observer
         attach_observer
         @sent_model_version = nil
         @sent_result_id = nil
+        @cached_selection_data = nil
+        @cached_naming_summary = nil
+        @cached_solver_info = nil
+        @cached_scan_model = nil
         StressOverlay.handle_reload(Sketchup.active_model)
         if @dialog && @dialog.visible?
           if defined?(VERSION) && @dialog_version != VERSION
@@ -155,37 +166,59 @@ module Luciansvon
 
         @sent_model_version = nil
         @sent_result_id = nil
+        @cached_selection_data = nil
+        @cached_naming_summary = nil
+        @cached_solver_info = nil
+        @cached_scan_model = nil
         @dialog = build_dialog
         @dialog.show
         attach_observer
         @dialog
       end
 
-      def refresh
+      def refresh(skip_model_scan: false)
         return nil unless @dialog && @dialog.visible?
 
         model = Sketchup.active_model
         attach_observer if model && @observed_model != model
-        selection_data, target_entity = inspect_active_model(model)
-        if selection_data[:ok] && state[:studio_error].to_s.include?('Pilih')
-          clear_studio_error!
+        can_reuse_scan = skip_model_scan && @cached_scan_model == model && !@cached_selection_data.nil? && !@cached_naming_summary.nil?
+        if can_reuse_scan
+          selection_data = @cached_selection_data
+          target_entity = @cached_target_entity
+          naming_summary = @cached_naming_summary
+          solver_info = @cached_solver_info || SolverInstaller.status
+        else
+          selection_data, target_entity = inspect_active_model(model)
+          if selection_data[:ok] && state[:studio_error].to_s.include?('Pilih')
+            clear_studio_error!
+          end
+          if state[:studio_model].nil?
+            sync_picks_with_target(target_entity)
+          else
+            sync_picks_with_studio_target(state[:studio_model])
+          end
+
+          selected_entities = GroupNaming.collect_selected_parts(model)
+          selected_pids = selected_entities.map(&:persistent_id)
+          selection_key = selected_pids.sort.join(',')
+          if state[:last_selection_key] != selection_key
+            state[:naming_feedback] = nil
+            state[:last_selection_key] = selection_key
+          end
+
+          naming_summary = GroupNaming.model_parts_summary(model, selected_pids: selected_pids)
+          solver_info = SolverInstaller.status
+          @cached_scan_model = model
+          @cached_selection_data = selection_data
+          @cached_target_entity = target_entity
+          @cached_naming_summary = naming_summary
+          @cached_solver_info = solver_info
         end
         if state[:studio_model].nil?
           sync_picks_with_target(target_entity)
         else
           sync_picks_with_studio_target(state[:studio_model])
         end
-
-        selected_entities = GroupNaming.collect_selected_parts(model)
-        selected_pids = selected_entities.map(&:persistent_id)
-        selection_key = selected_pids.sort.join(',')
-        if state[:last_selection_key] != selection_key
-          state[:naming_feedback] = nil
-          state[:last_selection_key] = selection_key
-        end
-
-        naming_summary = GroupNaming.model_parts_summary(model, selected_pids: selected_pids)
-        solver_info = SolverInstaller.status
         include_studio_mesh = !state[:studio_model].nil? && @sent_model_version != state[:studio_model_version]
         include_surface_mesh = !state[:analysis_result].nil? && @sent_result_id != state[:analysis_result_id]
         overlap_warn = compute_overlap_warning
@@ -207,6 +240,8 @@ module Luciansvon
             force_text: state[:force_text],
             force_n: (MaterialCatalog.parse_force(state[:force_text]) || 0.0).round(2),
             force_kg: (MaterialCatalog.n_to_kg(state[:force_text]) || 0.0).round(2),
+            total_force_n: effective_total_force_n.round(2),
+            total_force_kg: (MaterialCatalog.n_to_kg(effective_total_force_n) || 0.0).round(2),
             load_direction: state[:load_direction],
             active_pick_mode: state[:active_pick_mode],
             has_picks: state[:support_picks].any? || state[:load_picks].any?,
@@ -332,17 +367,7 @@ module Luciansvon
         Array(state[:ignored_part_ids]).each { |pid| ignored_set[pid.to_s] = true }
 
         is_assembly = !!(studio[:is_assembly] || raw_parts.length > 1)
-        joints = if is_assembly
-                   SolidExporter.detect_assembly_joints(
-                     parts: raw_parts,
-                     tolerance_mm: state[:gap_tolerance_mm],
-                     ignored_part_ids: state[:ignored_part_ids],
-                     joint_modes: state[:joint_modes],
-                     manual_joints: state[:manual_joints]
-                   )
-                 else
-                   []
-                 end
+        joints = is_assembly ? cached_or_detect_joints(studio) : []
 
         connectivity = if is_assembly
                          compute_studio_connectivity(raw_parts, joints, ignored_set)
@@ -373,18 +398,7 @@ module Luciansvon
           }
         end
 
-        mesh_payload = nil
-        if include_mesh
-          mesh_payload = {
-            vertices_mm: studio[:vertices_mm],
-            triangles: studio[:triangles],
-            vertex_part_indices: studio[:vertex_part_indices],
-            tri_part_indices: studio[:tri_part_indices],
-            pickable_faces: studio[:pickable_faces],
-            pickable_edges: studio[:pickable_edges],
-            parts: light_parts
-          }
-        end
+        mesh_payload = include_mesh ? compact_mesh_for_ui(studio, light_parts) : nil
 
         {
           has_model: true,
@@ -501,17 +515,349 @@ module Luciansvon
       end
       private_class_method :sync_picks_with_studio_target
 
+      def build_joints_cache_key(studio_version: state[:studio_model_version])
+        [
+          studio_version.to_i,
+          state[:gap_tolerance_mm].to_f.round(3),
+          Array(state[:ignored_part_ids]).map(&:to_s).sort,
+          Array(state[:manual_joints]).map do |mj|
+            [mj[:id] || mj['id'], mj[:part_a_id] || mj['part_a_id'], mj[:part_b_id] || mj['part_b_id'], mj[:mode] || mj['mode']]
+          end
+        ]
+      end
+      private_class_method :build_joints_cache_key
+
+      def cached_or_detect_joints(studio)
+        return [] if studio.nil?
+
+        raw_parts = studio[:parts] || []
+        return [] unless studio[:is_assembly] || raw_parts.length > 1
+
+        cache_key = build_joints_cache_key
+        if state[:cached_joints_key] == cache_key && state[:cached_joints].is_a?(Array)
+          return SolidExporter.apply_joint_modes(joints: state[:cached_joints], joint_modes: state[:joint_modes])
+        end
+
+        detected = SolidExporter.detect_assembly_joints(
+          parts: raw_parts,
+          tolerance_mm: state[:gap_tolerance_mm],
+          ignored_part_ids: state[:ignored_part_ids],
+          joint_modes: {},
+          manual_joints: state[:manual_joints]
+        )
+        state[:cached_joints_key] = cache_key
+        state[:cached_joints] = detected
+        SolidExporter.apply_joint_modes(joints: detected, joint_modes: state[:joint_modes])
+      end
+      private_class_method :cached_or_detect_joints
+
+      def compact_mesh_for_ui(studio, light_parts)
+        verts = Array(studio[:vertices_mm]).map { |v| [v[0].to_f.round(3), v[1].to_f.round(3), v[2].to_f.round(3)] }
+        faces = Array(studio[:pickable_faces]).map do |f|
+          copy = f.dup
+          copy.delete(:world_points_mm)
+          copy.delete('world_points_mm')
+          copy
+        end
+        edges = Array(studio[:pickable_edges]).map do |e|
+          copy = e.dup
+          copy.delete(:world_points_mm)
+          copy.delete('world_points_mm')
+          copy
+        end
+        {
+          vertices_mm: verts,
+          triangles: studio[:triangles],
+          vertex_part_indices: studio[:vertex_part_indices],
+          tri_part_indices: studio[:tri_part_indices],
+          pickable_faces: faces,
+          pickable_edges: edges,
+          parts: light_parts
+        }
+      end
+      private_class_method :compact_mesh_for_ui
+
+      def push_import_progress(progress_hash)
+        state[:import_progress] = progress_hash
+        return unless @dialog && @dialog.visible?
+
+        @dialog.execute_script("window.StressTestPanel && window.StressTestPanel.onImportProgress(#{JSON.generate(progress_hash)});")
+      rescue StandardError
+        nil
+      end
+      private_class_method :push_import_progress
+
+      def stop_import_timer
+        if @import_timer_id && defined?(UI) && UI.respond_to?(:stop_timer)
+          begin
+            UI.stop_timer(@import_timer_id)
+          rescue StandardError
+            nil
+          end
+        end
+        @import_timer_id = nil
+        @import_job = nil
+      end
+      private_class_method :stop_import_timer
+
+      def selected_import_containers(model)
+        return [] unless model && model.respond_to?(:selection)
+
+        model.selection.select do |ent|
+          (ent.is_a?(Sketchup::Group) || ent.is_a?(Sketchup::ComponentInstance)) &&
+            (!ent.respond_to?(:valid?) || ent.valid?) &&
+            (!ent.respond_to?(:deleted?) || !ent.deleted?)
+        end
+      end
+      private_class_method :selected_import_containers
+
+      def start_chunked_sketchup_import(model: Sketchup.active_model, quiet: false)
+        stop_import_timer
+        selection_data, _target_entity = inspect_active_model(model)
+        selected_containers = selected_import_containers(model)
+
+        unless selection_data[:ok] && !selected_containers.empty?
+          state[:import_state] = 'idle'
+          unless quiet
+            state[:studio_error] = 'Pilih satu atau beberapa Grup/Komponen solid tertutup di SketchUp terlebih dahulu sebelum klik Impor.'
+          end
+          push_import_progress({ active: false })
+          refresh
+          return false
+        end
+
+        unless defined?(UI) && UI.respond_to?(:start_timer) && @dialog && @dialog.visible?
+          return import_selected_from_sketchup(model: model, quiet: quiet)
+        end
+
+        state[:import_state] = 'running'
+        clear_studio_error! unless quiet
+        @import_job = {
+          phase: :collect_leaves,
+          model: model,
+          containers: selected_containers,
+          quiet: quiet,
+          leaves: [],
+          multi_part: false,
+          part_idx: 0,
+          part_records: [],
+          part_by_id: {},
+          candidate_pairs: [],
+          pair_idx: 0,
+          joints_by_pair: {},
+          tol: SolidExporter::DEFAULT_GAP_TOLERANCE_MM
+        }
+        push_import_progress(
+          active: true,
+          percent: 4,
+          phase: 'Menyiapkan daftar bagian...',
+          detail: "Memeriksa #{selected_containers.length} pilihan dari SketchUp...",
+          current: 0,
+          total: selected_containers.length
+        )
+        schedule_next_import_tick(0.02)
+        true
+      end
+      private_class_method :start_chunked_sketchup_import
+
+      def schedule_next_import_tick(delay_s = 0.015)
+        return unless defined?(UI) && UI.respond_to?(:start_timer)
+
+        @import_timer_id = UI.start_timer(delay_s, false) do
+          advance_chunked_import
+        end
+      end
+      private_class_method :schedule_next_import_tick
+
+      def advance_chunked_import
+        @import_timer_id = nil
+        job = @import_job
+        return if job.nil? || state[:import_state] != 'running'
+
+        tick_start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        budget_s = 0.035
+
+        case job[:phase]
+        when :collect_leaves
+          leaves = SolidExporter.prepare_studio_assembly_leaves(model: job[:model], entities: job[:containers])
+          job[:leaves] = leaves
+          job[:multi_part] = leaves.length > 1
+          job[:phase] = :extract_parts
+          push_import_progress(
+            active: true,
+            percent: 8,
+            phase: "Membaca 0 dari #{leaves.length} bagian...",
+            detail: 'Menyiapkan geometri solid...',
+            current: 0,
+            total: leaves.length
+          )
+          schedule_next_import_tick(0.015)
+
+        when :extract_parts
+          total = job[:leaves].length
+          processed_any = false
+          while job[:part_idx] < total
+            break if processed_any && (Process.clock_gettime(Process::CLOCK_MONOTONIC) - tick_start) >= budget_s
+
+            idx = job[:part_idx]
+            leaf_entity, leaf_tx = job[:leaves][idx]
+            rec = SolidExporter.extract_single_leaf_part(
+              leaf_entity: leaf_entity,
+              leaf_tx: leaf_tx,
+              part_index: idx,
+              multi_part: job[:multi_part]
+            )
+            job[:part_records] << rec
+            job[:part_idx] += 1
+            processed_any = true
+          end
+
+          done_cnt = job[:part_idx]
+          last_name = job[:part_records].last&.dig(:part, :name) || 'Bagian'
+          pct = total.positive? ? (10 + (55.0 * done_cnt / total).round) : 65
+          if done_cnt < total
+            push_import_progress(
+              active: true,
+              percent: pct,
+              phase: "Membaca bagian #{done_cnt} dari #{total}...",
+              detail: last_name,
+              current: done_cnt,
+              total: total
+            )
+            schedule_next_import_tick(0.015)
+          else
+            job[:phase] = job[:multi_part] ? :prepare_joints : :finalize
+            push_import_progress(
+              active: true,
+              percent: 66,
+              phase: job[:multi_part] ? 'Menyiapkan deteksi sambungan...' : 'Menyiapkan tampilan 3D...',
+              detail: "#{total} bagian selesai dibaca",
+              current: total,
+              total: total
+            )
+            schedule_next_import_tick(0.015)
+          end
+
+        when :prepare_joints
+          parts_only = job[:part_records].map { |r| r[:part] }
+          _active, part_by_id, cand_pairs = SolidExporter.collect_joint_candidate_pairs(
+            parts: parts_only,
+            tolerance_mm: job[:tol],
+            ignored_part_ids: []
+          )
+          job[:part_by_id] = part_by_id
+          job[:candidate_pairs] = cand_pairs
+          if cand_pairs.empty?
+            job[:phase] = :finalize
+            push_import_progress(
+              active: true,
+              percent: 94,
+              phase: 'Menyiapkan tampilan 3D...',
+              detail: "#{parts_only.length} bagian siap ditampilkan",
+              current: 0,
+              total: 0
+            )
+          else
+            job[:phase] = :detect_joints
+            push_import_progress(
+              active: true,
+              percent: 68,
+              phase: "Mendeteksi sambungan 0 dari #{cand_pairs.length}...",
+              detail: 'Memeriksa celah antar bagian...',
+              current: 0,
+              total: cand_pairs.length
+            )
+          end
+          schedule_next_import_tick(0.015)
+
+        when :detect_joints
+          cand_pairs = job[:candidate_pairs]
+          total_pairs = cand_pairs.length
+          processed_any = false
+          last_pair_label = ''
+          while job[:pair_idx] < total_pairs
+            break if processed_any && (Process.clock_gettime(Process::CLOCK_MONOTONIC) - tick_start) >= budget_s
+
+            part_a, part_b = cand_pairs[job[:pair_idx]]
+            last_pair_label = "#{part_a[:name]} ↔ #{part_b[:name]}"
+            rec = SolidExporter.detect_pair_joint(part_a: part_a, part_b: part_b, tol: job[:tol], modes_hash: {})
+            if rec
+              pair_key = part_a[:id] <= part_b[:id] ? [part_a[:id], part_b[:id]] : [part_b[:id], part_a[:id]]
+              job[:joints_by_pair][pair_key] = rec
+            end
+            job[:pair_idx] += 1
+            processed_any = true
+          end
+
+          done_pairs = job[:pair_idx]
+          pct = total_pairs.positive? ? (68 + (24.0 * done_pairs / total_pairs).round) : 92
+          if done_pairs < total_pairs
+            push_import_progress(
+              active: true,
+              percent: pct,
+              phase: "Mendeteksi sambungan #{done_pairs} dari #{total_pairs}...",
+              detail: last_pair_label,
+              current: done_pairs,
+              total: total_pairs
+            )
+            schedule_next_import_tick(0.015)
+          else
+            job[:phase] = :finalize
+            push_import_progress(
+              active: true,
+              percent: 95,
+              phase: 'Menyiapkan tampilan 3D...',
+              detail: "#{job[:part_records].length} bagian · #{job[:joints_by_pair].size} sambungan ditemukan",
+              current: total_pairs,
+              total: total_pairs
+            )
+            schedule_next_import_tick(0.02)
+          end
+
+        when :finalize
+          joints = if job[:multi_part]
+                     SolidExporter.finalize_assembly_joints(
+                       joints_by_pair: job[:joints_by_pair],
+                       part_by_id: job[:part_by_id],
+                       tol: job[:tol],
+                       ignored_set: {},
+                       modes_hash: {},
+                       manual_joints: []
+                     )
+                   else
+                     []
+                   end
+          studio = SolidExporter.finalize_studio_assembly(
+            part_records: job[:part_records],
+            joints: joints
+          )
+          @import_job = nil
+          state[:import_state] = 'idle'
+          apply_imported_studio_model(studio, model: job[:model])
+          refresh
+          push_import_progress(active: false, percent: 100)
+        end
+      rescue SolidExporter::ExportError, StandardError => e
+        quiet = job && job[:quiet]
+        stop_import_timer
+        state[:import_state] = 'idle'
+        state[:studio_error] = e.message unless quiet
+        push_import_progress(active: false)
+        refresh
+      end
+      private_class_method :advance_chunked_import
+
+      def handle_cancel_import
+        stop_import_timer
+        state[:import_state] = 'cancelled'
+        push_import_progress(active: false, cancelled: true)
+        refresh
+      end
+      private_class_method :handle_cancel_import
+
       def import_selected_from_sketchup(model: Sketchup.active_model, quiet: false)
         selection_data, _target_entity = inspect_active_model(model)
-        selected_containers = if model && model.respond_to?(:selection)
-                                model.selection.select do |ent|
-                                  (ent.is_a?(Sketchup::Group) || ent.is_a?(Sketchup::ComponentInstance)) &&
-                                    (!ent.respond_to?(:valid?) || ent.valid?) &&
-                                    (!ent.respond_to?(:deleted?) || !ent.deleted?)
-                                end
-                              else
-                                []
-                              end
+        selected_containers = selected_import_containers(model)
 
         unless selection_data[:ok] && !selected_containers.empty?
           unless quiet
@@ -535,11 +881,41 @@ module Luciansvon
         path = UI.openpanel('Impor Berkas STL ke StressTest Studio', default_stl_dir, 'Berkas STL (*.stl)|*.stl||')
         return if path.nil? || path.to_s.strip.empty?
 
-        studio = StlReader.load(path)
-        apply_imported_studio_model(studio, model: Sketchup.active_model)
-        refresh
+        if defined?(UI) && UI.respond_to?(:start_timer) && @dialog && @dialog.visible?
+          stop_import_timer
+          state[:import_state] = 'running'
+          push_import_progress(
+            active: true,
+            percent: 25,
+            phase: 'Membaca berkas STL...',
+            detail: File.basename(path),
+            current: 0,
+            total: 1
+          )
+          @import_timer_id = UI.start_timer(0.02, false) do
+            @import_timer_id = nil
+            begin
+              studio = StlReader.load(path)
+              state[:import_state] = 'idle'
+              apply_imported_studio_model(studio, model: Sketchup.active_model)
+              refresh
+              push_import_progress(active: false, percent: 100)
+            rescue SolidExporter::ExportError, StandardError => e
+              state[:import_state] = 'idle'
+              state[:studio_error] = e.message
+              push_import_progress(active: false)
+              refresh
+            end
+          end
+        else
+          studio = StlReader.load(path)
+          apply_imported_studio_model(studio, model: Sketchup.active_model)
+          refresh
+        end
       rescue SolidExporter::ExportError => e
+        state[:import_state] = 'idle'
         state[:studio_error] = e.message
+        push_import_progress(active: false)
         refresh
       end
       private_class_method :handle_import_stl
@@ -556,6 +932,13 @@ module Luciansvon
         state[:joint_modes] = {}
         state[:manual_joints] = []
         state[:gap_tolerance_mm] = 1.5
+        if studio.is_a?(Hash) && studio[:joints].is_a?(Array)
+          state[:cached_joints_key] = build_joints_cache_key(studio_version: state[:studio_model_version])
+          state[:cached_joints] = studio[:joints]
+        else
+          state[:cached_joints_key] = nil
+          state[:cached_joints] = []
+        end
         state[:active_pick_mode] = nil
         state[:validation] = nil
         state[:analysis_result] = nil
@@ -616,6 +999,9 @@ module Luciansvon
         }
         if mode == 'load'
           pick_data[:load_direction] = (raw_pick['load_direction'] || raw_pick['direction'] || state[:load_direction] || '-Z').to_s
+          raw_f = raw_pick['force_n'] || raw_pick[:force_n]
+          parsed_f = raw_f ? raw_f.to_f : (MaterialCatalog.parse_force(state[:force_text]) || 196.13)
+          pick_data[:force_n] = (parsed_f.finite? && parsed_f.positive? ? parsed_f : 196.13).round(4)
         end
 
         target_list = mode == 'support' ? state[:support_picks] : state[:load_picks]
@@ -630,7 +1016,7 @@ module Luciansvon
         end
         sync_legacy_single_picks!
         state[:validation] = nil
-        refresh
+        refresh(skip_model_scan: true)
       rescue StandardError
         nil
       end
@@ -649,7 +1035,7 @@ module Luciansvon
         end
         sync_legacy_single_picks!
         state[:validation] = nil
-        refresh
+        refresh(skip_model_scan: true)
       end
       private_class_method :handle_remove_pick
 
@@ -672,11 +1058,84 @@ module Luciansvon
         target[:load_direction] = dir
         sync_legacy_single_picks!
         state[:validation] = nil
-        refresh
+        refresh(skip_model_scan: true)
       rescue StandardError
         nil
       end
       private_class_method :handle_set_load_pick_direction
+
+      def handle_set_load_pick_force(json_str)
+        data = JSON.parse(json_str.to_s)
+        key = (data['id'] || data[:id]).to_s.strip
+        return if key.empty?
+
+        clear_studio_error!
+        list = state[:load_picks]
+        target = list.find { |p| p[:id].to_s == key || p[:entity_pid].to_s == key }
+        if target.nil? && /\A\d+\z/.match?(key)
+          idx = key.to_i
+          target = list[idx] if idx >= 0 && idx < list.length
+        end
+        return if target.nil?
+
+        force_n = if data.key?('force_n') || data.key?(:force_n)
+                    MaterialCatalog.parse_force(data['force_n'] || data[:force_n])
+                  else
+                    unit = (data['unit'] || data[:unit] || state[:force_unit] || 'kg').to_s.strip.downcase
+                    raw_val = data['value'] || data[:value]
+                    MaterialCatalog.parse_force_in_unit(raw_val, unit == 'n' ? 'n' : 'kg')
+                  end
+        return unless force_n && force_n.finite? && force_n.positive? && force_n <= MaterialCatalog::MAX_FORCE_N
+
+        target[:force_n] = force_n.round(4)
+        if list.length == 1
+          state[:force_text] = format('%.2f', force_n).sub(/0+\z/, '').sub(/\.\z/, '')
+          disp = state[:force_unit] == 'n' ? force_n : MaterialCatalog.n_to_kg(force_n)
+          rounded = disp >= 10.0 ? disp.round(1) : disp.round(2)
+          state[:force_display_text] = format('%.2f', rounded).sub(/0+\z/, '').sub(/\.\z/, '')
+        end
+        sync_legacy_single_picks!
+        state[:validation] = nil
+        sync_ui = data['sync_ui'] != false && data[:sync_ui] != false
+        refresh(skip_model_scan: true) if sync_ui
+      rescue StandardError
+        nil
+      end
+      private_class_method :handle_set_load_pick_force
+
+      def handle_apply_force_to_all_load_picks(raw_val = nil)
+        clear_studio_error!
+        force_n = if raw_val.nil? || raw_val.to_s.strip.empty?
+                    MaterialCatalog.parse_force(state[:force_text])
+                  else
+                    unit = state[:force_unit] == 'n' ? 'n' : 'kg'
+                    MaterialCatalog.parse_force_in_unit(raw_val, unit)
+                  end
+        return unless force_n && force_n.finite? && force_n.positive? && force_n <= MaterialCatalog::MAX_FORCE_N
+
+        state[:force_text] = format('%.2f', force_n).sub(/0+\z/, '').sub(/\.\z/, '')
+        disp = state[:force_unit] == 'n' ? force_n : MaterialCatalog.n_to_kg(force_n)
+        rounded = disp >= 10.0 ? disp.round(1) : disp.round(2)
+        state[:force_display_text] = format('%.2f', rounded).sub(/0+\z/, '').sub(/\.\z/, '')
+        state[:load_picks].each { |p| p[:force_n] = force_n.round(4) }
+        sync_legacy_single_picks!
+        state[:validation] = nil
+        refresh(skip_model_scan: true)
+      end
+      private_class_method :handle_apply_force_to_all_load_picks
+
+      def effective_total_force_n
+        picks = state[:load_picks]
+        default_n = MaterialCatalog.parse_force(state[:force_text]) || 0.0
+        return default_n if picks.empty?
+
+        fallback_split = picks.length.positive? ? (default_n / picks.length.to_f) : default_n
+        picks.sum do |p|
+          explicit = p[:force_n] || p['force_n']
+          (explicit && explicit.to_f.positive?) ? explicit.to_f : fallback_split
+        end
+      end
+      private_class_method :effective_total_force_n
 
       def handle_set_part_material(json_str)
         data = JSON.parse(json_str.to_s)
@@ -687,7 +1146,7 @@ module Luciansvon
         clear_studio_error!
         state[:part_materials][part_id] = mat_id
         state[:validation] = nil
-        refresh
+        refresh(skip_model_scan: true)
       rescue StandardError
         nil
       end
@@ -708,7 +1167,7 @@ module Luciansvon
           state[:part_materials][pid] = mat_id
         end
         state[:validation] = nil
-        refresh
+        refresh(skip_model_scan: true)
       end
       private_class_method :handle_set_all_parts_material
 
@@ -728,7 +1187,7 @@ module Luciansvon
           state[:ignored_part_ids].delete(part_id)
         end
         state[:validation] = nil
-        refresh
+        refresh(skip_model_scan: true)
       rescue StandardError
         nil
       end
@@ -741,7 +1200,7 @@ module Luciansvon
 
         state[:gap_tolerance_mm] = val.clamp(0.5, 3.0).round(2)
         state[:validation] = nil
-        refresh
+        refresh(skip_model_scan: true)
       end
       private_class_method :handle_set_joint_tolerance
 
@@ -756,13 +1215,7 @@ module Luciansvon
 
         studio = state[:studio_model]
         if studio
-          joints = SolidExporter.detect_assembly_joints(
-            parts: studio[:parts] || [],
-            tolerance_mm: state[:gap_tolerance_mm],
-            ignored_part_ids: state[:ignored_part_ids],
-            joint_modes: state[:joint_modes],
-            manual_joints: state[:manual_joints]
-          )
+          joints = cached_or_detect_joints(studio)
           matched = joints.find { |j| j[:id].to_s == joint_id }
           if matched
             state[:joint_modes]["#{matched[:part_a_id]}|#{matched[:part_b_id]}"] = mode
@@ -770,7 +1223,7 @@ module Luciansvon
         end
 
         state[:validation] = nil
-        refresh
+        refresh(skip_model_scan: true)
       rescue StandardError
         nil
       end
@@ -783,20 +1236,14 @@ module Luciansvon
         clear_studio_error!
         studio = state[:studio_model]
         if studio
-          joints = SolidExporter.detect_assembly_joints(
-            parts: studio[:parts] || [],
-            tolerance_mm: state[:gap_tolerance_mm],
-            ignored_part_ids: state[:ignored_part_ids],
-            joint_modes: state[:joint_modes],
-            manual_joints: state[:manual_joints]
-          )
+          joints = cached_or_detect_joints(studio)
           joints.each do |j|
             state[:joint_modes][j[:id].to_s] = mode
             state[:joint_modes]["#{j[:part_a_id]}|#{j[:part_b_id]}"] = mode
           end
         end
         state[:validation] = nil
-        refresh
+        refresh(skip_model_scan: true)
       rescue StandardError
         nil
       end
@@ -824,7 +1271,7 @@ module Luciansvon
         end
         state[:active_pick_mode] = nil
         state[:validation] = nil
-        refresh
+        refresh(skip_model_scan: true)
       rescue StandardError
         nil
       end
@@ -838,13 +1285,7 @@ module Luciansvon
         studio = state[:studio_model]
         pair_key = nil
         if studio
-          joints = SolidExporter.detect_assembly_joints(
-            parts: studio[:parts] || [],
-            tolerance_mm: state[:gap_tolerance_mm],
-            ignored_part_ids: state[:ignored_part_ids],
-            joint_modes: state[:joint_modes],
-            manual_joints: state[:manual_joints]
-          )
+          joints = cached_or_detect_joints(studio)
           found = joints.find { |j| j[:id].to_s == target_id }
           pair_key = found ? [found[:part_a_id], found[:part_b_id]].sort : nil
         end
@@ -853,7 +1294,7 @@ module Luciansvon
           mj[:id].to_s == target_id || (pair_key && [mj[:part_a_id].to_s, mj[:part_b_id].to_s].sort == pair_key)
         end
         state[:validation] = nil
-        refresh
+        refresh(skip_model_scan: true)
       end
       private_class_method :handle_remove_manual_joint
 
@@ -879,7 +1320,7 @@ module Luciansvon
             notify_video_callback('onLifetimeUpdated', updated_lt)
           end
         end
-        refresh
+        refresh(skip_model_scan: true)
       rescue StandardError
         nil
       end
@@ -897,17 +1338,7 @@ module Luciansvon
         mat = MaterialCatalog.find_material(mat_id) || MaterialCatalog.find_material('multipleks_20')
 
         studio = state[:studio_model]
-        joints = if studio && (studio[:parts] || []).length > 1
-                   SolidExporter.detect_assembly_joints(
-                     parts: studio[:parts] || [],
-                     tolerance_mm: state[:gap_tolerance_mm],
-                     ignored_part_ids: state[:ignored_part_ids],
-                     joint_modes: state[:joint_modes],
-                     manual_joints: state[:manual_joints]
-                   )
-                 else
-                   []
-                 end
+        joints = studio && (studio[:parts] || []).length > 1 ? cached_or_detect_joints(studio) : []
 
         req = MaterialCatalog.build_recompute_lifetime_request(
           material: mat,
@@ -1003,6 +1434,10 @@ module Luciansvon
         force_n = MaterialCatalog.parse_force_in_unit(str, unit)
         if force_n
           state[:force_text] = format('%.2f', force_n).sub(/0+\z/, '').sub(/\.\z/, '')
+          if state[:load_picks].length == 1
+            state[:load_picks][0][:force_n] = force_n.round(4)
+            sync_legacy_single_picks!
+          end
         else
           state[:force_text] = str
         end
@@ -1024,7 +1459,7 @@ module Luciansvon
           state[:force_text] = format('%.2f', cur_n).sub(/0+\z/, '').sub(/\.\z/, '')
         end
         state[:validation] = nil
-        refresh
+        refresh(skip_model_scan: true)
       end
       private_class_method :handle_set_force_unit
 
@@ -1080,14 +1515,27 @@ module Luciansvon
       end
       private_class_method :handle_video_export_cancel
 
-      def format_picks_summary(picks, suffix: nil, fallback: '-')
+      def format_picks_summary(picks, suffix: nil, fallback: '-', include_force: false)
         list = Array(picks).compact
         return fallback if list.empty?
 
         labels = list.map do |p|
           part = (p[:part_name] || p['part_name']).to_s.strip
           lbl = (p[:label] || p['label'] || 'Titik').to_s.strip
-          part.empty? ? lbl : "#{part}: #{lbl}"
+          base = part.empty? ? lbl : "#{part}: #{lbl}"
+          if include_force
+            f_n = (p[:force_n] || p['force_n']).to_f
+            if f_n.positive?
+              val_txt = if state[:force_unit] == 'n'
+                          "#{f_n.round(1).to_s.sub(/\.0\z/, '')} N"
+                        else
+                          kg_val = MaterialCatalog.n_to_kg(f_n) || 0.0
+                          "#{kg_val.round(1).to_s.sub(/\.0\z/, '')} kg"
+                        end
+              base = "#{base} (#{val_txt})"
+            end
+          end
+          base
         end.uniq
         joined = labels.length <= 3 ? labels.join(', ') : "#{labels.first} (+#{labels.length - 1} lainnya)"
         suffix ? "#{joined} (#{suffix})" : joined
@@ -1124,8 +1572,8 @@ module Luciansvon
             'builtin' => mat[:builtin] != false
           },
           'support_label' => format_picks_summary(state[:support_picks], suffix: 'Jepit'),
-          'load_label' => format_picks_summary(state[:load_picks]),
-          'force_n' => MaterialCatalog.parse_force(state[:force_text]) || 0.0,
+          'load_label' => format_picks_summary(state[:load_picks], include_force: state[:load_picks].length > 1),
+          'force_n' => effective_total_force_n,
           'force_unit' => state[:force_unit],
           'load_direction' => begin
             dirs = state[:load_picks].filter_map { |p| (p[:load_direction] || p['load_direction']).to_s.strip }.reject(&:empty?).uniq
@@ -1187,6 +1635,10 @@ module Luciansvon
             pick_data[:id] ||= "su-#{mode}-#{pid_part.empty? ? 'p' : pid_part}-#{etype.downcase}-#{epid}"
             if mode == :load
               pick_data[:load_direction] ||= (state[:load_direction] || '-Z').to_s
+              unless pick_data[:force_n] && pick_data[:force_n].to_f.positive?
+                def_f = MaterialCatalog.parse_force(state[:force_text]) || 196.13
+                pick_data[:force_n] = def_f.round(4)
+              end
             end
             dup = list.any? do |ex|
               ex[:id].to_s == pick_data[:id].to_s ||
@@ -1254,6 +1706,7 @@ module Luciansvon
         studio = state[:studio_model]
         target_pid = target_entity&.persistent_id || studio&.dig(:target_pid)
         assembly_mode = use_assembly_pipeline?(studio)
+        cached_joints = assembly_mode ? cached_or_detect_joints(studio) : []
 
         validation = if assembly_mode
                        MaterialCatalog.validate_assembly_setup(
@@ -1267,7 +1720,8 @@ module Luciansvon
                          ignored_part_ids: state[:ignored_part_ids],
                          joint_modes: state[:joint_modes],
                          manual_joints: state[:manual_joints],
-                         gap_tolerance_mm: state[:gap_tolerance_mm]
+                         gap_tolerance_mm: state[:gap_tolerance_mm],
+                         joints: cached_joints
                        )
                      else
                        MaterialCatalog.validate_setup(
@@ -1308,15 +1762,18 @@ module Luciansvon
                   ignored_part_ids: state[:ignored_part_ids],
                   joint_modes: state[:joint_modes],
                   manual_joints: state[:manual_joints],
-                  gap_tolerance_mm: state[:gap_tolerance_mm]
+                  gap_tolerance_mm: state[:gap_tolerance_mm],
+                  joints: cached_joints,
+                  skip_heal: !studio.nil?
                 )
-                force_n = validation.dig(:draft_payload, :force_n) || MaterialCatalog.parse_force(state[:force_text])
+                force_n = validation.dig(:draft_payload, :force_n) || effective_total_force_n
                 MaterialCatalog.build_assembly_analysis_request(
                   exported: exported,
                   default_material_id: state[:material_id],
                   force_n: force_n,
                   load_direction: state[:load_direction],
                   part_materials: state[:part_materials],
+                  solver_options: { 'timeout_seconds' => 210 },
                   lifetime_options: state[:lifetime_options],
                   grain_direction: state[:grain_direction]
                 )
@@ -1335,19 +1792,23 @@ module Luciansvon
                                load_pick: state[:load_pick]
                              )
                            end
-                force_n = validation.dig(:draft_payload, :load, :force_n)
+                single_f = state[:load_pick] && (state[:load_pick][:force_n] || state[:load_pick]['force_n'])
+                force_n = (single_f && single_f.to_f.positive?) ? single_f.to_f : validation.dig(:draft_payload, :load, :force_n)
                 single_dir = (state[:load_pick] && (state[:load_pick][:load_direction] || state[:load_pick]['load_direction'])) || state[:load_direction]
                 MaterialCatalog.build_analysis_request(
                   exported: exported,
                   material: state[:material_id],
                   force_n: force_n,
                   load_direction: single_dir,
+                  solver_options: { 'timeout_seconds' => 120 },
                   lifetime_options: state[:lifetime_options],
                   grain_direction: state[:grain_direction]
                 )
               end
 
-        started = Backend.start(model, cmd, timeout_s: 120.0)
+        started = Backend.start(model, cmd, timeout_s: assembly_mode ? 240.0 : 150.0)
+        @analysis_started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        @last_analysis_tick_push = 0.0
         state[:validation] = nil
         state[:analysis_job_id] = started['job_id']
         state[:analysis_state] = 'running'
@@ -1355,7 +1816,7 @@ module Luciansvon
         state[:analysis_error] = nil
         state[:analysis_target_pid] = target_pid
         ensure_analysis_timer(model)
-        refresh
+        refresh(skip_model_scan: true)
       rescue SolidExporter::ExportError, Backend::Error, ArgumentError => e
         state[:analysis_state] = 'failed'
         state[:analysis_status_text] = nil
@@ -1409,7 +1870,19 @@ module Luciansvon
         return stop_analysis_timer if job_id.nil? || state[:analysis_state] != 'running'
 
         st = Backend.status(model, job_id)
-        return if st['state'] == 'running'
+        if %w[running cancelling].include?(st['state'])
+          now_t = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          if now_t - (@last_analysis_tick_push || 0.0) >= 0.45
+            @last_analysis_tick_push = now_t
+            elapsed = @analysis_started_at ? (now_t - @analysis_started_at).round(1) : 0.0
+            notify_video_callback('onAnalysisProgress', {
+              active: true,
+              elapsed_sec: elapsed,
+              phase: state[:analysis_status_text] || 'Menghitung kekuatan struktur...'
+            })
+          end
+          return
+        end
 
         stop_analysis_timer
         state[:analysis_job_id] = nil
@@ -1427,6 +1900,14 @@ module Luciansvon
             result: result,
             visible: show_su_overlay
           )
+        elsif st['state'] == 'cancelled'
+          state[:analysis_state] = 'cancelled'
+          state[:analysis_status_text] = 'Analisis dibatalkan.'
+          state[:analysis_error] = nil
+        elsif st['state'] == 'timed_out'
+          state[:analysis_state] = 'failed'
+          state[:analysis_status_text] = nil
+          state[:analysis_error] = st.dig('error', 'message') || 'Perhitungan melebihi batas waktu.'
         else
           state[:analysis_state] = st['state']
           state[:analysis_status_text] = nil
@@ -1595,15 +2076,15 @@ module Luciansvon
         dialog.add_action_callback('ready') do |_ctx|
           @sent_model_version = nil
           @sent_result_id = nil
-          import_selected_from_sketchup(quiet: true) if state[:studio_model].nil?
           refresh
+          start_chunked_sketchup_import(quiet: true) if state[:studio_model].nil?
         end
         dialog.add_action_callback('refresh') { |_ctx| refresh }
         dialog.add_action_callback('dismiss_studio_error') { |_ctx| dismiss_studio_error }
         dialog.add_action_callback('import_from_sketchup') do |_ctx|
-          import_selected_from_sketchup(quiet: false)
-          refresh
+          start_chunked_sketchup_import(quiet: false)
         end
+        dialog.add_action_callback('cancel_import') { |_ctx| handle_cancel_import }
         dialog.add_action_callback('import_stl_file') { |_ctx| handle_import_stl }
         dialog.add_action_callback('select_studio_region') { |_ctx, json_str| handle_select_studio_region(json_str) }
         dialog.add_action_callback('set_studio_pick_mode') do |_ctx, mode_str|
@@ -1621,6 +2102,8 @@ module Luciansvon
         dialog.add_action_callback('remove_support_pick') { |_ctx, val| handle_remove_pick(:support, val) }
         dialog.add_action_callback('remove_load_pick') { |_ctx, val| handle_remove_pick(:load, val) }
         dialog.add_action_callback('set_load_pick_direction') { |_ctx, json_str| handle_set_load_pick_direction(json_str) }
+        dialog.add_action_callback('set_load_pick_force') { |_ctx, json_str| handle_set_load_pick_force(json_str) }
+        dialog.add_action_callback('apply_force_to_all_load_picks') { |_ctx, val| handle_apply_force_to_all_load_picks(val) }
         dialog.add_action_callback('set_lifetime_options') { |_ctx, json_str| handle_set_lifetime_options(json_str) }
         dialog.add_action_callback('save_custom_material') { |_ctx, json_str| handle_save_custom_material(json_str) }
         dialog.add_action_callback('delete_custom_material') { |_ctx, mat_id| handle_delete_custom_material(mat_id) }
@@ -1637,20 +2120,20 @@ module Luciansvon
           clear_studio_error!
           state[:material_id] = value.to_s unless value.nil?
           state[:validation] = nil
-          refresh
+          refresh(skip_model_scan: true)
         end
         dialog.add_action_callback('set_support_type') do |_ctx, value|
           clear_studio_error!
           state[:support_type_id] = value.to_s unless value.nil?
           state[:validation] = nil
-          refresh
+          refresh(skip_model_scan: true)
         end
         dialog.add_action_callback('set_force') { |_ctx, value| apply_force_input(value, sync_ui: false) }
         dialog.add_action_callback('set_load_direction') do |_ctx, value|
           clear_studio_error!
           state[:load_direction] = value.to_s unless value.nil? || value.to_s.strip.empty?
           state[:validation] = nil
-          refresh
+          refresh(skip_model_scan: true)
         end
         dialog.add_action_callback('set_grain_direction') do |_ctx, value|
           g = value.to_s.strip.downcase
@@ -1658,7 +2141,7 @@ module Luciansvon
             clear_studio_error!
             state[:grain_direction] = g
             state[:validation] = nil
-            refresh
+            refresh(skip_model_scan: true)
           end
         end
         dialog.add_action_callback('start_pick_support') { |_ctx| start_picker(:support) }
@@ -1671,7 +2154,7 @@ module Luciansvon
           state[:active_pick_mode] = nil
           state[:validation] = nil
           Sketchup.active_model&.select_tool(nil)
-          refresh
+          refresh(skip_model_scan: true)
         end
         dialog.add_action_callback('validate_and_prepare') { |_ctx| handle_validate }
         dialog.add_action_callback('run_analysis') { |_ctx| handle_run_analysis }
@@ -1730,6 +2213,7 @@ module Luciansvon
         dialog.add_action_callback('clear_part_selection') { |_ctx| handle_clear_part_selection }
         dialog.set_on_closed do
           state[:active_pick_mode] = nil
+          stop_import_timer
           StressOverlay.stop_playback(notify: false)
           stop_solver_poll_timer
           detach_observer

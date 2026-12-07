@@ -61,6 +61,11 @@
           <button id="btn-pick-cancel" class="viewport-pick-cancel" type="button">Selesai</button>
         </div>
 
+        <div id="viewport-busy-pill" class="viewport-busy-pill is-hidden" role="status" aria-live="polite">
+          <span class="busy-spinner" aria-hidden="true"></span>
+          <span id="viewport-busy-text">Memproses...</span>
+        </div>
+
         <div id="viewport-empty" class="viewport-empty">
           <span class="viewport-empty-icon" aria-hidden="true">
             <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -74,6 +79,22 @@
           <div class="viewport-empty-actions">
             <button id="btn-empty-import-su" class="header-btn is-accent" type="button">Impor pilihan</button>
             <button id="btn-empty-import-stl" class="header-btn" type="button">Buka STL</button>
+          </div>
+        </div>
+
+        <div id="viewport-import-overlay" class="viewport-import-overlay is-hidden" role="status" aria-live="polite">
+          <div class="import-progress-card">
+            <div class="import-progress-head">
+              <span id="import-progress-title" class="import-progress-title">Memuat model...</span>
+              <span id="import-progress-percent" class="import-progress-percent">0%</span>
+            </div>
+            <div class="import-progress-track" aria-hidden="true">
+              <div id="import-progress-fill" class="import-progress-fill"></div>
+            </div>
+            <div id="import-progress-detail" class="import-progress-detail">Menyiapkan data...</div>
+            <div class="import-progress-actions">
+              <button id="btn-cancel-import" class="secondary-btn import-cancel-btn" type="button">Batalkan</button>
+            </div>
           </div>
         </div>
 
@@ -329,6 +350,10 @@
                     <button id="btn-pick-load" class="pick-btn" type="button">Tandai di 3D</button>
                   </div>
                   <div id="load-picks-list" class="pick-chips is-hidden" aria-label="Daftar titik beban terpilih"></div>
+                  <div id="load-total-bar" class="load-total-bar is-hidden">
+                    <span id="load-total-text" class="load-total-text">Total: 0 kg · 0 titik</span>
+                    <button id="btn-apply-all-load-force" class="mini-link-btn" type="button" title="Samakan berat seluruh titik beban dengan angka di atas">Samakan semua</button>
+                  </div>
                   <div class="pick-sub-row">
                     <button id="btn-pick-load-su" class="pick-su-link" type="button">Atau klik di SketchUp</button>
                   </div>

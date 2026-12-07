@@ -79,10 +79,13 @@ pub fn choose_mesh_sizes(
     let mut dims = solid.size_mm;
     dims.sort_by(|a, b| a.total_cmp(b));
     let thickness = dims[0];
+    let longest = dims[2];
+    let aspect = longest / thickness.max(0.1);
+    let surf_area = 2.0 * (dims[0] * dims[1] + dims[1] * dims[2] + dims[0] * dims[2]);
     let diag = (dims[0].powi(2) + dims[1].powi(2) + dims[2].powi(2)).sqrt();
 
     let base_min = (thickness * 0.75).clamp(3.0, (diag * 0.03).max(4.0));
-    let (min_sz, adaptive) = if let Some(explicit) = opts
+    let (mut min_sz, adaptive) = if let Some(explicit) = opts
         .min_element_size_mm
         .filter(|v| v.is_finite() && *v > 0.2)
     {
@@ -105,13 +108,26 @@ pub fn choose_mesh_sizes(
         }
     };
 
+    let h_budget = if part_count >= 2 {
+        let tri_cap = (5_500.0 / (part_count as f64).sqrt()).clamp(900.0, 2200.0);
+        (surf_area / (0.433 * tri_cap)).sqrt()
+    } else if aspect > 80.0 {
+        (surf_area / (0.433 * 14_000.0)).sqrt()
+    } else {
+        0.0
+    };
+
     let max_default = (diag * 0.015).clamp(base_min * 1.4, (thickness * 1.35).max(base_min * 1.4));
     let max_sz = opts
         .max_element_size_mm
         .filter(|v| v.is_finite() && *v > 0.2)
-        .unwrap_or(max_default)
+        .unwrap_or_else(|| max_default.max(h_budget))
         .max(min_sz)
         .min(80.0);
+
+    if opts.min_element_size_mm.is_none() && part_count >= 2 && h_budget > max_default {
+        min_sz = min_sz.max((max_sz * 0.65).min(max_sz));
+    }
 
     (min_sz, max_sz, adaptive)
 }
@@ -219,6 +235,7 @@ fn mesh_part_with_fallbacks(
     adaptive: bool,
     is_assembly_part: bool,
     part_index: usize,
+    part_label: Option<&str>,
     node_offset: usize,
     elem_offset: usize,
     remaining_timeout: Duration,
@@ -226,11 +243,13 @@ fn mesh_part_with_fallbacks(
     let geo_name = format!("{geo_stem}.geo");
     let msh_name = format!("{geo_stem}.msh");
     let mut last_err = String::new();
+    let raw_tris = solid.triangles.len();
 
-    // Tingkat 1: Remesh standar (kotak polos memakai sudut klasik; adaptif memakai ClassifySurfaces{30,1,1,60} tanpa MeshSizeFromCurvature)
-    let tier1_geo = if adaptive {
-        format!(
-            r#"Merge "{stl_name}";
+    if raw_tris <= 12_000 {
+        // Tingkat 1: Remesh standar (kotak polos memakai sudut klasik; adaptif memakai ClassifySurfaces{30,1,1,60} tanpa MeshSizeFromCurvature)
+        let tier1_geo = if adaptive {
+            format!(
+                r#"Merge "{stl_name}";
 ClassifySurfaces{{30 * Pi / 180, 1, 1, 60 * Pi / 180}};
 CreateGeometry;
 Surface Loop(1) = Surface{{:}};
@@ -243,10 +262,10 @@ Mesh.SecondOrderIncomplete = 1;
 Mesh.SecondOrderLinear = 1;
 Mesh.Optimize = 1;
 "#
-        )
-    } else {
-        format!(
-            r#"Merge "{stl_name}";
+            )
+        } else {
+            format!(
+                r#"Merge "{stl_name}";
 ClassifySurfaces{{40 * Pi / 180, 1, 1, 180 * Pi / 180}};
 CreateGeometry;
 Surface Loop(1) = Surface{{:}};
@@ -258,35 +277,35 @@ Mesh.ElementOrder = 2;
 Mesh.SecondOrderIncomplete = 1;
 Mesh.SecondOrderLinear = 1;
 "#
-        )
-    };
-    let tier1_timeout = if is_assembly_part && adaptive {
-        remaining_timeout.min(Duration::from_secs(25)).max(Duration::from_secs(3))
-    } else {
-        remaining_timeout
-    };
-    let (msh1, err1) = run_gmsh_script(
-        gmsh_exe,
-        workdir,
-        &geo_name,
-        &msh_name,
-        &tier1_geo,
-        &[&geo_name, "-3", "-format", "msh2", "-o", &msh_name],
-        tier1_timeout,
-    )?;
-    if err1.is_empty() && msh1.is_file() {
-        match parse_msh2_part(&msh1, part_index, node_offset, elem_offset) {
-            Ok(parsed) => return Ok(parsed),
-            Err(e) => last_err = e.message,
+            )
+        };
+        let tier1_timeout = if is_assembly_part && adaptive {
+            remaining_timeout.min(Duration::from_secs(18)).max(Duration::from_secs(3))
+        } else {
+            remaining_timeout
+        };
+        let (msh1, err1) = run_gmsh_script(
+            gmsh_exe,
+            workdir,
+            &geo_name,
+            &msh_name,
+            &tier1_geo,
+            &[&geo_name, "-3", "-format", "msh2", "-o", &msh_name],
+            tier1_timeout,
+        )?;
+        if err1.is_empty() && msh1.is_file() {
+            match parse_msh2_part(&msh1, part_index, node_offset, elem_offset) {
+                Ok(parsed) => return Ok(parsed),
+                Err(e) => last_err = e.message,
+            }
+        } else if !err1.is_empty() {
+            last_err = err1;
         }
-    } else if !err1.is_empty() {
-        last_err = err1;
-    }
 
-    // Tingkat 2: Remesh pemecahan sudut kecil 30 deg + Frontal-Delaunay 2D
-    let min_t2 = (mesh_min * 1.35).min(mesh_max);
-    let tier2_geo = format!(
-        r#"Merge "{stl_name}";
+        // Tingkat 2: Remesh pemecahan sudut kecil 30 deg + Frontal-Delaunay 2D
+        let min_t2 = (mesh_min * 1.35).min(mesh_max);
+        let tier2_geo = format!(
+            r#"Merge "{stl_name}";
 ClassifySurfaces{{40 * Pi / 180, 1, 1, 30 * Pi / 180}};
 CreateGeometry;
 Surface Loop(1) = Surface{{:}};
@@ -299,29 +318,89 @@ Mesh.ElementOrder = 2;
 Mesh.SecondOrderIncomplete = 1;
 Mesh.SecondOrderLinear = 1;
 "#
-    );
-    let tier2_timeout = remaining_timeout.min(Duration::from_secs(20)).max(Duration::from_secs(3));
-    let (msh2, err2) = run_gmsh_script(
-        gmsh_exe,
-        workdir,
-        &geo_name,
-        &msh_name,
-        &tier2_geo,
-        &[&geo_name, "-3", "-format", "msh2", "-o", &msh_name],
-        tier2_timeout,
-    )?;
-    if err2.is_empty() && msh2.is_file() {
-        match parse_msh2_part(&msh2, part_index, node_offset, elem_offset) {
-            Ok(parsed) => return Ok(parsed),
-            Err(e) => last_err = e.message,
+        );
+        let tier2_timeout = remaining_timeout.min(Duration::from_secs(15)).max(Duration::from_secs(3));
+        let (msh2, err2) = run_gmsh_script(
+            gmsh_exe,
+            workdir,
+            &geo_name,
+            &msh_name,
+            &tier2_geo,
+            &[&geo_name, "-3", "-format", "msh2", "-o", &msh_name],
+            tier2_timeout,
+        )?;
+        if err2.is_empty() && msh2.is_file() {
+            match parse_msh2_part(&msh2, part_index, node_offset, elem_offset) {
+                Ok(parsed) => return Ok(parsed),
+                Err(e) => last_err = e.message,
+            }
+        } else if !err2.is_empty() {
+            last_err = err2;
         }
-    } else if !err2.is_empty() {
-        last_err = err2;
     }
 
-    // Tingkat 3: Meshing volume langsung dari STL tanpa CreateGeometry (tahan sudut/takik tipis)
-    let tier3_refine = solid.triangles.len() < 1500;
-    let tier3_geo = if tier3_refine {
+    // Tingkat 3: Subdivisi sisi panjang (melindungi segitiga pipih/pinggulan) + Delaunay 3D
+    let max_raw_edge = solid
+        .triangles
+        .iter()
+        .flat_map(|&[a, b, c]| {
+            let va = solid.shifted_vertices_mm[a];
+            let vb = solid.shifted_vertices_mm[b];
+            let vc = solid.shifted_vertices_mm[c];
+            [norm(sub(vb, va)), norm(sub(vc, vb)), norm(sub(va, vc))]
+        })
+        .fold(0.0_f64, f64::max);
+    let edge_limit = (mesh_max * 1.4).max(20.0);
+    if max_raw_edge > edge_limit && raw_tris < 6_000 {
+        let subdiv = crate::geometry::subdivide_long_edges(
+            solid,
+            (mesh_max * 1.25).max(mesh_min * 1.5),
+            6_000,
+        );
+        if subdiv.triangles.len() > raw_tris {
+            let subdiv_name = format!("{geo_stem}_subdiv.stl");
+            write_ascii_stl(&subdiv, &workdir.join(&subdiv_name))?;
+            let tier3_geo = format!(
+                r#"Merge "{subdiv_name}";
+Surface Loop(1) = {{1}};
+Volume(1) = {{1}};
+Physical Volume("solid") = {{1}};
+Mesh.MeshSizeMin = {mesh_min:.6};
+Mesh.MeshSizeMax = {mesh_max:.6};
+Mesh.ElementOrder = 2;
+Mesh.SecondOrderIncomplete = 1;
+Mesh.SecondOrderLinear = 1;
+"#
+            );
+            let tier3_timeout = remaining_timeout.min(Duration::from_secs(12)).max(Duration::from_secs(3));
+            let (msh3, err3) = run_gmsh_script(
+                gmsh_exe,
+                workdir,
+                &geo_name,
+                &msh_name,
+                &tier3_geo,
+                &[&geo_name, "-3", "-format", "msh2", "-o", &msh_name],
+                tier3_timeout,
+            )?;
+            if err3.is_empty() && msh3.is_file() {
+                match parse_msh2_part(&msh3, part_index, node_offset, elem_offset) {
+                    Ok(parsed) => return Ok(parsed),
+                    Err(e) => last_err = e.message,
+                }
+            } else if !err3.is_empty() {
+                last_err = err3;
+            }
+        }
+    }
+
+    // Tingkat 4: Meshing volume langsung dari STL asli apa adanya (Delaunay 3D)
+    let extend_opt = if raw_tris >= 1_500 {
+        "Mesh.MeshSizeExtendFromBoundary = 0;\n"
+    } else {
+        ""
+    };
+    let tier4_refine = raw_tris < 400;
+    let tier4_geo = if tier4_refine {
         format!(
             r#"Merge "{stl_name}";
 Surface Loop(1) = {{1}};
@@ -342,7 +421,7 @@ SetOrder 2;
 Surface Loop(1) = {{1}};
 Volume(1) = {{1}};
 Physical Volume("solid") = {{1}};
-Mesh.MeshSizeMin = {mesh_min:.6};
+{extend_opt}Mesh.MeshSizeMin = {mesh_min:.6};
 Mesh.MeshSizeMax = {mesh_max:.6};
 Mesh.ElementOrder = 2;
 Mesh.SecondOrderIncomplete = 1;
@@ -350,16 +429,16 @@ Mesh.SecondOrderLinear = 1;
 "#
         )
     };
-    let tier3_timeout = remaining_timeout.min(Duration::from_secs(20)).max(Duration::from_secs(3));
-    let (msh3, err3) = if tier3_refine {
+    let tier4_timeout = remaining_timeout.min(Duration::from_secs(25)).max(Duration::from_secs(3));
+    let (msh4, err4) = if tier4_refine {
         run_gmsh_script(
             gmsh_exe,
             workdir,
             &geo_name,
             &msh_name,
-            &tier3_geo,
+            &tier4_geo,
             &[&geo_name, "-format", "msh2", "-save", "-o", &msh_name],
-            tier3_timeout,
+            tier4_timeout,
         )?
     } else {
         run_gmsh_script(
@@ -367,44 +446,11 @@ Mesh.SecondOrderLinear = 1;
             workdir,
             &geo_name,
             &msh_name,
-            &tier3_geo,
+            &tier4_geo,
             &[&geo_name, "-3", "-format", "msh2", "-o", &msh_name],
-            tier3_timeout,
+            tier4_timeout,
         )?
     };
-    if err3.is_empty() && msh3.is_file() {
-        match parse_msh2_part(&msh3, part_index, node_offset, elem_offset) {
-            Ok(parsed) => return Ok(parsed),
-            Err(e) => last_err = e.message,
-        }
-    } else if !err3.is_empty() {
-        last_err = err3;
-    }
-
-    // Tingkat 4: Meshing volume langsung dari STL dengan algoritma HXT 3D
-    let tier4_geo = format!(
-        r#"Merge "{stl_name}";
-Surface Loop(1) = {{1}};
-Volume(1) = {{1}};
-Physical Volume("solid") = {{1}};
-Mesh.Algorithm3D = 10;
-Mesh.MeshSizeMin = {mesh_min:.6};
-Mesh.MeshSizeMax = {mesh_max:.6};
-Mesh.ElementOrder = 2;
-Mesh.SecondOrderIncomplete = 1;
-Mesh.SecondOrderLinear = 1;
-"#
-    );
-    let tier4_timeout = remaining_timeout.min(Duration::from_secs(20)).max(Duration::from_secs(3));
-    let (msh4, err4) = run_gmsh_script(
-        gmsh_exe,
-        workdir,
-        &geo_name,
-        &msh_name,
-        &tier4_geo,
-        &[&geo_name, "-3", "-format", "msh2", "-o", &msh_name],
-        tier4_timeout,
-    )?;
     if err4.is_empty() && msh4.is_file() {
         match parse_msh2_part(&msh4, part_index, node_offset, elem_offset) {
             Ok(parsed) => return Ok(parsed),
@@ -414,8 +460,45 @@ Mesh.SecondOrderLinear = 1;
         last_err = err4;
     }
 
+    // Tingkat 5: Meshing volume langsung dari STL asli dengan algoritma HXT 3D multi-thread
+    let tier5_geo = format!(
+        r#"Merge "{stl_name}";
+Surface Loop(1) = {{1}};
+Volume(1) = {{1}};
+Physical Volume("solid") = {{1}};
+Mesh.Algorithm3D = 10;
+Mesh.MaxNumThreads3D = 4;
+{extend_opt}Mesh.MeshSizeMin = {mesh_min:.6};
+Mesh.MeshSizeMax = {mesh_max:.6};
+Mesh.ElementOrder = 2;
+Mesh.SecondOrderIncomplete = 1;
+Mesh.SecondOrderLinear = 1;
+"#
+    );
+    let tier5_timeout = remaining_timeout.min(Duration::from_secs(25)).max(Duration::from_secs(3));
+    let (msh5, err5) = run_gmsh_script(
+        gmsh_exe,
+        workdir,
+        &geo_name,
+        &msh_name,
+        &tier5_geo,
+        &[&geo_name, "-3", "-format", "msh2", "-o", &msh_name],
+        tier5_timeout,
+    )?;
+    if err5.is_empty() && msh5.is_file() {
+        match parse_msh2_part(&msh5, part_index, node_offset, elem_offset) {
+            Ok(parsed) => return Ok(parsed),
+            Err(e) => last_err = e.message,
+        }
+    } else if !err5.is_empty() {
+        last_err = err5;
+    }
+
     let part_tag = if is_assembly_part {
-        format!(" pada bagian #{}", part_index + 1)
+        match part_label.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(label) => format!(" pada bagian #{} ({label})", part_index + 1),
+            None => format!(" pada bagian #{}", part_index + 1),
+        }
     } else {
         String::new()
     };
@@ -447,6 +530,7 @@ pub fn generate_c3d10_mesh(
         adaptive,
         false,
         0,
+        None,
         0,
         0,
         timeout,
@@ -473,6 +557,7 @@ pub fn generate_assembly_c3d10_mesh(
     gmsh_exe: &Path,
     workdir: &Path,
     solids: &[ValidatedSolid],
+    part_names: &[String],
     opts: &MeshOptionsInput,
     started: Instant,
     total_timeout: Duration,
@@ -507,6 +592,7 @@ pub fn generate_assembly_c3d10_mesh(
         let remaining = total_timeout
             .saturating_sub(started.elapsed())
             .max(Duration::from_secs(5));
+        let part_label = part_names.get(part_idx).map(String::as_str);
         let part = mesh_part_with_fallbacks(
             gmsh_exe,
             workdir,
@@ -518,6 +604,7 @@ pub fn generate_assembly_c3d10_mesh(
             adaptive,
             true,
             part_idx,
+            part_label,
             next_node_offset,
             next_elem_offset,
             remaining,
@@ -776,6 +863,57 @@ Error   : ------------------------------
         assert_eq!(
             extract_gmsh_error("", stderr),
             "Error   : Surface mesh is self-intersecting"
+        );
+    }
+
+    #[test]
+    fn choose_mesh_sizes_caps_thin_assembly_panels_while_preserving_single_part() {
+        use super::choose_mesh_sizes;
+        use crate::contract::{MeshOptionsInput, SurfaceGeometryInput};
+        use crate::geometry::validate_solid;
+
+        let make_box = |lx: f64, ly: f64, lz: f64| {
+            validate_solid(&SurfaceGeometryInput {
+                vertices_mm: vec![
+                    [0.0, 0.0, 0.0],
+                    [lx, 0.0, 0.0],
+                    [lx, ly, 0.0],
+                    [0.0, ly, 0.0],
+                    [0.0, 0.0, lz],
+                    [lx, 0.0, lz],
+                    [lx, ly, lz],
+                    [0.0, ly, lz],
+                ],
+                triangles: vec![
+                    [0, 2, 1],
+                    [0, 3, 2],
+                    [4, 5, 6],
+                    [4, 6, 7],
+                    [0, 1, 5],
+                    [0, 5, 4],
+                    [2, 3, 7],
+                    [2, 7, 6],
+                    [0, 4, 7],
+                    [0, 7, 3],
+                    [1, 2, 6],
+                    [1, 6, 5],
+                ],
+                part_name: None,
+            })
+            .unwrap()
+        };
+
+        let opts = MeshOptionsInput::default();
+        let thin_sheet = make_box(926.0, 506.0, 6.0);
+        let (min_sheet, max_sheet, _) = choose_mesh_sizes(&thin_sheet, &opts, 9);
+        assert!(max_sheet >= 18.0, "max_sheet={max_sheet}");
+        assert!(min_sheet >= 7.0, "min_sheet={min_sheet}");
+
+        let kasus_01 = make_box(1381.0, 994.0, 20.0);
+        let (min_single, max_single, _) = choose_mesh_sizes(&kasus_01, &opts, 1);
+        assert!(
+            (24.0..=27.0).contains(&max_single),
+            "single-part KASUS-01 max_single={max_single}, min_single={min_single}"
         );
     }
 }

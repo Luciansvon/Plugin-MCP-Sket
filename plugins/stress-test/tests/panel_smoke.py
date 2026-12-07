@@ -23,6 +23,7 @@ window.sketchup = {
   dismiss_studio_error() { window.stressCalls.push(['dismiss_studio_error']); },
   install_solver() { window.stressCalls.push(['install_solver']); },
   import_from_sketchup() { window.stressCalls.push(['import_from_sketchup']); },
+  cancel_import() { window.stressCalls.push(['cancel_import']); },
   import_stl_file() { window.stressCalls.push(['import_stl_file']); },
   select_studio_region(v) { window.stressCalls.push(['select_studio_region', v]); },
   set_studio_pick_mode(v) { window.stressCalls.push(['set_studio_pick_mode', v]); },
@@ -45,6 +46,8 @@ window.sketchup = {
   remove_support_pick(v) { window.stressCalls.push(['remove_support_pick', v]); },
   remove_load_pick(v) { window.stressCalls.push(['remove_load_pick', v]); },
   set_load_pick_direction(v) { window.stressCalls.push(['set_load_pick_direction', v]); },
+  set_load_pick_force(v) { window.stressCalls.push(['set_load_pick_force', v]); },
+  apply_force_to_all_load_picks(v) { window.stressCalls.push(['apply_force_to_all_load_picks', v]); },
   clear_picks() { window.stressCalls.push(['clear_picks']); },
   run_analysis() { window.stressCalls.push(['run_analysis']); },
   cancel_analysis() { window.stressCalls.push(['cancel_analysis']); },
@@ -623,6 +626,13 @@ def run_studio_cad_matlib_and_load_flow(browser) -> None:
 
     page.locator("#btn-install-solver").click()
     page.locator("#btn-empty-import-su").click()
+    expect(page.locator("#viewport-import-overlay")).to_be_visible()
+    page.evaluate('window.StressTestPanel.onImportProgress({ active: true, percent: 45, phase: "Membaca bagian 2 dari 4...", detail: "Kaki Meja" })')
+    expect(page.locator("#import-progress-percent")).to_have_text("45%")
+    expect(page.locator("#import-progress-title")).to_contain_text("Membaca bagian 2")
+    page.locator("#btn-cancel-import").click()
+    expect(page.locator("#viewport-import-overlay")).to_be_hidden()
+    expect(page.locator("#btn-empty-import-stl")).to_be_enabled()
     page.locator("#btn-empty-import-stl").click()
     assert_no_horizontal_overflow(page, "1220x780 empty")
 
@@ -841,6 +851,25 @@ def run_solved_contour_and_video_export_flow(browser) -> None:
     page.evaluate(f"window.StressTestPanel.render({json.dumps(payload)})")
     page.wait_for_timeout(150)
 
+    # Verify simulation loading overlay appears during running analysis and clears on completion
+    running_payload = json.loads(json.dumps(payload))
+    running_payload["analysis"] = {
+        "state": "running",
+        "status_text": "Menghitung kekuatan struktur...",
+        "error": None,
+        "result_id": None,
+        "result": None,
+        "surface_mesh": None,
+        "overlay": {"has_result": False, "visible": False, "metric": "von_mises_mpa", "scale_mode": "auto", "load_factor": 1.0, "playing": False},
+    }
+    page.evaluate(f"window.StressTestPanel.render({json.dumps(running_payload)})")
+    expect(page.locator("#viewport-import-overlay")).to_be_visible()
+    page.evaluate('window.StressTestPanel.onAnalysisProgress({ active: true, elapsed_sec: 2.0, phase: "Menghitung kekuatan struktur..." })')
+    expect(page.locator("#import-progress-percent")).to_contain_text("2 dtk")
+    page.evaluate(f"window.StressTestPanel.render({json.dumps(payload)})")
+    page.wait_for_timeout(120)
+    expect(page.locator("#viewport-import-overlay")).to_be_hidden()
+
     # Verify auto-switch to Tab 3 on fresh result
     expect(page.locator("#pane-step-3")).to_be_visible()
 
@@ -983,6 +1012,25 @@ def run_assembly_overload_fracture_and_timeline_flow(browser) -> None:
     page.evaluate(f"window.StressTestPanel.render({json.dumps(payload)})")
     page.wait_for_timeout(150)
 
+    # Verify simulation loading overlay appears during running analysis and clears on completion
+    running_payload = json.loads(json.dumps(payload))
+    running_payload["analysis"] = {
+        "state": "running",
+        "status_text": "Menghitung kekuatan struktur...",
+        "error": None,
+        "result_id": None,
+        "result": None,
+        "surface_mesh": None,
+        "overlay": {"has_result": False, "visible": False, "metric": "von_mises_mpa", "scale_mode": "auto", "load_factor": 1.0, "playing": False},
+    }
+    page.evaluate(f"window.StressTestPanel.render({json.dumps(running_payload)})")
+    expect(page.locator("#viewport-import-overlay")).to_be_visible()
+    page.evaluate('window.StressTestPanel.onAnalysisProgress({ active: true, elapsed_sec: 2.0, phase: "Menghitung kekuatan struktur..." })')
+    expect(page.locator("#import-progress-percent")).to_contain_text("2 dtk")
+    page.evaluate(f"window.StressTestPanel.render({json.dumps(payload)})")
+    page.wait_for_timeout(120)
+    expect(page.locator("#viewport-import-overlay")).to_be_hidden()
+
     # Verify Assembly UI on Tab 1
     expect(page.locator("#assembly-parts-card")).to_be_visible()
     expect(page.locator("#assembly-parts-card")).to_contain_text("Bahan Tiap Bagian")
@@ -997,8 +1045,12 @@ def run_assembly_overload_fracture_and_timeline_flow(browser) -> None:
     # Interact with Tab 1 assembly controls, bulk apply buttons & 2-click manual joint
     page.locator("#sel-all-part-materials").select_option("kayu_mahoni")
     page.locator("#btn-apply-all-materials").click()
+    expect(page.locator("#viewport-busy-pill")).to_be_visible()
     page.locator("#sel-all-joint-modes").select_option("knockdown")
     page.locator("#btn-apply-all-joints").click()
+    expect(page.locator("#viewport-busy-pill")).to_be_visible()
+    page.evaluate(f"window.StressTestPanel.render({json.dumps(payload)})")
+    expect(page.locator("#viewport-busy-pill")).to_be_hidden()
     bulk_calls = [c[0] for c in page.evaluate("window.stressCalls")]
     assert "set_all_parts_material" in bulk_calls, f"Expected set_all_parts_material call, got {bulk_calls}"
     assert "set_all_joints_mode" in bulk_calls, f"Expected set_all_joints_mode call, got {bulk_calls}"
@@ -1028,8 +1080,25 @@ def run_assembly_overload_fracture_and_timeline_flow(browser) -> None:
     dir_selects.nth(0).select_option("+Y")
     expect(dir_selects.nth(0)).to_have_value("+Y")
     expect(dir_selects.nth(1)).to_have_value("+X")
+    # Per-pick load forces: distinct values (100 kg and 30 kg) + live total + Samakan semua
+    force_inputs = page.locator("#load-picks-list .pick-chip-force")
+    expect(force_inputs).to_have_count(2)
+    force_inputs.nth(0).fill("100")
+    force_inputs.nth(0).dispatch_event("input")
+    force_inputs.nth(1).fill("30")
+    force_inputs.nth(1).dispatch_event("input")
+    expect(page.locator("#load-total-bar")).to_be_visible()
+    expect(page.locator("#load-total-text")).to_contain_text("130 kg")
+    page.locator("#btn-apply-all-load-force").click()
+    expect(page.locator("#viewport-busy-pill")).to_be_visible()
+    page.evaluate(f"window.StressTestPanel.render({json.dumps(payload)})")
+    expect(page.locator("#viewport-busy-pill")).to_be_hidden()
     per_pick_calls = [c for c in page.evaluate("window.stressCalls") if c[0] == "set_load_pick_direction"]
+    per_force_calls = [c for c in page.evaluate("window.stressCalls") if c[0] == "set_load_pick_force"]
+    equalize_calls = [c for c in page.evaluate("window.stressCalls") if c[0] == "apply_force_to_all_load_picks"]
     assert per_pick_calls, "Expected set_load_pick_direction call when changing per-chip direction"
+    assert len(per_force_calls) >= 2, f"Expected per-pick force calls, got {per_force_calls}"
+    assert equalize_calls, "Expected apply_force_to_all_load_picks call"
     page.screenshot(path=str(ARTIFACTS / "studio-v060-1220-per-pick-dir.png"))
     page.locator("#support-picks-list .pick-chip-remove").nth(1).click()
     page.locator("#load-picks-list .pick-chip-remove").first.click()
@@ -1346,6 +1415,25 @@ def run_center_vfold_plate_flow(browser) -> None:
     }
     page.evaluate(f"window.StressTestPanel.render({json.dumps(payload)})")
     page.wait_for_timeout(150)
+
+    # Verify simulation loading overlay appears during running analysis and clears on completion
+    running_payload = json.loads(json.dumps(payload))
+    running_payload["analysis"] = {
+        "state": "running",
+        "status_text": "Menghitung kekuatan struktur...",
+        "error": None,
+        "result_id": None,
+        "result": None,
+        "surface_mesh": None,
+        "overlay": {"has_result": False, "visible": False, "metric": "von_mises_mpa", "scale_mode": "auto", "load_factor": 1.0, "playing": False},
+    }
+    page.evaluate(f"window.StressTestPanel.render({json.dumps(running_payload)})")
+    expect(page.locator("#viewport-import-overlay")).to_be_visible()
+    page.evaluate('window.StressTestPanel.onAnalysisProgress({ active: true, elapsed_sec: 2.0, phase: "Menghitung kekuatan struktur..." })')
+    expect(page.locator("#import-progress-percent")).to_contain_text("2 dtk")
+    page.evaluate(f"window.StressTestPanel.render({json.dumps(payload)})")
+    page.wait_for_timeout(120)
+    expect(page.locator("#viewport-import-overlay")).to_be_hidden()
 
     expect(page.locator("#result-metrics-grid")).to_contain_text("Perpindahan maksimum")
     expect(page.locator("#res-sharp-corner-note")).to_be_visible()

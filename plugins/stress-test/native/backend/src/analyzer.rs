@@ -101,10 +101,12 @@ pub fn analyze_stress(input: &AnalyzeStressInput) -> Result<AnalysisResult, JobE
         let job_dir = TempJobDir::create()?;
         let solids: Vec<ValidatedSolid> =
             assembly.parts.iter().map(|p| p.solid.clone()).collect();
+        let part_names: Vec<String> = assembly.parts.iter().map(|p| p.name.clone()).collect();
         let mesh = generate_assembly_c3d10_mesh(
             &solver.gmsh_path,
             &job_dir.0,
             &solids,
+            &part_names,
             &input.mesh_options,
             started,
             total_timeout,

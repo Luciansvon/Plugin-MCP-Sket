@@ -1627,3 +1627,540 @@ fn verifies_curved_dowel_holed_chair_part_meshes_and_solves_fast() {
         res.solver_info.runtime_ms
     );
 }
+
+#[test]
+fn verifies_floor_level_shelf_near_small_supports_maintains_exact_equilibrium() {
+    let parts = vec![
+        AssemblyPartInput {
+            id: "leg_l".to_string(),
+            name: "Kaki Kiri".to_string(),
+            geometry: make_box_geometry(36.0, 460.0, 600.0, [0.0, 0.0, 0.0]),
+            material: wood_material(),
+        },
+        AssemblyPartInput {
+            id: "leg_r".to_string(),
+            name: "Kaki Kanan".to_string(),
+            geometry: make_box_geometry(36.0, 460.0, 600.0, [536.0, 0.0, 0.0]),
+            material: wood_material(),
+        },
+        AssemblyPartInput {
+            id: "low_shelf".to_string(),
+            name: "Rak Dasar".to_string(),
+            geometry: make_box_geometry(500.0, 460.0, 18.0, [36.0, 0.0, 0.0]),
+            material: wood_material(),
+        },
+        AssemblyPartInput {
+            id: "upper_shelf".to_string(),
+            name: "Rak Atas".to_string(),
+            geometry: make_box_geometry(500.0, 460.0, 18.0, [36.0, 0.0, 300.0]),
+            material: wood_material(),
+        },
+        AssemblyPartInput {
+            id: "cleat".to_string(),
+            name: "Tundan Kiri".to_string(),
+            geometry: make_box_geometry(20.0, 460.0, 20.0, [36.0, 0.0, 280.0]),
+            material: wood_material(),
+        },
+    ];
+
+    let constraints = vec![
+        ConstraintInput {
+            id: "fix_fl".to_string(),
+            constraint_type: "fixed".to_string(),
+            label: Some("Tumpuan Depan Kiri".to_string()),
+            part_id: Some("leg_l".to_string()),
+            polygon_mm: vec![[0.0, 0.0, 0.0], [36.0, 0.0, 0.0], [36.0, 30.0, 0.0], [0.0, 30.0, 0.0]],
+            holes_mm: vec![],
+            plane_normal: [0.0, 0.0, -1.0],
+            selection_tolerance_mm: 0.5,
+        },
+        ConstraintInput {
+            id: "fix_bl".to_string(),
+            constraint_type: "fixed".to_string(),
+            label: Some("Tumpuan Belakang Kiri".to_string()),
+            part_id: Some("leg_l".to_string()),
+            polygon_mm: vec![[0.0, 430.0, 0.0], [36.0, 430.0, 0.0], [36.0, 460.0, 0.0], [0.0, 460.0, 0.0]],
+            holes_mm: vec![],
+            plane_normal: [0.0, 0.0, -1.0],
+            selection_tolerance_mm: 0.5,
+        },
+        ConstraintInput {
+            id: "fix_fr".to_string(),
+            constraint_type: "fixed".to_string(),
+            label: Some("Tumpuan Depan Kanan".to_string()),
+            part_id: Some("leg_r".to_string()),
+            polygon_mm: vec![[536.0, 0.0, 0.0], [572.0, 0.0, 0.0], [572.0, 30.0, 0.0], [536.0, 30.0, 0.0]],
+            holes_mm: vec![],
+            plane_normal: [0.0, 0.0, -1.0],
+            selection_tolerance_mm: 0.5,
+        },
+        ConstraintInput {
+            id: "fix_br".to_string(),
+            constraint_type: "fixed".to_string(),
+            label: Some("Tumpuan Belakang Kanan".to_string()),
+            part_id: Some("leg_r".to_string()),
+            polygon_mm: vec![[536.0, 430.0, 0.0], [572.0, 430.0, 0.0], [572.0, 460.0, 0.0], [536.0, 460.0, 0.0]],
+            holes_mm: vec![],
+            plane_normal: [0.0, 0.0, -1.0],
+            selection_tolerance_mm: 0.5,
+        },
+    ];
+
+    let joints = vec![
+        JointInput {
+            id: "j_low_l".to_string(),
+            part_a_id: "leg_l".to_string(),
+            part_b_id: "low_shelf".to_string(),
+            mode: "bonded".to_string(),
+            contact_points_mm: vec![[36.0, 230.0, 9.0]],
+            contact_normal: Some([1.0, 0.0, 0.0]),
+            area_mm2: Some(8280.0),
+            gap_mm: Some(0.0),
+            tolerance_mm: 1.5,
+        },
+        JointInput {
+            id: "j_low_r".to_string(),
+            part_a_id: "leg_r".to_string(),
+            part_b_id: "low_shelf".to_string(),
+            mode: "bonded".to_string(),
+            contact_points_mm: vec![[536.0, 230.0, 9.0]],
+            contact_normal: Some([-1.0, 0.0, 0.0]),
+            area_mm2: Some(8280.0),
+            gap_mm: Some(0.0),
+            tolerance_mm: 1.5,
+        },
+        JointInput {
+            id: "j_up_l".to_string(),
+            part_a_id: "leg_l".to_string(),
+            part_b_id: "upper_shelf".to_string(),
+            mode: "bonded".to_string(),
+            contact_points_mm: vec![[36.0, 230.0, 309.0]],
+            contact_normal: Some([1.0, 0.0, 0.0]),
+            area_mm2: Some(8280.0),
+            gap_mm: Some(0.0),
+            tolerance_mm: 1.5,
+        },
+        JointInput {
+            id: "j_up_r".to_string(),
+            part_a_id: "leg_r".to_string(),
+            part_b_id: "upper_shelf".to_string(),
+            mode: "bonded".to_string(),
+            contact_points_mm: vec![[536.0, 230.0, 309.0]],
+            contact_normal: Some([-1.0, 0.0, 0.0]),
+            area_mm2: Some(8280.0),
+            gap_mm: Some(0.0),
+            tolerance_mm: 1.5,
+        },
+        JointInput {
+            id: "j_cl_l".to_string(),
+            part_a_id: "leg_l".to_string(),
+            part_b_id: "cleat".to_string(),
+            mode: "bonded".to_string(),
+            contact_points_mm: vec![[36.0, 230.0, 290.0]],
+            contact_normal: Some([1.0, 0.0, 0.0]),
+            area_mm2: Some(9200.0),
+            gap_mm: Some(0.0),
+            tolerance_mm: 1.5,
+        },
+        JointInput {
+            id: "j_cl_up".to_string(),
+            part_a_id: "cleat".to_string(),
+            part_b_id: "upper_shelf".to_string(),
+            mode: "bonded".to_string(),
+            contact_points_mm: vec![[46.0, 230.0, 300.0]],
+            contact_normal: Some([0.0, 0.0, 1.0]),
+            area_mm2: Some(9200.0),
+            gap_mm: Some(0.0),
+            tolerance_mm: 1.5,
+        },
+    ];
+
+    let input = AnalyzeStressInput {
+        case_id: Some("FLOOR-SHELF-NFIX".to_string()),
+        solver_dir: None,
+        geometry: SurfaceGeometryInput::default(),
+        material: MaterialInput::default(),
+        constraints,
+        loads: vec![LoadInput {
+            id: "load_upper".to_string(),
+            entity_type: "Face".to_string(),
+            label: Some("Rak Atas".to_string()),
+            part_id: Some("upper_shelf".to_string()),
+            force_n: 600.0,
+            direction_vector: [0.0, 0.0, -1.0],
+            segment_mm: None,
+            polygon_mm: Some(vec![
+                [36.0, 0.0, 318.0],
+                [536.0, 0.0, 318.0],
+                [536.0, 460.0, 318.0],
+                [36.0, 460.0, 318.0],
+            ]),
+            holes_mm: vec![],
+            plane_normal: Some([0.0, 0.0, 1.0]),
+            selection_tolerance_mm: 0.5,
+        }],
+        gravity: Default::default(),
+        mesh_options: MeshOptionsInput {
+            min_element_size_mm: Some(15.0),
+            max_element_size_mm: Some(32.0),
+            min_thickness_layers: 2,
+        },
+        solver_options: SolverOptionsInput::default(),
+        parts,
+        joints,
+        lifetime_options: None,
+    };
+
+    let res = match solve(&dummy_request(Command::AnalyzeStress(Box::new(input)))) {
+        Outcome::Succeeded {
+            result: JobResult::StressAnalysis(r),
+        } => r,
+        other => panic!("Expected floor-level shelf assembly to solve cleanly, got {other:?}"),
+    };
+    println!(
+        "FLOOR SHELF NFIX: RF={:?}, err={:.5}%, disp={:.4}mm",
+        res.equilibrium_check.reaction_force_n,
+        res.equilibrium_check.force_error_percent,
+        res.summary.max_displacement_mm,
+    );
+    assert!(res.equilibrium_check.valid);
+    assert!(
+        res.equilibrium_check.force_error_percent < 0.2,
+        "Expected force_error_percent < 0.2%, got {}",
+        res.equilibrium_check.force_error_percent
+    );
+}
+
+#[test]
+fn verifies_nine_part_thin_panel_coffee_table_solves_fast_and_equilibrated() {
+    let parts = vec![
+        AssemblyPartInput {
+            id: "top_base".to_string(),
+            name: "Top - dasar krem".to_string(),
+            geometry: make_box_geometry(960.0, 540.0, 18.0, [0.0, 0.0, 446.0]),
+            material: wood_material(),
+        },
+        AssemblyPartInput {
+            id: "top_inlay".to_string(),
+            name: "Top - bidang navy".to_string(),
+            geometry: make_box_geometry(926.0, 506.0, 6.0, [17.0, 17.0, 464.0]),
+            material: wood_material(),
+        },
+        AssemblyPartInput {
+            id: "trim_f".to_string(),
+            name: "Top - tepian depan".to_string(),
+            geometry: make_box_geometry(960.0, 270.0, 6.0, [0.0, 0.0, 464.0]),
+            material: wood_material(),
+        },
+        AssemblyPartInput {
+            id: "trim_b".to_string(),
+            name: "Top - tepian belakang".to_string(),
+            geometry: make_box_geometry(960.0, 270.0, 6.0, [0.0, 270.0, 464.0]),
+            material: wood_material(),
+        },
+        AssemblyPartInput {
+            id: "leg_l".to_string(),
+            name: "Penopang lengkung kiri".to_string(),
+            geometry: make_box_geometry(32.0, 458.0, 396.0, [106.0, 41.0, 50.0]),
+            material: wood_material(),
+        },
+        AssemblyPartInput {
+            id: "leg_r".to_string(),
+            name: "Penopang lengkung kanan".to_string(),
+            geometry: make_box_geometry(32.0, 458.0, 396.0, [822.0, 41.0, 50.0]),
+            material: wood_material(),
+        },
+        AssemblyPartInput {
+            id: "low_shelf".to_string(),
+            name: "Rak bawah navy".to_string(),
+            geometry: make_box_geometry(720.0, 338.0, 18.0, [120.0, 101.0, 202.0]),
+            material: wood_material(),
+        },
+        AssemblyPartInput {
+            id: "rail_f".to_string(),
+            name: "Ambang depan".to_string(),
+            geometry: make_box_geometry(712.0, 26.0, 28.0, [124.0, 114.0, 418.0]),
+            material: wood_material(),
+        },
+        AssemblyPartInput {
+            id: "rail_b".to_string(),
+            name: "Ambang belakang".to_string(),
+            geometry: make_box_geometry(712.0, 26.0, 28.0, [124.0, 400.0, 418.0]),
+            material: wood_material(),
+        },
+    ];
+
+    let constraints = vec![
+        ConstraintInput {
+            id: "fix_l1".to_string(),
+            constraint_type: "fixed".to_string(),
+            label: None,
+            part_id: Some("leg_l".to_string()),
+            polygon_mm: vec![[106.0, 41.0, 50.0], [138.0, 41.0, 50.0], [138.0, 85.0, 50.0], [106.0, 85.0, 50.0]],
+            holes_mm: vec![],
+            plane_normal: [0.0, 0.0, -1.0],
+            selection_tolerance_mm: 0.5,
+        },
+        ConstraintInput {
+            id: "fix_l2".to_string(),
+            constraint_type: "fixed".to_string(),
+            label: None,
+            part_id: Some("leg_l".to_string()),
+            polygon_mm: vec![[106.0, 455.0, 50.0], [138.0, 455.0, 50.0], [138.0, 499.0, 50.0], [106.0, 499.0, 50.0]],
+            holes_mm: vec![],
+            plane_normal: [0.0, 0.0, -1.0],
+            selection_tolerance_mm: 0.5,
+        },
+        ConstraintInput {
+            id: "fix_r1".to_string(),
+            constraint_type: "fixed".to_string(),
+            label: None,
+            part_id: Some("leg_r".to_string()),
+            polygon_mm: vec![[822.0, 41.0, 50.0], [854.0, 41.0, 50.0], [854.0, 85.0, 50.0], [822.0, 85.0, 50.0]],
+            holes_mm: vec![],
+            plane_normal: [0.0, 0.0, -1.0],
+            selection_tolerance_mm: 0.5,
+        },
+        ConstraintInput {
+            id: "fix_r2".to_string(),
+            constraint_type: "fixed".to_string(),
+            label: None,
+            part_id: Some("leg_r".to_string()),
+            polygon_mm: vec![[822.0, 455.0, 50.0], [854.0, 455.0, 50.0], [854.0, 499.0, 50.0], [822.0, 499.0, 50.0]],
+            holes_mm: vec![],
+            plane_normal: [0.0, 0.0, -1.0],
+            selection_tolerance_mm: 0.5,
+        },
+    ];
+
+    let mk_joint = |id: &str, a: &str, b: &str| JointInput {
+        id: id.to_string(),
+        part_a_id: a.to_string(),
+        part_b_id: b.to_string(),
+        mode: "bonded".to_string(),
+        contact_points_mm: vec![],
+        contact_normal: None,
+        area_mm2: None,
+        gap_mm: None,
+        tolerance_mm: 2.0,
+    };
+    let joints = vec![
+        mk_joint("j1", "leg_l", "top_base"),
+        mk_joint("j2", "leg_r", "top_base"),
+        mk_joint("j3", "leg_l", "low_shelf"),
+        mk_joint("j4", "leg_r", "low_shelf"),
+        mk_joint("j5", "leg_l", "rail_f"),
+        mk_joint("j6", "leg_r", "rail_f"),
+        mk_joint("j7", "rail_f", "top_base"),
+        mk_joint("j8", "leg_l", "rail_b"),
+        mk_joint("j9", "leg_r", "rail_b"),
+        mk_joint("j10", "rail_b", "top_base"),
+        mk_joint("j11", "top_base", "top_inlay"),
+        mk_joint("j12", "top_base", "trim_f"),
+        mk_joint("j13", "top_base", "trim_b"),
+        mk_joint("j14", "trim_f", "trim_b"),
+        mk_joint("j15", "top_inlay", "trim_f"),
+        mk_joint("j16", "top_inlay", "trim_b"),
+    ];
+
+    let input = AnalyzeStressInput {
+        case_id: Some("COFFEE-TABLE-9PART".to_string()),
+        solver_dir: None,
+        geometry: SurfaceGeometryInput::default(),
+        material: MaterialInput::default(),
+        constraints,
+        loads: vec![
+            LoadInput {
+                id: "load_top".to_string(),
+                entity_type: "Face".to_string(),
+                label: Some("Top Inlay 80kg".to_string()),
+                part_id: Some("top_inlay".to_string()),
+                force_n: 784.53,
+                direction_vector: [0.0, 0.0, -1.0],
+                segment_mm: None,
+                polygon_mm: Some(vec![
+                    [17.0, 17.0, 470.0],
+                    [943.0, 17.0, 470.0],
+                    [943.0, 523.0, 470.0],
+                    [17.0, 523.0, 470.0],
+                ]),
+                holes_mm: vec![],
+                plane_normal: Some([0.0, 0.0, 1.0]),
+                selection_tolerance_mm: 0.5,
+            },
+            LoadInput {
+                id: "load_low".to_string(),
+                entity_type: "Face".to_string(),
+                label: Some("Rak Bawah 80kg".to_string()),
+                part_id: Some("low_shelf".to_string()),
+                force_n: 784.53,
+                direction_vector: [0.0, 0.0, -1.0],
+                segment_mm: None,
+                polygon_mm: Some(vec![
+                    [120.0, 101.0, 220.0],
+                    [840.0, 101.0, 220.0],
+                    [840.0, 439.0, 220.0],
+                    [120.0, 439.0, 220.0],
+                ]),
+                holes_mm: vec![],
+                plane_normal: Some([0.0, 0.0, 1.0]),
+                selection_tolerance_mm: 0.5,
+            },
+        ],
+        gravity: Default::default(),
+        mesh_options: MeshOptionsInput::default(),
+        solver_options: SolverOptionsInput::default(),
+        parts,
+        joints,
+        lifetime_options: None,
+    };
+
+    let res = match solve(&dummy_request(Command::AnalyzeStress(Box::new(input)))) {
+        Outcome::Succeeded {
+            result: JobResult::StressAnalysis(r),
+        } => r,
+        other => panic!("Expected 9-part thin-panel coffee table to solve cleanly, got {other:?}"),
+    };
+    println!(
+        "COFFEE TABLE 9-PART: runtime_ms={}, nodes={}, elems={}, disp={:.4}mm, err={:.5}%",
+        res.solver_info.runtime_ms,
+        res.solver_info.volume_nodes,
+        res.solver_info.volume_elements,
+        res.summary.max_displacement_mm,
+        res.equilibrium_check.force_error_percent,
+    );
+    assert!(res.equilibrium_check.valid);
+    assert!(
+        res.equilibrium_check.force_error_percent < 0.2,
+        "Expected force_error_percent < 0.2%, got {}",
+        res.equilibrium_check.force_error_percent
+    );
+    assert!(
+        res.solver_info.volume_elements < 40_000,
+        "Expected volume_elements < 40000 with adaptive sheet budget, got {}",
+        res.solver_info.volume_elements
+    );
+    assert!(
+        res.solver_info.runtime_ms < 45_000,
+        "Expected 9-part coffee table solve < 45s, took {} ms",
+        res.solver_info.runtime_ms
+    );
+}
+
+#[test]
+fn verifies_sliver_beveled_curved_frame_meshes_fast_without_timeout() {
+    let vertices_mm = vec![
+        [0.0, 0.0, 0.0],       // 0
+        [24.0, 0.0, 0.0],      // 1
+        [24.0, 430.0, 0.0],    // 2
+        [0.0, 429.85, 0.0],    // 3 chamfered Y corner bottom
+        [0.0, 0.0, 450.0],     // 4
+        [24.0, 0.0, 450.0],    // 5
+        [24.0, 430.0, 450.0],  // 6
+        [0.0, 429.85, 450.0],  // 7 chamfered Y corner top
+        [0.0, 45.0, 45.0],     // 8 hole
+        [24.0, 45.0, 45.0],    // 9
+        [24.0, 385.0, 45.0],   // 10
+        [0.0, 385.0, 45.0],    // 11
+        [0.0, 45.0, 405.0],    // 12
+        [24.0, 45.0, 405.0],   // 13
+        [24.0, 385.0, 405.0],  // 14
+        [0.0, 385.0, 405.0],   // 15
+        [0.0, -0.005, 225.0],  // 16 ultra-thin 0.005 mm sliver vertex on 450 mm edge
+        [0.15, 430.0, 0.0],    // 17 chamfered X corner bottom
+        [0.15, 430.0, 450.0],  // 18 chamfered X corner top
+    ];
+    let triangles = vec![
+        // Bottom z=0 (-Z)
+        [0, 3, 2], [0, 2, 1], [3, 17, 2],
+        // Top z=450 (+Z)
+        [4, 5, 6], [4, 6, 7], [7, 6, 18],
+        // Chamfer strip 0.15 x 450 mm
+        [3, 7, 18], [3, 18, 17],
+        // Back wall y=430 (+Y)
+        [2, 17, 18], [2, 18, 6],
+        // Front wall y=0 (-Y) split at sliver vertex 16
+        [0, 1, 5], [0, 5, 16], [16, 5, 4],
+        // Hole inner walls
+        [8, 9, 10], [8, 10, 11],
+        [9, 8, 12], [9, 12, 13],
+        [13, 12, 15], [13, 15, 14],
+        [10, 14, 15], [10, 15, 11],
+        // Right holed face x=24 (+X)
+        [1, 2, 10], [1, 10, 9],
+        [2, 6, 14], [2, 14, 10],
+        [6, 5, 13], [6, 13, 14],
+        [5, 1, 9], [5, 9, 13],
+        // Left holed face x=0 (-X) + sliver [0, 16, 4]
+        [0, 8, 11], [0, 11, 3],
+        [3, 11, 15], [3, 15, 7],
+        [7, 15, 12], [7, 12, 4],
+        [4, 12, 8], [4, 8, 0],
+        [0, 16, 4],
+    ];
+
+    let input = AnalyzeStressInput {
+        case_id: Some("SLIVER-BEVEL-SIDE-FRAME".to_string()),
+        solver_dir: None,
+        geometry: SurfaceGeometryInput {
+            vertices_mm,
+            triangles,
+            part_name: Some("Sisi kiri bevel".to_string()),
+        },
+        material: wood_material(),
+        constraints: vec![ConstraintInput {
+            id: "fix_bottom".to_string(),
+            constraint_type: "fixed".to_string(),
+            label: Some("Alas Kaki".to_string()),
+            part_id: None,
+            polygon_mm: vec![[0.0, 0.0, 0.0], [24.0, 0.0, 0.0], [24.0, 430.0, 0.0], [0.0, 430.0, 0.0]],
+            holes_mm: vec![],
+            plane_normal: [0.0, 0.0, -1.0],
+            selection_tolerance_mm: 0.5,
+        }],
+        loads: vec![LoadInput {
+            id: "top_push".to_string(),
+            entity_type: "Face".to_string(),
+            label: Some("Sisi Atas".to_string()),
+            part_id: None,
+            force_n: 800.0,
+            direction_vector: [0.0, 0.0, -1.0],
+            segment_mm: None,
+            polygon_mm: Some(vec![[0.0, 0.0, 450.0], [24.0, 0.0, 450.0], [24.0, 430.0, 450.0], [0.0, 430.0, 450.0]]),
+            holes_mm: vec![],
+            plane_normal: Some([0.0, 0.0, 1.0]),
+            selection_tolerance_mm: 0.5,
+        }],
+        gravity: Default::default(),
+        mesh_options: MeshOptionsInput::default(),
+        solver_options: SolverOptionsInput::default(),
+        parts: vec![],
+        joints: vec![],
+        lifetime_options: None,
+    };
+
+    let res = match solve(&dummy_request(Command::AnalyzeStress(Box::new(input)))) {
+        Outcome::Succeeded {
+            result: JobResult::StressAnalysis(r),
+        } => r,
+        other => panic!("Expected sliver-beveled frame to solve cleanly without timeout, got {other:?}"),
+    };
+    println!(
+        "SLIVER BEVEL FRAME: runtime_ms={}, elems={}, disp={:.4}mm, err={:.5}%",
+        res.solver_info.runtime_ms,
+        res.solver_info.volume_elements,
+        res.summary.max_displacement_mm,
+        res.equilibrium_check.force_error_percent,
+    );
+    assert!(res.equilibrium_check.valid);
+    assert!(
+        res.equilibrium_check.force_error_percent < 0.2,
+        "Expected force_error_percent < 0.2%, got {}",
+        res.equilibrium_check.force_error_percent
+    );
+    assert!(
+        res.solver_info.runtime_ms < 20_000,
+        "Expected sliver-beveled frame solve < 20s, took {} ms",
+        res.solver_info.runtime_ms
+    );
+}

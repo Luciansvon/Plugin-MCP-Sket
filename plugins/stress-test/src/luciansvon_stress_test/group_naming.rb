@@ -48,17 +48,23 @@ module Luciansvon
       def collect_selected_parts(model)
         return [] if model.nil? || model.selection.nil? || model.selection.empty?
 
-        selected_pids = {}
+        parts = []
         model.selection.each do |entity|
           next unless valid_part_entity?(entity)
 
-          selected_pids[entity.persistent_id] = true
+          bb = entity.bounds
+          pid = entity.persistent_id
+          parts << {
+            entity: entity,
+            sort_key: [
+              bb.min.x.to_f.round(2),
+              bb.min.y.to_f.round(2),
+              bb.min.z.to_f.round(2),
+              pid
+            ]
+          }
         end
-        return [] if selected_pids.empty?
-
-        collect_parts(model).filter_map do |part|
-          part[:entity] if selected_pids[part[:pid]]
-        end
+        parts.sort_by { |part| part[:sort_key] }.map { |part| part[:entity] }
       end
 
       def valid_part_entity?(entity)

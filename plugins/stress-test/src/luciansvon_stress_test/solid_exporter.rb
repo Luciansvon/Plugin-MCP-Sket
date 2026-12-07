@@ -9,6 +9,7 @@ module Luciansvon
       INCH_TO_MM = 25.4 unless const_defined?(:INCH_TO_MM, false)
       WELD_GRID = 10_000.0 unless const_defined?(:WELD_GRID, false)
       DEFAULT_GAP_TOLERANCE_MM = 1.5 unless const_defined?(:DEFAULT_GAP_TOLERANCE_MM, false)
+      MAX_CONTACT_SAMPLES = 160 unless const_defined?(:MAX_CONTACT_SAMPLES, false)
 
       class ExportError < StandardError
         attr_reader :code
@@ -160,7 +161,27 @@ module Luciansvon
       # Extracts a multi-part assembly from one or more SketchUp Group/ComponentInstance
       # containers by recursively expanding wrappers that have no direct faces into
       # validated watertight leaf solid parts in world millimeter coordinates.
-      def extract_studio_assembly(model:, entities:, assembly_name: nil, target_pid: nil)
+      def extract_studio_assembly(model:, entities:, assembly_name: nil, target_pid: nil, detect_joints: true)
+        leaves = prepare_studio_assembly_leaves(model: model, entities: entities)
+        multi_part = leaves.length > 1
+        part_records = leaves.each_with_index.map do |(leaf_entity, leaf_tx), idx|
+          extract_single_leaf_part(
+            leaf_entity: leaf_entity,
+            leaf_tx: leaf_tx,
+            part_index: idx,
+            multi_part: multi_part
+          )
+        end
+        joints = detect_joints && multi_part ? detect_assembly_joints(parts: part_records.map { |r| r[:part] }) : []
+        finalize_studio_assembly(
+          part_records: part_records,
+          assembly_name: assembly_name,
+          target_pid: target_pid,
+          joints: joints
+        )
+      end
+
+      def prepare_studio_assembly_leaves(model:, entities:)
         containers = entities.is_a?(Array) ? entities.compact : Array(entities).compact
         if containers.empty?
           raise ExportError.new('ERR_INVALID_SOLID', 'Pilih minimal satu Grup atau Komponen solid yang tertutup rapat.')
@@ -176,7 +197,78 @@ module Luciansvon
           raise ExportError.new('ERR_NON_WATERTIGHT_MESH', 'Tidak ditemukan bagian solid tertutup di dalam pilihan.')
         end
 
-        multi_part = leaves.length > 1
+        leaves
+      end
+
+      def extract_single_leaf_part(leaf_entity:, leaf_tx:, part_index:, multi_part:)
+        part_id = "part-#{part_index + 1}"
+        part_name = extract_part_name(leaf_entity)
+        part_pid = leaf_entity.respond_to?(:persistent_id) ? leaf_entity.persistent_id : nil
+
+        p_verts = []
+        p_vlookup = {}
+        p_tris = []
+        p_tri_faces = []
+        p_leaf_lookup = {}
+        p_faces = []
+        p_edges = []
+        p_seen_edges = {}
+
+        collect_geometry(
+          definition_entities(leaf_entity),
+          leaf_tx,
+          p_verts,
+          p_vlookup,
+          p_tris,
+          p_leaf_lookup,
+          pickable_faces: p_faces,
+          pickable_edges: p_edges,
+          seen_edges: p_seen_edges,
+          tri_face_indices: p_tri_faces
+        )
+
+        begin
+          heal_manifold_triangles!(
+            p_verts,
+            p_tris,
+            tri_face_indices: p_tri_faces,
+            pickable_faces: p_faces
+          )
+          validate_closed_manifold!(p_verts, p_tris, pickable_faces: p_faces)
+        rescue ExportError => e
+          raise ExportError.new(e.code, "Bagian \"#{part_name}\": #{e.message}")
+        end
+
+        stamp_pickables_with_part!(
+          p_faces,
+          p_edges,
+          part_id: part_id,
+          part_name: part_name,
+          prefix_ids: multi_part
+        )
+
+        {
+          part_index: part_index,
+          part: {
+            id: part_id,
+            pid: part_pid,
+            name: part_name,
+            dimensions_mm: compute_dimensions_mm(p_verts),
+            bbox_mm: compute_bbox_mm(p_verts),
+            vertex_start: 0,
+            vertex_count: p_verts.length,
+            tri_start: 0,
+            tri_count: p_tris.length,
+            vertices_mm: p_verts,
+            triangles: p_tris,
+            pickable_faces: p_faces,
+            pickable_edges: p_edges
+          }
+        }
+      end
+
+      def finalize_studio_assembly(part_records:, assembly_name: nil, target_pid: nil, joints: [])
+        multi_part = part_records.length > 1
         global_vertices_mm = []
         global_triangles = []
         vertex_part_indices = []
@@ -185,52 +277,12 @@ module Luciansvon
         global_pickable_edges = []
         parts = []
 
-        leaves.each_with_index do |(leaf_entity, leaf_tx), idx|
-          part_id = "part-#{idx + 1}"
-          part_name = extract_part_name(leaf_entity)
-          part_pid = leaf_entity.respond_to?(:persistent_id) ? leaf_entity.persistent_id : nil
-
-          p_verts = []
-          p_vlookup = {}
-          p_tris = []
-          p_tri_faces = []
-          p_leaf_lookup = {}
-          p_faces = []
-          p_edges = []
-          p_seen_edges = {}
-
-          collect_geometry(
-            definition_entities(leaf_entity),
-            leaf_tx,
-            p_verts,
-            p_vlookup,
-            p_tris,
-            p_leaf_lookup,
-            pickable_faces: p_faces,
-            pickable_edges: p_edges,
-            seen_edges: p_seen_edges,
-            tri_face_indices: p_tri_faces
-          )
-
-          begin
-            heal_manifold_triangles!(
-              p_verts,
-              p_tris,
-              tri_face_indices: p_tri_faces,
-              pickable_faces: p_faces
-            )
-            validate_closed_manifold!(p_verts, p_tris, pickable_faces: p_faces)
-          rescue ExportError => e
-            raise ExportError.new(e.code, "Bagian \"#{part_name}\": #{e.message}")
-          end
-
-          stamp_pickables_with_part!(
-            p_faces,
-            p_edges,
-            part_id: part_id,
-            part_name: part_name,
-            prefix_ids: multi_part
-          )
+        part_records.each_with_index do |rec, idx|
+          part = rec.is_a?(Hash) && rec[:part] ? rec[:part] : rec
+          p_verts = part[:vertices_mm] || []
+          p_tris = part[:triangles] || []
+          p_faces = part[:pickable_faces] || []
+          p_edges = part[:pickable_edges] || []
 
           v_offset = global_vertices_mm.length
           t_offset = global_triangles.length
@@ -249,21 +301,12 @@ module Luciansvon
           end
           p_edges.each { |edge| global_pickable_edges << edge }
 
-          parts << {
-            id: part_id,
-            pid: part_pid,
-            name: part_name,
-            dimensions_mm: compute_dimensions_mm(p_verts),
-            bbox_mm: compute_bbox_mm(p_verts),
+          parts << part.merge(
             vertex_start: v_offset,
             vertex_count: p_verts.length,
             tri_start: t_offset,
-            tri_count: p_tris.length,
-            vertices_mm: p_verts,
-            triangles: p_tris,
-            pickable_faces: p_faces,
-            pickable_edges: p_edges
-          }
+            tri_count: p_tris.length
+          )
         end
 
         resolved_name = assembly_name.to_s.strip
@@ -290,7 +333,7 @@ module Luciansvon
           pickable_faces: global_pickable_faces,
           pickable_edges: global_pickable_edges,
           parts: parts,
-          joints: multi_part ? detect_assembly_joints(parts: parts) : []
+          joints: Array(joints)
         }
       end
 
@@ -338,7 +381,8 @@ module Luciansvon
       def extract_assembly_from_snapshot(snapshot:, support_picks:, load_picks:,
                                          part_materials: {}, ignored_part_ids: [],
                                          joint_modes: {}, manual_joints: [],
-                                         gap_tolerance_mm: DEFAULT_GAP_TOLERANCE_MM)
+                                         gap_tolerance_mm: DEFAULT_GAP_TOLERANCE_MM,
+                                         joints: nil, skip_heal: false)
         unless snapshot.is_a?(Hash)
           raise ExportError.new('ERR_INVALID_SOLID', 'Model perakitan Studio belum dimuat.')
         end
@@ -358,11 +402,13 @@ module Luciansvon
         active_parts.each do |part|
           p_verts = part[:vertices_mm]
           p_tris = part[:triangles]
-          begin
-            heal_manifold_triangles!(p_verts, p_tris)
-            validate_closed_manifold!(p_verts, p_tris)
-          rescue ExportError => e
-            raise ExportError.new(e.code, "Bagian \"#{part[:name]}\": #{e.message}")
+          unless skip_heal
+            begin
+              heal_manifold_triangles!(p_verts, p_tris)
+              validate_closed_manifold!(p_verts, p_tris)
+            rescue ExportError => e
+              raise ExportError.new(e.code, "Bagian \"#{part[:name]}\": #{e.message}")
+            end
           end
 
           v_offset = combined_verts.length
@@ -404,17 +450,21 @@ module Luciansvon
           )
         end
 
-        joints = detect_assembly_joints(
-          parts: exported_parts,
-          tolerance_mm: gap_tolerance_mm,
-          ignored_part_ids: ignored_part_ids,
-          joint_modes: joint_modes,
-          manual_joints: manual_joints
-        )
+        resolved_joints = if joints.is_a?(Array)
+                            apply_joint_modes(joints: joints, joint_modes: joint_modes)
+                          else
+                            detect_assembly_joints(
+                              parts: exported_parts,
+                              tolerance_mm: gap_tolerance_mm,
+                              ignored_part_ids: ignored_part_ids,
+                              joint_modes: joint_modes,
+                              manual_joints: manual_joints
+                            )
+                          end
 
         connectivity = check_assembly_connectivity(
           parts: exported_parts,
-          joints: joints,
+          joints: resolved_joints,
           support_picks: resolved_supports,
           load_picks: resolved_loads,
           ignored_part_ids: ignored_part_ids
@@ -428,7 +478,7 @@ module Luciansvon
           vertices_mm: combined_verts,
           triangles: combined_tris,
           parts: exported_parts,
-          joints: joints,
+          joints: resolved_joints,
           supports: resolved_supports,
           loads: resolved_loads,
           support: resolved_supports.first,
@@ -446,6 +496,34 @@ module Luciansvon
         ignored_set = build_id_set(ignored_part_ids)
         modes_hash = joint_modes.is_a?(Hash) ? joint_modes : {}
 
+        _active_parts, part_by_id, candidate_pairs = collect_joint_candidate_pairs(
+          parts: parts,
+          tolerance_mm: tol,
+          ignored_part_ids: ignored_part_ids
+        )
+
+        joints_by_pair = {}
+        candidate_pairs.each do |part_a, part_b|
+          rec = detect_pair_joint(part_a: part_a, part_b: part_b, tol: tol, modes_hash: modes_hash)
+          next if rec.nil?
+
+          joints_by_pair[canonical_pair_key(part_a[:id], part_b[:id])] = rec
+        end
+
+        finalize_assembly_joints(
+          joints_by_pair: joints_by_pair,
+          part_by_id: part_by_id,
+          tol: tol,
+          ignored_set: ignored_set,
+          modes_hash: modes_hash,
+          manual_joints: manual_joints
+        )
+      end
+
+      def collect_joint_candidate_pairs(parts:, tolerance_mm: DEFAULT_GAP_TOLERANCE_MM, ignored_part_ids: [])
+        tol = [tolerance_mm.to_f, 0.0].max
+        ignored_set = build_id_set(ignored_part_ids)
+
         active_parts = Array(parts).filter_map do |raw|
           norm = normalize_part_for_joints(raw)
           next nil if norm.nil? || ignored_set[norm[:id]]
@@ -456,28 +534,35 @@ module Luciansvon
         part_by_id = {}
         active_parts.each { |p| part_by_id[p[:id]] = p }
 
-        joints_by_pair = {}
+        candidate_pairs = []
         active_parts.each_with_index do |part_a, i|
           ((i + 1)...active_parts.length).each do |j|
             part_b = active_parts[j]
             next if aabb_distance(part_a[:bbox_mm], part_b[:bbox_mm]) > tol + 1e-4
 
-            contact = analyze_pair_contact(part_a, part_b, tol, expand_for_manual: false)
-            next if contact.nil?
-
-            pair_key = canonical_pair_key(part_a[:id], part_b[:id])
-            joints_by_pair[pair_key] = build_joint_record(
-              part_a: part_a,
-              part_b: part_b,
-              contact: contact,
-              tol: tol,
-              manual: false,
-              mode_override: nil,
-              modes_hash: modes_hash
-            )
+            candidate_pairs << [part_a, part_b]
           end
         end
 
+        [active_parts, part_by_id, candidate_pairs]
+      end
+
+      def detect_pair_joint(part_a:, part_b:, tol:, modes_hash: {})
+        contact = analyze_pair_contact(part_a, part_b, tol, expand_for_manual: false)
+        return nil if contact.nil?
+
+        build_joint_record(
+          part_a: part_a,
+          part_b: part_b,
+          contact: contact,
+          tol: tol,
+          manual: false,
+          mode_override: nil,
+          modes_hash: modes_hash
+        )
+      end
+
+      def finalize_assembly_joints(joints_by_pair:, part_by_id:, tol:, ignored_set:, modes_hash: {}, manual_joints: [])
         Array(manual_joints).each do |raw_mj|
           next unless raw_mj.is_a?(Hash)
 
@@ -548,6 +633,21 @@ module Luciansvon
           joint.delete(:mode_explicit)
         end
         ordered
+      end
+
+      def apply_joint_modes(joints:, joint_modes: {})
+        modes_hash = joint_modes.is_a?(Hash) ? joint_modes : {}
+        Array(joints).map do |joint|
+          copy = joint.dup
+          copy[:mode] = resolve_joint_mode(
+            joint_id: copy[:id],
+            part_a_id: copy[:part_a_id],
+            part_b_id: copy[:part_b_id],
+            explicit_mode: copy[:manual] ? copy[:mode] : nil,
+            modes_hash: modes_hash
+          )
+          copy
+        end
       end
 
       # Checks assembly structural connectivity via BFS starting from every active
@@ -1763,53 +1863,74 @@ module Luciansvon
         hits = []
         min_dist = Float::INFINITY
         limit = expand_for_manual ? Float::INFINITY : (tol + 1e-4)
+        limit_sq = expand_for_manual ? Float::INFINITY : (limit * limit)
 
         samples_a.each do |pt_a, n_a|
-          best_d = Float::INFINITY
+          px, py, pz = pt_a
+          best_d_sq = limit_sq
           best_q = nil
-          tris_b.each do |q0, q1, q2, _nb|
+          tris_b.each do |q0, q1, q2, _nb, minx, maxx, miny, maxy, minz, maxz|
+            dx = px < minx ? (minx - px) : (px > maxx ? (px - maxx) : 0.0)
+            dy = py < miny ? (miny - py) : (py > maxy ? (py - maxy) : 0.0)
+            dz = pz < minz ? (minz - pz) : (pz > maxz ? (pz - maxz) : 0.0)
+            next if (dx * dx + dy * dy + dz * dz) > best_d_sq
+
             d, q = closest_point_on_triangle(pt_a, q0, q1, q2)
-            if d < best_d
-              best_d = d
+            d_sq = d * d
+            if d_sq <= best_d_sq
+              best_d_sq = d_sq
               best_q = q
             end
           end
+          next unless best_q
+
+          best_d = Math.sqrt(best_d_sq)
           min_dist = best_d if best_d < min_dist
-          next unless best_q && best_d <= limit
+          next unless best_d <= limit
 
           dir_ab = if best_d > 1e-4
-                     normalize_vector([best_q[0] - pt_a[0], best_q[1] - pt_a[1], best_q[2] - pt_a[2]])
+                     normalize_vector([best_q[0] - px, best_q[1] - py, best_q[2] - pz])
                    else
                      n_a
                    end
           hits << {
             dist: best_d,
-            mid: [(pt_a[0] + best_q[0]) * 0.5, (pt_a[1] + best_q[1]) * 0.5, (pt_a[2] + best_q[2]) * 0.5],
+            mid: [(px + best_q[0]) * 0.5, (py + best_q[1]) * 0.5, (pz + best_q[2]) * 0.5],
             normal_ab: dir_ab
           }
         end
 
         samples_b.each do |pt_b, n_b|
-          best_d = Float::INFINITY
+          px, py, pz = pt_b
+          best_d_sq = limit_sq
           best_p = nil
-          tris_a.each do |p0, p1, p2, _na|
+          tris_a.each do |p0, p1, p2, _na, minx, maxx, miny, maxy, minz, maxz|
+            dx = px < minx ? (minx - px) : (px > maxx ? (px - maxx) : 0.0)
+            dy = py < miny ? (miny - py) : (py > maxy ? (py - maxy) : 0.0)
+            dz = pz < minz ? (minz - pz) : (pz > maxz ? (pz - maxz) : 0.0)
+            next if (dx * dx + dy * dy + dz * dz) > best_d_sq
+
             d, p = closest_point_on_triangle(pt_b, p0, p1, p2)
-            if d < best_d
-              best_d = d
+            d_sq = d * d
+            if d_sq <= best_d_sq
+              best_d_sq = d_sq
               best_p = p
             end
           end
+          next unless best_p
+
+          best_d = Math.sqrt(best_d_sq)
           min_dist = best_d if best_d < min_dist
-          next unless best_p && best_d <= limit
+          next unless best_d <= limit
 
           dir_ab = if best_d > 1e-4
-                     normalize_vector([pt_b[0] - best_p[0], pt_b[1] - best_p[1], pt_b[2] - best_p[2]])
+                     normalize_vector([px - best_p[0], py - best_p[1], pz - best_p[2]])
                    else
                      [-n_b[0], -n_b[1], -n_b[2]]
                    end
           hits << {
             dist: best_d,
-            mid: [(best_p[0] + pt_b[0]) * 0.5, (best_p[1] + pt_b[1]) * 0.5, (best_p[2] + pt_b[2]) * 0.5],
+            mid: [(best_p[0] + px) * 0.5, (best_p[1] + py) * 0.5, (best_p[2] + pz) * 0.5],
             normal_ab: dir_ab
           }
         end
@@ -1850,22 +1971,21 @@ module Luciansvon
           p2 = verts[c]
           next unless p0 && p1 && p2
 
+          tx_min = [p0[0], p1[0], p2[0]].min
+          tx_max = [p0[0], p1[0], p2[0]].max
+          ty_min = [p0[1], p1[1], p2[1]].min
+          ty_max = [p0[1], p1[1], p2[1]].max
+          tz_min = [p0[2], p1[2], p2[2]].min
+          tz_max = [p0[2], p1[2], p2[2]].max
+
           if min_b && max_b
-            tx_min = [p0[0], p1[0], p2[0]].min
-            tx_max = [p0[0], p1[0], p2[0]].max
             next if tx_max < min_b[0] || tx_min > max_b[0]
-
-            ty_min = [p0[1], p1[1], p2[1]].min
-            ty_max = [p0[1], p1[1], p2[1]].max
             next if ty_max < min_b[1] || ty_min > max_b[1]
-
-            tz_min = [p0[2], p1[2], p2[2]].min
-            tz_max = [p0[2], p1[2], p2[2]].max
             next if tz_max < min_b[2] || tz_min > max_b[2]
           end
 
           n = compute_triangle_unit_normal(p0, p1, p2)
-          result << [p0, p1, p2, n]
+          result << [p0, p1, p2, n, tx_min, tx_max, ty_min, ty_max, tz_min, tz_max]
         end
         result
       end
@@ -1876,7 +1996,7 @@ module Luciansvon
         seen = {}
         grid_steps = [0.0, 0.25, 0.5, 0.75, 1.0]
 
-        tri_list.each do |p0, p1, p2, n|
+        tri_list.each do |p0, p1, p2, n, tx_min, tx_max, ty_min, ty_max, tz_min, tz_max|
           candidates = [
             p0,
             p1,
@@ -1888,13 +2008,14 @@ module Luciansvon
           ]
 
           # Clip triangle AABB against the overlap region and project a 5x5 grid onto
-          # the triangle plane so large faces touching small parts produce dense interior hits.
-          tri_min = [[p0[0], p1[0], p2[0]].min, [p0[1], p1[1], p2[1]].min, [p0[2], p1[2], p2[2]].min]
-          tri_max = [[p0[0], p1[0], p2[0]].max, [p0[1], p1[1], p2[1]].max, [p0[2], p1[2], p2[2]].max]
+          # large faces so large faces touching small parts produce dense interior hits.
+          tri_min = tx_min ? [tx_min, ty_min, tz_min] : [[p0[0], p1[0], p2[0]].min, [p0[1], p1[1], p2[1]].min, [p0[2], p1[2], p2[2]].min]
+          tri_max = tx_max ? [tx_max, ty_max, tz_max] : [[p0[0], p1[0], p2[0]].max, [p0[1], p1[1], p2[1]].max, [p0[2], p1[2], p2[2]].max]
           c_min = [0, 1, 2].map { |k| [tri_min[k], ov_min[k]].max }
           c_max = [0, 1, 2].map { |k| [tri_max[k], ov_max[k]].min }
 
-          if c_min[0] <= c_max[0] && c_min[1] <= c_max[1] && c_min[2] <= c_max[2]
+          max_span = [c_max[0] - c_min[0], c_max[1] - c_min[1], c_max[2] - c_min[2]].max
+          if max_span > 5.0 && c_min[0] <= c_max[0] && c_min[1] <= c_max[1] && c_min[2] <= c_max[2]
             abs_n = n.map(&:abs)
             dom_axis = abs_n.each_with_index.max_by { |val, _idx| val }[1]
             if abs_n[dom_axis] > 1e-4
@@ -1928,7 +2049,12 @@ module Luciansvon
             samples << [pt, n]
           end
         end
-        samples
+        return samples if samples.length <= MAX_CONTACT_SAMPLES
+
+        stride = (samples.length.to_f / MAX_CONTACT_SAMPLES).ceil
+        downsampled = []
+        samples.each_with_index { |s, idx| downsampled << s if (idx % stride).zero? }
+        downsampled
       end
       private_class_method :sample_points_from_triangles
 

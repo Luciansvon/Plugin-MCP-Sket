@@ -558,6 +558,103 @@ fn part_surface_tris(mesh: &TetMesh, part_idx: usize) -> (Vec<TriGeom>, [f64; 3]
     (tris, bmin, bmax)
 }
 
+struct TriSpatialGrid {
+    inv_cell: f64,
+    cells: HashMap<(i32, i32, i32), Vec<usize>>,
+    oversized: Vec<usize>,
+}
+
+impl TriSpatialGrid {
+    fn cell_coord(&self, v: f64) -> i32 {
+        (v * self.inv_cell).floor().clamp(-100_000.0, 100_000.0) as i32
+    }
+
+    fn build(tris: &[TriGeom], cell_size: f64) -> Self {
+        let cell = cell_size.max(15.0);
+        let inv_cell = 1.0 / cell;
+        let mut cells: HashMap<(i32, i32, i32), Vec<usize>> = HashMap::with_capacity(tris.len());
+        let mut oversized = Vec::new();
+
+        for (idx, t) in tris.iter().enumerate() {
+            let ix0 = (t.aabb_min[0] * inv_cell).floor().clamp(-100_000.0, 100_000.0) as i32;
+            let iy0 = (t.aabb_min[1] * inv_cell).floor().clamp(-100_000.0, 100_000.0) as i32;
+            let iz0 = (t.aabb_min[2] * inv_cell).floor().clamp(-100_000.0, 100_000.0) as i32;
+            let ix1 = (t.aabb_max[0] * inv_cell).floor().clamp(-100_000.0, 100_000.0) as i32;
+            let iy1 = (t.aabb_max[1] * inv_cell).floor().clamp(-100_000.0, 100_000.0) as i32;
+            let iz1 = (t.aabb_max[2] * inv_cell).floor().clamp(-100_000.0, 100_000.0) as i32;
+
+            let span = (ix1 - ix0 + 1) as i64 * (iy1 - iy0 + 1) as i64 * (iz1 - iz0 + 1) as i64;
+            if span <= 0 || span > 64 {
+                oversized.push(idx);
+                continue;
+            }
+            for ix in ix0..=ix1 {
+                for iy in iy0..=iy1 {
+                    for iz in iz0..=iz1 {
+                        cells.entry((ix, iy, iz)).or_default().push(idx);
+                    }
+                }
+            }
+        }
+
+        Self {
+            inv_cell,
+            cells,
+            oversized,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn query_aabb(
+        &self,
+        tris: &[TriGeom],
+        bmin: [f64; 3],
+        bmax: [f64; 3],
+        pad: f64,
+        seen_stamp: &mut [u32],
+        stamp: u32,
+        out: &mut Vec<usize>,
+    ) {
+        out.clear();
+        let ix0 = self.cell_coord(bmin[0] - pad);
+        let iy0 = self.cell_coord(bmin[1] - pad);
+        let iz0 = self.cell_coord(bmin[2] - pad);
+        let ix1 = self.cell_coord(bmax[0] + pad);
+        let iy1 = self.cell_coord(bmax[1] + pad);
+        let iz1 = self.cell_coord(bmax[2] + pad);
+
+        let span = (ix1 - ix0 + 1) as i64 * (iy1 - iy0 + 1) as i64 * (iz1 - iz0 + 1) as i64;
+        if span > 0 && span <= 512 {
+            for ix in ix0..=ix1 {
+                for iy in iy0..=iy1 {
+                    for iz in iz0..=iz1 {
+                        if let Some(bucket) = self.cells.get(&(ix, iy, iz)) {
+                            for &idx in bucket {
+                                if seen_stamp[idx] != stamp {
+                                    seen_stamp[idx] = stamp;
+                                    out.push(idx);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for &idx in &self.oversized {
+                if seen_stamp[idx] != stamp {
+                    seen_stamp[idx] = stamp;
+                    out.push(idx);
+                }
+            }
+        } else {
+            for (idx, d) in tris.iter().enumerate() {
+                if aabb_overlap_with_pad(bmin, bmax, d.aabb_min, d.aabb_max, pad) {
+                    out.push(idx);
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct TriProximity {
     idx: usize,
@@ -569,26 +666,43 @@ struct TriProximity {
 fn compute_proximity(
     src: &[TriGeom],
     dst: &[TriGeom],
+    dst_grid: &TriSpatialGrid,
     dst_bmin: [f64; 3],
     dst_bmax: [f64; 3],
     coarse_pad: f64,
 ) -> Vec<TriProximity> {
     let mut out = Vec::new();
+    let mut seen_stamp = vec![0u32; dst.len()];
+    let mut stamp = 0u32;
+    let mut cand_indices = Vec::new();
+
     for (si, t) in src.iter().enumerate() {
         if !aabb_overlap_with_pad(t.aabb_min, t.aabb_max, dst_bmin, dst_bmax, coarse_pad) {
             continue;
         }
-        let mut cand_dst: Vec<&TriGeom> = dst
-            .iter()
-            .filter(|d| aabb_overlap_with_pad(t.aabb_min, t.aabb_max, d.aabb_min, d.aabb_max, coarse_pad))
-            .collect();
-        if cand_dst.is_empty() {
+        stamp = stamp.wrapping_add(1).max(1);
+        dst_grid.query_aabb(
+            dst,
+            t.aabb_min,
+            t.aabb_max,
+            coarse_pad,
+            &mut seen_stamp,
+            stamp,
+            &mut cand_indices,
+        );
+        if cand_indices.is_empty() {
             continue;
         }
         let mut corner_min = [f64::INFINITY; 3];
         let mut cent_min = f64::INFINITY;
         let mut best_dot = 0.0_f64;
-        for d in cand_dst.drain(..) {
+        let mut any_hit = false;
+        for &di in &cand_indices {
+            let d = &dst[di];
+            if !aabb_overlap_with_pad(t.aabb_min, t.aabb_max, d.aabb_min, d.aabb_max, coarse_pad) {
+                continue;
+            }
+            any_hit = true;
             for (ci, &p) in t.pts.iter().enumerate() {
                 let dsq = point_to_triangle_dist_sq(p, d.pts[0], d.pts[1], d.pts[2]).sqrt();
                 if dsq < corner_min[ci] {
@@ -600,6 +714,9 @@ fn compute_proximity(
                 cent_min = dc;
                 best_dot = dot(t.normal, d.normal);
             }
+        }
+        if !any_hit {
+            continue;
         }
         let min_dist = corner_min
             .iter()
@@ -659,17 +776,37 @@ fn select_mating_indices(
     selected
 }
 
+fn face_touches_fixed(t: &TriGeom, fixed_set: &BTreeSet<usize>) -> bool {
+    !fixed_set.is_empty()
+        && t.corners
+            .iter()
+            .chain(t.mids.iter())
+            .any(|nid| fixed_set.contains(nid))
+}
+
 fn expand_master_faces(
     all_tris: &[TriGeom],
     mating_indices: &[usize],
     mesh_max: f64,
+    fixed_set: &BTreeSet<usize>,
 ) -> Vec<(usize, u8)> {
     let mut face_set = BTreeSet::new();
     let mut m_min = [f64::INFINITY; 3];
     let mut m_max = [f64::NEG_INFINITY; 3];
     let mut avg_n = [0.0_f64; 3];
 
-    for &ti in mating_indices {
+    let non_fixed_mating: Vec<usize> = mating_indices
+        .iter()
+        .copied()
+        .filter(|&ti| !face_touches_fixed(&all_tris[ti], fixed_set))
+        .collect();
+    let seed_indices = if !non_fixed_mating.is_empty() {
+        &non_fixed_mating[..]
+    } else {
+        mating_indices
+    };
+
+    for &ti in seed_indices {
         let t = &all_tris[ti];
         face_set.insert((t.eid, t.face_id));
         avg_n = add(avg_n, t.normal);
@@ -683,12 +820,15 @@ fn expand_master_faces(
 
     let pad = (mesh_max * 1.35).max(15.0);
     let mean_n = normalize(avg_n);
-    let ref_pt = mating_indices
+    let ref_pt = seed_indices
         .first()
         .map(|&i| all_tris[i].centroid)
         .unwrap_or([0.0; 3]);
 
     for t in all_tris {
+        if face_touches_fixed(t, fixed_set) {
+            continue;
+        }
         if !aabb_overlap_with_pad(t.aabb_min, t.aabb_max, m_min, m_max, pad) {
             continue;
         }
@@ -835,7 +975,228 @@ fn filter_nodes_by_mode(
             .collect();
     }
 
+    // Guard against nearly collinear 3+ node hinges in Knockdown/Bracket modes.
+    if chosen.len() >= 3 && chosen.len() < nodes_with_dist.len() {
+        let pts: Vec<[f64; 3]> = chosen
+            .iter()
+            .filter_map(|nid| mesh.node_coords.get(nid).copied())
+            .collect();
+        if pts.len() >= 3 {
+            let p0 = pts[0];
+            let mut p1 = p0;
+            let mut max_d1 = 0.0_f64;
+            for &pt in &pts[1..] {
+                let d1 = norm(sub(pt, p0));
+                if d1 > max_d1 {
+                    max_d1 = d1;
+                    p1 = pt;
+                }
+            }
+            if max_d1 > 1e-6 {
+                let axis = sub(p1, p0);
+                let max_perp = pts
+                    .iter()
+                    .map(|&pt| norm(cross(sub(pt, p0), axis)) / max_d1)
+                    .fold(0.0_f64, f64::max);
+                let collinear_thresh = (max_d1 * 0.02).max(0.5);
+                if max_perp < collinear_thresh {
+                    let chosen_set: HashSet<usize> = chosen.iter().copied().collect();
+                    let min_perp_target = (max_d1 * 0.05).max(1.0);
+                    let mut best_fallback: Option<(usize, f64)> = None;
+                    let mut picked_noncollinear: Option<usize> = None;
+                    for &(cand_nid, _) in &nodes_with_dist {
+                        if chosen_set.contains(&cand_nid) {
+                            continue;
+                        }
+                        let Some(&pc) = mesh.node_coords.get(&cand_nid) else {
+                            continue;
+                        };
+                        let perp = norm(cross(sub(pc, p0), axis)) / max_d1;
+                        if perp >= min_perp_target {
+                            picked_noncollinear = Some(cand_nid);
+                            break;
+                        }
+                        if best_fallback.is_none_or(|(_, bp)| perp > bp) {
+                            best_fallback = Some((cand_nid, perp));
+                        }
+                    }
+                    if let Some(nid) = picked_noncollinear
+                        .or_else(|| best_fallback.filter(|&(_, bp)| bp > max_perp * 1.5).map(|(n, _)| n))
+                    {
+                        chosen.push(nid);
+                    }
+                }
+            }
+        }
+    }
+
     chosen
+}
+
+fn can_reach(dir_adj: &[Vec<usize>], start: usize, target: usize) -> bool {
+    if start == target {
+        return true;
+    }
+    let mut visited = vec![false; dir_adj.len()];
+    let mut queue = VecDeque::new();
+    visited[start] = true;
+    queue.push_back(start);
+    while let Some(cur) = queue.pop_front() {
+        for &next in &dir_adj[cur] {
+            if next == target {
+                return true;
+            }
+            if !visited[next] {
+                visited[next] = true;
+                queue.push_back(next);
+            }
+        }
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_build_tie_orientation(
+    slave_candidates: &[usize],
+    slave_cent: [f64; 3],
+    slave_bmin: [f64; 3],
+    slave_bmax: [f64; 3],
+    master_all_tris: &[TriGeom],
+    master_grid: &TriSpatialGrid,
+    master_tri_idx_map: &HashMap<(usize, u8), usize>,
+    master_mating: &[usize],
+    mesh: &TetMesh,
+    mode: JointMode,
+    contact_pts_shifted: &[[f64; 3]],
+    base_tie_tol: f64,
+    fixed_set: &BTreeSet<usize>,
+    joint_id: &str,
+) -> (Vec<usize>, Vec<(usize, u8)>, f64, bool, Option<String>) {
+    let mut slave_nodes = filter_nodes_by_mode(
+        slave_candidates,
+        mesh,
+        mode,
+        contact_pts_shifted,
+        slave_cent,
+        slave_bmin,
+        slave_bmax,
+        mesh.mesh_size_max_mm,
+    );
+    if slave_nodes.is_empty() {
+        return (Vec::new(), Vec::new(), base_tie_tol, false, None);
+    }
+
+    let mut master_faces = expand_master_faces(
+        master_all_tris,
+        master_mating,
+        mesh.mesh_size_max_mm,
+        fixed_set,
+    );
+    let mut tie_tol = base_tie_tol;
+    let mut extra_warn = None;
+
+    let mut seen_stamp = vec![0u32; master_all_tris.len()];
+    let mut stamp = 0u32;
+    let mut cand_tris = Vec::new();
+
+    let mut master_face_set: HashSet<(usize, u8)> = master_faces.iter().copied().collect();
+    let mut dist_to_master = |nid: usize, face_set: &HashSet<(usize, u8)>, tol_pad: f64| -> f64 {
+        let Some(&p) = mesh.node_coords.get(&nid) else {
+            return f64::INFINITY;
+        };
+        stamp = stamp.wrapping_add(1).max(1);
+        master_grid.query_aabb(
+            master_all_tris,
+            p,
+            p,
+            tol_pad,
+            &mut seen_stamp,
+            stamp,
+            &mut cand_tris,
+        );
+        let mut best = f64::INFINITY;
+        for &ti in &cand_tris {
+            let t = &master_all_tris[ti];
+            if face_set.contains(&(t.eid, t.face_id)) {
+                let d = point_to_triangle_dist_sq(p, t.pts[0], t.pts[1], t.pts[2]).sqrt();
+                if d < best {
+                    best = d;
+                }
+            }
+        }
+        if !best.is_finite() {
+            for key in face_set {
+                if let Some(&ti) = master_tri_idx_map.get(key) {
+                    let t = &master_all_tris[ti];
+                    let d = point_to_triangle_dist_sq(p, t.pts[0], t.pts[1], t.pts[2]).sqrt();
+                    if d < best {
+                        best = d;
+                    }
+                }
+            }
+        }
+        best
+    };
+
+    let mut matched_slaves: Vec<usize> = slave_nodes
+        .iter()
+        .copied()
+        .filter(|&nid| dist_to_master(nid, &master_face_set, tie_tol * 1.2) <= tie_tol * 0.98)
+        .collect();
+
+    if matched_slaves.len() < 3.min(slave_nodes.len()) {
+        let pad = (mesh.mesh_size_max_mm * 1.8).max(20.0);
+        let mut expanded_faces: Vec<(usize, u8)> = master_all_tris
+            .iter()
+            .filter(|t| {
+                !face_touches_fixed(t, fixed_set)
+                    && aabb_overlap_with_pad(t.aabb_min, t.aabb_max, slave_bmin, slave_bmax, pad)
+            })
+            .map(|t| (t.eid, t.face_id))
+            .collect();
+        if expanded_faces.is_empty() {
+            expanded_faces = master_all_tris
+                .iter()
+                .filter(|t| {
+                    aabb_overlap_with_pad(t.aabb_min, t.aabb_max, slave_bmin, slave_bmax, pad)
+                })
+                .map(|t| (t.eid, t.face_id))
+                .collect();
+        }
+        if !expanded_faces.is_empty() {
+            master_faces = expanded_faces;
+            master_face_set = master_faces.iter().copied().collect();
+        }
+        let max_needed = slave_nodes
+            .iter()
+            .map(|&nid| dist_to_master(nid, &master_face_set, pad + tie_tol))
+            .filter(|d| d.is_finite())
+            .fold(0.0_f64, f64::max);
+        if max_needed.is_finite() && max_needed > 0.0 {
+            let new_tol = (max_needed + 1.0).max(tie_tol);
+            if new_tol > tie_tol {
+                extra_warn = Some(format!(
+                    "Toleransi sambungan '{}' disesuaikan ke {:.2} mm agar simpul tepi terikat sempurna.",
+                    joint_id, new_tol
+                ));
+                tie_tol = new_tol;
+            }
+        }
+        matched_slaves = slave_nodes
+            .drain(..)
+            .filter(|&nid| {
+                dist_to_master(nid, &master_face_set, tie_tol * 1.2) <= tie_tol * 0.98
+            })
+            .collect();
+    }
+
+    let touches_nfix = master_faces.iter().any(|key| {
+        master_tri_idx_map
+            .get(key)
+            .is_some_and(|&ti| face_touches_fixed(&master_all_tris[ti], fixed_set))
+    });
+
+    (matched_slaves, master_faces, tie_tol, touches_nfix, extra_warn)
 }
 
 pub fn build_tie_pairs(
@@ -849,14 +1210,68 @@ pub fn build_tie_pairs(
     let mut ties = Vec::new();
     let mut warnings = assembly.joint_warnings.clone();
 
-    let part_tris: Vec<(Vec<TriGeom>, [f64; 3], [f64; 3])> = (0..assembly.parts.len())
+    let part_count = assembly.parts.len();
+    let part_tris: Vec<(Vec<TriGeom>, [f64; 3], [f64; 3])> = (0..part_count)
         .map(|idx| part_surface_tris(mesh, idx))
         .collect();
+    let part_grids: Vec<TriSpatialGrid> = part_tris
+        .iter()
+        .map(|(tris, _, _)| TriSpatialGrid::build(tris, 30.0))
+        .collect();
+    let part_tri_idx_maps: Vec<HashMap<(usize, u8), usize>> = part_tris
+        .iter()
+        .map(|(tris, _, _)| {
+            tris.iter()
+                .enumerate()
+                .map(|(ti, t)| ((t.eid, t.face_id), ti))
+                .collect()
+        })
+        .collect();
+    let part_areas: Vec<f64> = part_tris
+        .iter()
+        .map(|(tris, _, _)| tris.iter().map(|t| t.area).sum())
+        .collect();
 
-    let mut active_adj: Vec<Vec<usize>> = vec![Vec::new(); assembly.parts.len()];
+    // Compute shortest hop distance from constrained (ground-supported) parts for acyclic tie ordering.
+    let mut full_adj: Vec<Vec<usize>> = vec![Vec::new(); part_count];
+    for joint in joints {
+        if let (Some(&ia), Some(&ib)) = (
+            assembly.part_index_by_id.get(&joint.part_a_id),
+            assembly.part_index_by_id.get(&joint.part_b_id),
+        ) && ia != ib
+        {
+            full_adj[ia].push(ib);
+            full_adj[ib].push(ia);
+        }
+    }
+    let mut part_depth = vec![usize::MAX; part_count];
+    let mut depth_q = VecDeque::new();
+    for (idx, &is_fixed) in assembly.constrained_parts.iter().enumerate() {
+        if is_fixed {
+            part_depth[idx] = 0;
+            depth_q.push_back(idx);
+        }
+    }
+    while let Some(cur) = depth_q.pop_front() {
+        let next_d = part_depth[cur] + 1;
+        for &nxt in &full_adj[cur] {
+            if next_d < part_depth[nxt] {
+                part_depth[nxt] = next_d;
+                depth_q.push_back(nxt);
+            }
+        }
+    }
 
+    // Rank parts: constrained / lower depth / larger area => lower rank (preferred MASTER anchor).
+    let part_rank_cmp = |a: usize, b: usize| -> std::cmp::Ordering {
+        part_depth[a]
+            .cmp(&part_depth[b])
+            .then_with(|| part_areas[b].total_cmp(&part_areas[a]))
+            .then_with(|| a.cmp(&b))
+    };
+
+    let mut ordered_joints: Vec<(usize, &JointInput, usize, usize)> = Vec::with_capacity(joints.len());
     for (j_idx, joint) in joints.iter().enumerate() {
-        let mode = JointMode::parse(&joint.mode)?;
         let (Some(&pa_idx), Some(&pb_idx)) = (
             assembly.part_index_by_id.get(&joint.part_a_id),
             assembly.part_index_by_id.get(&joint.part_b_id),
@@ -866,6 +1281,21 @@ pub fn build_tie_pairs(
         if pa_idx == pb_idx {
             continue;
         }
+        ordered_joints.push((j_idx, joint, pa_idx, pb_idx));
+    }
+    ordered_joints.sort_by(|&(ja, _, a1, b1), &(jb, _, a2, b2)| {
+        let (lo1, hi1) = if part_rank_cmp(a1, b1).is_le() { (a1, b1) } else { (b1, a1) };
+        let (lo2, hi2) = if part_rank_cmp(a2, b2).is_le() { (a2, b2) } else { (b2, a2) };
+        part_rank_cmp(lo1, lo2)
+            .then_with(|| part_rank_cmp(hi1, hi2))
+            .then_with(|| ja.cmp(&jb))
+    });
+
+    let mut active_adj: Vec<Vec<usize>> = vec![Vec::new(); part_count];
+    let mut dir_adj: Vec<Vec<usize>> = vec![Vec::new(); part_count];
+
+    for (j_idx, joint, pa_idx, pb_idx) in ordered_joints {
+        let mode = JointMode::parse(&joint.mode)?;
 
         let (tris_a, bmin_a, bmax_a) = &part_tris[pa_idx];
         let (tris_b, bmin_b, bmax_b) = &part_tris[pb_idx];
@@ -878,12 +1308,40 @@ pub fn build_tie_pairs(
             + mesh.mesh_size_max_mm * 0.45;
         let mut search_pad = (nominal_tol + 15.0).max(25.0);
 
-        let mut prox_a = compute_proximity(tris_a, tris_b, *bmin_b, *bmax_b, search_pad);
-        let mut prox_b = compute_proximity(tris_b, tris_a, *bmin_a, *bmax_a, search_pad);
+        let mut prox_a = compute_proximity(
+            tris_a,
+            tris_b,
+            &part_grids[pb_idx],
+            *bmin_b,
+            *bmax_b,
+            search_pad,
+        );
+        let mut prox_b = compute_proximity(
+            tris_b,
+            tris_a,
+            &part_grids[pa_idx],
+            *bmin_a,
+            *bmax_a,
+            search_pad,
+        );
         if prox_a.is_empty() || prox_b.is_empty() {
             search_pad = 60.0;
-            prox_a = compute_proximity(tris_a, tris_b, *bmin_b, *bmax_b, search_pad);
-            prox_b = compute_proximity(tris_b, tris_a, *bmin_a, *bmax_a, search_pad);
+            prox_a = compute_proximity(
+                tris_a,
+                tris_b,
+                &part_grids[pb_idx],
+                *bmin_b,
+                *bmax_b,
+                search_pad,
+            );
+            prox_b = compute_proximity(
+                tris_b,
+                tris_a,
+                &part_grids[pa_idx],
+                *bmin_a,
+                *bmax_a,
+                search_pad,
+            );
         }
 
         let min_gap_a = prox_a
@@ -936,9 +1394,9 @@ pub fn build_tie_pairs(
             continue;
         }
 
-        let (elig_a, area_a, cent_a, mmin_a, mmax_a) =
+        let (elig_a, _area_a, cent_a, mmin_a, mmax_a) =
             contact_patch_nodes(tris_a, &mating_a, mesh, &fixed_set, &used_slaves);
-        let (elig_b, area_b, cent_b, mmin_b, mmax_b) =
+        let (elig_b, _area_b, cent_b, mmin_b, mmax_b) =
             contact_patch_nodes(tris_b, &mating_b, mesh, &fixed_set, &used_slaves);
 
         if elig_a.is_empty() && elig_b.is_empty() {
@@ -949,109 +1407,113 @@ pub fn build_tie_pairs(
             continue;
         }
 
-        // Prefer smaller contact patch as SLAVE (TYPE=NODE) and larger surface as MASTER (TYPE=ELEMENT).
-        // When areas are near equal, prefer non-constrained part as SLAVE.
-        let prefer_a_slave = if (area_a - area_b).abs() <= area_a.max(area_b) * 0.05 {
-            !assembly.constrained_parts[pa_idx] || assembly.constrained_parts[pb_idx]
-        } else {
-            area_a <= area_b
-        };
-
-        let a_is_slave = if prefer_a_slave {
-            elig_a.len() >= 3 || elig_b.is_empty()
-        } else {
-            elig_b.len() < 3 && !elig_a.is_empty()
-        };
-
         let contact_pts_shifted: Vec<[f64; 3]> = joint
             .contact_points_mm
             .iter()
             .map(|p| sub(*p, assembly.assembly_origin_mm))
             .collect();
+        let base_tie_tol =
+            (gap_base + joint.tolerance_mm.max(0.25) + mesh.mesh_size_max_mm * 0.45).max(1.5);
 
-        let (
-            slave_candidates,
-            slave_cent,
-            slave_bmin,
-            slave_bmax,
-            master_all_tris,
-            master_mating,
-        ) = if a_is_slave {
-            (elig_a, cent_a, mmin_a, mmax_a, tris_b, &mating_b)
+        // Prefer higher-rank part as SLAVE (pointing toward support root) to guarantee a DAG.
+        let a_higher_rank = part_rank_cmp(pa_idx, pb_idx).is_gt();
+        let primary_a_slave = if a_higher_rank {
+            elig_a.len() >= 3 || elig_b.is_empty()
         } else {
-            (elig_b, cent_b, mmin_b, mmax_b, tris_a, &mating_a)
+            elig_b.len() < 3 && !elig_a.is_empty()
+        };
+        let secondary_a_slave = !primary_a_slave;
+
+        let build_for = |a_is_slave: bool| {
+            if a_is_slave {
+                try_build_tie_orientation(
+                    &elig_a,
+                    cent_a,
+                    mmin_a,
+                    mmax_a,
+                    tris_b,
+                    &part_grids[pb_idx],
+                    &part_tri_idx_maps[pb_idx],
+                    &mating_b,
+                    mesh,
+                    mode,
+                    &contact_pts_shifted,
+                    base_tie_tol,
+                    &fixed_set,
+                    &joint.id,
+                )
+            } else {
+                try_build_tie_orientation(
+                    &elig_b,
+                    cent_b,
+                    mmin_b,
+                    mmax_b,
+                    tris_a,
+                    &part_grids[pa_idx],
+                    &part_tri_idx_maps[pa_idx],
+                    &mating_a,
+                    mesh,
+                    mode,
+                    &contact_pts_shifted,
+                    base_tie_tol,
+                    &fixed_set,
+                    &joint.id,
+                )
+            }
         };
 
-        let mut slave_nodes = filter_nodes_by_mode(
-            &slave_candidates,
-            mesh,
-            mode,
-            &contact_pts_shifted,
-            slave_cent,
-            slave_bmin,
-            slave_bmax,
-            mesh.mesh_size_max_mm,
-        );
+        let orient_parts = |a_is_slave: bool| -> (usize, usize) {
+            if a_is_slave {
+                (pa_idx, pb_idx)
+            } else {
+                (pb_idx, pa_idx)
+            }
+        };
 
-        let mut master_faces =
-            expand_master_faces(master_all_tris, master_mating, mesh.mesh_size_max_mm);
-        let mut tie_tol = (gap_base + joint.tolerance_mm.max(0.25) + mesh.mesh_size_max_mm * 0.45)
-            .max(1.5);
+        let (p_slave, p_master) = orient_parts(primary_a_slave);
+        let p_acyclic = !can_reach(&dir_adj, p_master, p_slave);
+        let (s_slave, s_master) = orient_parts(secondary_a_slave);
+        let s_acyclic = !can_reach(&dir_adj, s_master, s_slave);
 
-        // Verify every chosen slave node actually lies within tie_tol of selected master triangles.
-        let master_tri_map: HashMap<(usize, u8), &TriGeom> = master_all_tris
-            .iter()
-            .map(|t| ((t.eid, t.face_id), t))
-            .collect();
-        let dist_to_master = |nid: usize, faces: &[(usize, u8)]| -> f64 {
-            let Some(&p) = mesh.node_coords.get(&nid) else {
-                return f64::INFINITY;
+        let mut chosen = if p_acyclic {
+            Some((p_slave, p_master, build_for(primary_a_slave)))
+        } else {
+            None
+        };
+
+        let should_try_flip = s_acyclic
+            && match &chosen {
+                None => true,
+                Some((_, _, res)) => res.0.len() < 3 || res.3,
             };
-            faces
-                .iter()
-                .filter_map(|key| master_tri_map.get(key))
-                .map(|t| point_to_triangle_dist_sq(p, t.pts[0], t.pts[1], t.pts[2]).sqrt())
-                .fold(f64::INFINITY, f64::min)
-        };
 
-        let mut matched_slaves: Vec<usize> = slave_nodes
-            .iter()
-            .copied()
-            .filter(|&nid| dist_to_master(nid, &master_faces) <= tie_tol * 0.98)
-            .collect();
-
-        if matched_slaves.len() < 3.min(slave_nodes.len()) {
-            // Nearest-element surface fallback: expand master faces around slave bbox and adjust tie tolerance.
-            let pad = (mesh.mesh_size_max_mm * 1.8).max(20.0);
-            let expanded_faces: Vec<(usize, u8)> = master_all_tris
-                .iter()
-                .filter(|t| aabb_overlap_with_pad(t.aabb_min, t.aabb_max, slave_bmin, slave_bmax, pad))
-                .map(|t| (t.eid, t.face_id))
-                .collect();
-            if !expanded_faces.is_empty() {
-                master_faces = expanded_faces;
-            }
-            let max_needed = slave_nodes
-                .iter()
-                .map(|&nid| dist_to_master(nid, &master_faces))
-                .filter(|d| d.is_finite())
-                .fold(0.0_f64, f64::max);
-            if max_needed.is_finite() && max_needed > 0.0 {
-                let new_tol = (max_needed + 1.0).max(tie_tol);
-                if new_tol > tie_tol {
-                    warnings.push(format!(
-                        "Toleransi sambungan '{}' disesuaikan ke {:.2} mm agar simpul tepi terikat sempurna.",
-                        joint.id, new_tol
-                    ));
-                    tie_tol = new_tol;
+        if should_try_flip {
+            let flipped = build_for(secondary_a_slave);
+            let use_flip = match &chosen {
+                None => !flipped.0.is_empty(),
+                Some((_, _, prim)) => {
+                    (!flipped.3 && prim.3 && flipped.0.len() >= 3.min(prim.0.len().max(3)))
+                        || (prim.0.len() < 3 && flipped.0.len() > prim.0.len() && !flipped.3)
                 }
+            };
+            if use_flip {
+                chosen = Some((s_slave, s_master, flipped));
             }
-            matched_slaves = slave_nodes
-                .drain(..)
-                .filter(|&nid| dist_to_master(nid, &master_faces) <= tie_tol * 0.98)
-                .collect();
         }
 
+        let Some((slave_part, master_part, (matched_slaves, master_faces, tie_tol, _touches_nfix, warn_opt))) =
+            chosen
+        else {
+            warnings.push(format!(
+                "Sambungan '{}' dilewati karena berpotensi membentuk rantai melingkar.",
+                joint.id
+            ));
+            continue;
+        };
+
+        if let Some(w) = warn_opt {
+            warnings.push(w);
+        }
         if matched_slaves.is_empty() || master_faces.is_empty() {
             continue;
         }
@@ -1061,6 +1523,7 @@ pub fn build_tie_pairs(
         }
         active_adj[pa_idx].push(pb_idx);
         active_adj[pb_idx].push(pa_idx);
+        dir_adj[slave_part].push(master_part);
 
         ties.push(TiePair {
             name: format!("TIE_{j_idx}"),
