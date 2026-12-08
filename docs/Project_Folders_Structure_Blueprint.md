@@ -1,6 +1,6 @@
 # Struktur repo SketchUp MCP
 
-Buka folder `Plugin-MCP-Sket` untuk mengembangkan Hub dan ketujuh pengaya. Semua kode dilacak dari Git root yang sama. Tiap komponen menghasilkan RBZ sendiri sesuai aturan loader dan folder Ruby SketchUp. [Persyaratan ekstensi SketchUp](https://ruby.sketchup.com/file.extension_requirements.html)
+Buka folder `Plugin-MCP-Sket` untuk mengembangkan Hub dan kedelapan pengaya. Semua kode dilacak dari Git root yang sama. Tiap komponen menghasilkan RBZ sendiri sesuai aturan loader dan folder Ruby SketchUp. [Persyaratan ekstensi SketchUp](https://ruby.sketchup.com/file.extension_requirements.html)
 
 ```text
 Plugin-MCP-Sket/
