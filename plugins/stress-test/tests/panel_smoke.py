@@ -505,6 +505,27 @@ def build_three_sided_plate_surface_mesh(
     }
 
 
+def build_two_part_joint_failure_surface_mesh() -> dict:
+    v0, t0 = _make_box(0.0, 0.0, 0.0, 60.0, 200.0, 200.0, 0)
+    v1, t1 = _make_box(60.0, 0.0, 60.0, 180.0, 200.0, 140.0, len(v0))
+    verts = v0 + v1
+    tris = t0 + t1
+    disps = [[0.0, 0.0, 0.0] if v[0] <= 60.0 else [0.35, 0.0, -0.10] for v in verts]
+    vm = [1.05 if i < len(v0) else 1.65 for i in range(len(verts))]
+    dmag = [0.0 if v[0] <= 60.0 else 0.36 for v in verts]
+    sf = [85.0 if i < len(v0) else 54.0 for i in range(len(verts))]
+    part_indices = [0] * len(v0) + [1] * len(v1)
+    return {
+        "vertex_count": len(verts),
+        "triangle_count": len(tris),
+        "vertices_undeformed_mm": verts,
+        "displacements_mm": disps,
+        "triangles": tris,
+        "vertex_part_indices": part_indices,
+        "vertex_scalars": {"von_mises_mpa": vm, "displacement_mm": dmag, "safety_factor": sf},
+    }
+
+
 BASE_PAYLOAD = {
     "ok": True,
     "badge_text": "papan-test · 1381×994×20 mm",
@@ -1591,6 +1612,251 @@ def run_stale_invalidation_unit_hint_and_exports_flow(browser) -> None:
     ctx.close()
 
 
+def run_joint_failure_separation_flow(browser) -> None:
+    """Verify joint_failure (safe boards + failed joint) renders joint separation HUD, metrics, and fresh HUD pill reset."""
+    ctx = browser.new_context(viewport={"width": 1220, "height": 780}, color_scheme="light")
+    page = ctx.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
+
+    page.add_init_script(HOST_SCRIPT)
+    page.goto(PANEL.as_uri())
+    page.wait_for_function("() => Boolean(window.StressTestPanel && window.StressTestPanel.render)")
+
+    surf_mesh = build_two_part_joint_failure_surface_mesh()
+    v0, t0 = _make_box(0.0, 0.0, 0.0, 60.0, 200.0, 200.0, 0)
+    v1, t1 = _make_box(60.0, 0.0, 60.0, 180.0, 200.0, 140.0, len(v0))
+    cad_mesh = {
+        "source": "sketchup",
+        "part_name": "Rak Dinding",
+        "target_pid": 950,
+        "dimensions_mm": {"panjang": 180.0, "lebar": 200.0, "tebal": 200.0},
+        "vertices_mm": v0 + v1,
+        "triangles": t0 + t1,
+        "pickable_faces": [],
+        "pickable_edges": [],
+        "parts": [
+            {"part_id": "wall_board", "name": "Papan Samping", "material_id": "kayu_jati", "ignored": False, "color": "#4f8df5", "tri_start": 0, "tri_count": len(t0)},
+            {"part_id": "shelf_board", "name": "Papan Rak Tebal", "material_id": "kayu_jati", "ignored": False, "color": "#38bdf8", "tri_start": len(t0), "tri_count": len(t1)},
+        ],
+    }
+
+    base = json.loads(json.dumps(BASE_PAYLOAD))
+    base["solver"] = {"available": True, "gmsh_version": "4.15.2", "ccx_version": "2.24", "installing": False}
+    base["studio"] = {
+        "has_model": True,
+        "is_assembly": True,
+        "source": "sketchup",
+        "model_version": 31,
+        "part_name": "Rak Dinding",
+        "target_pid": 950,
+        "panjang_mm": 180.0,
+        "lebar_mm": 200.0,
+        "tebal_mm": 200.0,
+        "parts": cad_mesh["parts"],
+        "joints": [
+            {
+                "joint_id": "joint_kd_single",
+                "part_a_id": "shelf_board",
+                "part_b_id": "wall_board",
+                "part_a_name": "Papan Rak Tebal",
+                "part_b_name": "Papan Samping",
+                "gap_mm": 0.0,
+                "mode": "knockdown",
+                "is_manual": False,
+                "contact_points_mm": [[60.0, 100.0, 100.0]],
+            }
+        ],
+        "mesh": cad_mesh,
+    }
+    base["setup"]["force_kg"] = 150.0
+    base["setup"]["force_display_text"] = "150"
+    base["setup"]["force_n"] = 1470.9975
+    base["setup"]["total_force_kg"] = 150.0
+    base["setup"]["total_force_n"] = 1470.9975
+
+    # Seed previous safe result scrubbed to 0% so hudStatusPill shows AMAN / 0 kg before fresh run
+    prev_safe = json.loads(json.dumps(base))
+    prev_safe["analysis"] = {
+        "state": "succeeded",
+        "result_id": 30,
+        "setup_snapshot": {"total_force_n": 98.0665, "total_force_kg": 10.0, "load_direction": "+X", "material_name": "Kayu Jati"},
+        "overlay": {"has_result": True, "visible": False, "metric": "von_mises_mpa", "scale_mode": "auto", "load_factor": 1.0, "playing": False},
+        "surface_mesh": surf_mesh,
+        "result": {
+            "summary": {
+                "max_von_mises_mpa": 0.2,
+                "max_displacement_mm": 0.05,
+                "min_displacement_z_mm": -0.01,
+                "min_safety_factor": 15.0,
+                "safety_factor_limit_mpa": 90.0,
+                "status_aman": "AMAN",
+                "min_joint_safety_factor": 4.0,
+            },
+            "parts_summary": [
+                {"id": "wall_board", "name": "Papan Samping", "material_name": "Kayu Jati", "max_von_mises_mpa": 0.15, "max_displacement_mm": 0.01, "min_safety_factor": 15.0, "status_aman": "AMAN"},
+                {"id": "shelf_board", "name": "Papan Rak Tebal", "material_name": "Kayu Jati", "max_von_mises_mpa": 0.20, "max_displacement_mm": 0.05, "min_safety_factor": 15.0, "status_aman": "AMAN"},
+            ],
+            "solver_info": {"element_type": "C3D10", "runtime_ms": 500},
+            "equilibrium_check": {"force_error_percent": 0.001, "valid": True},
+            "fracture": {"available": False, "mode": "none", "failure_cause": "none", "label_required": "Ilustrasi retak", "failure_zone_triangle_indices": []},
+            "legend": {"metrics": {"von_mises_mpa": {"title": "Tegangan Von Mises", "unit": "MPa", "min": 0.0, "max": 0.2}}},
+        },
+    }
+    page.evaluate(f"window.StressTestPanel.render({json.dumps(prev_safe)})")
+    page.wait_for_timeout(120)
+    page.locator("#sim-slider").fill("0")
+    page.locator("#sim-slider").dispatch_event("input")
+    expect(page.locator("#hud-status-pill")).to_contain_text("AMAN")
+    expect(page.locator("#hud-metrics-pill")).to_contain_text("0 kg")
+
+    # Simulate analysis running -> fresh joint_failure result arriving
+    running_payload = json.loads(json.dumps(base))
+    running_payload["analysis"] = {
+        "state": "running",
+        "status_text": "Menghitung kekuatan struktur...",
+        "error": None,
+        "result_id": None,
+        "result": None,
+        "surface_mesh": None,
+        "overlay": {"has_result": False, "visible": False, "metric": "von_mises_mpa", "scale_mode": "auto", "load_factor": 1.0, "playing": False},
+    }
+    page.evaluate(f"window.StressTestPanel.render({json.dumps(running_payload)})")
+    expect(page.locator("#viewport-import-overlay")).to_be_visible()
+
+    jf_payload = json.loads(json.dumps(base))
+    jf_payload["analysis"] = {
+        "state": "succeeded",
+        "status_text": None,
+        "error": None,
+        "stale": False,
+        "setup_snapshot": {"total_force_n": 1470.9975, "total_force_kg": 150.0, "load_direction": "+X", "material_name": "Kayu Jati"},
+        "result_id": 31,
+        "overlay": {"has_result": True, "visible": False, "metric": "von_mises_mpa", "scale_mode": "auto", "load_factor": 1.0, "playing": False},
+        "surface_mesh": surf_mesh,
+        "result": {
+            "summary": {
+                "max_von_mises_mpa": 1.65,
+                "max_displacement_mm": 0.36,
+                "min_displacement_z_mm": -0.10,
+                "min_safety_factor": 0.42,
+                "safety_factor_limit_mpa": 90.0,
+                "status_aman": "KRITIS",
+                "min_joint_safety_factor": 0.42,
+                "recommended_deformation_scale": 10.0,
+            },
+            "parts_summary": [
+                {"id": "wall_board", "name": "Papan Samping", "material_name": "Kayu Jati", "max_von_mises_mpa": 1.05, "max_displacement_mm": 0.02, "min_safety_factor": 85.0, "safety_factor_limit_mpa": 90.0, "status_aman": "AMAN"},
+                {"id": "shelf_board", "name": "Papan Rak Tebal", "material_name": "Kayu Jati", "max_von_mises_mpa": 1.65, "max_displacement_mm": 0.36, "min_safety_factor": 54.0, "safety_factor_limit_mpa": 90.0, "status_aman": "AMAN"},
+            ],
+            "solver_info": {"element_type": "C3D10", "runtime_ms": 1100},
+            "equilibrium_check": {"force_error_percent": 0.002, "valid": True},
+            "joint_warnings": ["Sambungan 'joint_kd_single' berisiko tercabut/lepas pada pengikat (SF sambungan 0.42x < 1.0)."],
+            "fracture": {
+                "available": True,
+                "mode": "joint_separation",
+                "failure_cause": "joint_failure",
+                "is_illustrative": True,
+                "label_required": "Ilustrasi sambungan lepas",
+                "critical_load_percent": 42.0,
+                "critical_load_ratio": 0.42,
+                "is_large_deflection_capped": False,
+                "recommended_visual_cap_scale": 10.0,
+                "crack_origin_mm": None,
+                "crack_plane_normal": None,
+                "hinge_axis": None,
+                "detached_side_displacement_dir": [1.0, 0.0, 0.0],
+                "fracture_style": "joint_separation",
+                "critical_part_index": 1,
+                "failure_zone_triangle_indices": [],
+                "crack_segments_mm": [],
+                "joint_failures": [
+                    {
+                        "joint_id": "joint_kd_single",
+                        "part_a_index": 1,
+                        "part_b_index": 0,
+                        "detached_part_index": 1,
+                        "joint_sf": 0.42,
+                        "pull_force_n": 1200.0,
+                        "shear_force_n": 40.0,
+                        "contact_center_mm": [60.0, 100.0, 100.0],
+                        "contact_normal": [1.0, 0.0, 0.0],
+                        "separation_dir": [1.0, 0.0, 0.0],
+                        "is_fully_detached": False,
+                        "fastener_points_mm": [[60.0, 100.0, 100.0]],
+                        "contact_outline_segments_mm": [
+                            [[60.0, 0.0, 60.0], [60.0, 200.0, 60.0]],
+                            [[60.0, 200.0, 60.0], [60.0, 200.0, 140.0]],
+                            [[60.0, 200.0, 140.0], [60.0, 0.0, 140.0]],
+                            [[60.0, 0.0, 140.0], [60.0, 0.0, 60.0]],
+                        ],
+                    }
+                ],
+            },
+            "legend": {
+                "metrics": {
+                    "von_mises_mpa": {"title": "Tegangan Von Mises", "unit": "MPa", "min": 0.1, "max": 1.65},
+                    "displacement_mm": {"title": "Lendutan Total", "unit": "mm", "min": 0.0, "max": 0.36},
+                    "safety_factor": {"title": "Faktor Keamanan", "unit": "×", "min": 0.42, "max": 15.0},
+                }
+            },
+        },
+    }
+    page.evaluate(f"window.StressTestPanel.render({json.dumps(jf_payload)})")
+    page.wait_for_timeout(150)
+
+    expect(page.locator("#viewport-import-overlay")).to_be_hidden()
+    expect(page.locator("#pane-step-3")).to_be_visible()
+    expect(page.locator("#result-verdict-badge")).to_have_text("⚠ TIDAK KUAT — SAMBUNGAN BERISIKO LEPAS")
+    expect(page.locator("#hud-crack-pill")).to_be_visible()
+    expect(page.locator("#hud-crack-pill")).to_have_text("⚠ Ilustrasi sambungan lepas")
+    expect(page.locator("#hud-status-pill")).to_be_visible()
+    expect(page.locator("#hud-status-pill")).to_contain_text("TIDAK KUAT")
+    status_pill_text = page.locator("#hud-status-pill").inner_text()
+    assert "AMAN" not in status_pill_text, f"Stale AMAN left in hudStatusPill: {status_pill_text}"
+    metrics_pill_text = page.locator("#hud-metrics-pill").inner_text()
+    assert not metrics_pill_text.startswith("0 kg") and "150 kg" in metrics_pill_text, (
+        f"Stale 0 kg or missing 150 kg in hudMetricsPill: {metrics_pill_text}"
+    )
+    assert "Visual ×" in metrics_pill_text, f"Expected 'Visual ×' in hudMetricsPill when recommendedScale > 1.25: {metrics_pill_text}"
+
+    vp_metrics = page.evaluate("window.StressTestPanel.getViewportMetrics()")
+    assert vp_metrics.get("fractureStyle") == "joint_separation", f"Expected fractureStyle=='joint_separation', got {vp_metrics}"
+    assert vp_metrics.get("fractureSplitActive") is False, f"Expected fractureSplitActive==False when is_fully_detached==False, got {vp_metrics}"
+
+    # Verify scrubbing to 0% hides joint marker HUD and scrubbing back to 100% restores it (split remains False)
+    page.locator("#sim-slider").fill("0")
+    page.locator("#sim-slider").dispatch_event("input")
+    expect(page.locator("#hud-crack-pill")).to_be_hidden()
+    assert page.evaluate("window.StressTestPanel.getViewportMetrics().fractureSplitActive") is False
+
+    page.locator("#sim-slider").fill("100")
+    page.locator("#sim-slider").dispatch_event("input")
+    page.wait_for_timeout(80)
+    expect(page.locator("#hud-crack-pill")).to_be_visible()
+    expect(page.locator("#hud-crack-pill")).to_have_text("⚠ Ilustrasi sambungan lepas")
+    assert page.evaluate("window.StressTestPanel.getViewportMetrics().fractureSplitActive") is False
+
+    # Case 2: is_fully_detached == True -> isFractureSplitActive() == True with joint_separation style
+    jf_detached_payload = json.loads(json.dumps(jf_payload))
+    jf_detached_payload["analysis"]["result_id"] = 32
+    jf_detached_payload["analysis"]["result"]["fracture"]["joint_failures"][0]["is_fully_detached"] = True
+    page.evaluate(f"window.StressTestPanel.render({json.dumps(jf_detached_payload)})")
+    page.wait_for_timeout(150)
+
+    expect(page.locator("#result-verdict-badge")).to_have_text("⚠ TIDAK KUAT — SAMBUNGAN BERISIKO LEPAS")
+    expect(page.locator("#hud-crack-pill")).to_be_visible()
+    expect(page.locator("#hud-crack-pill")).to_have_text("⚠ Ilustrasi sambungan lepas")
+    vp_metrics_detached = page.evaluate("window.StressTestPanel.getViewportMetrics()")
+    assert vp_metrics_detached.get("fractureStyle") == "joint_separation", f"Expected fractureStyle=='joint_separation', got {vp_metrics_detached}"
+    assert vp_metrics_detached.get("fractureSplitActive") is True, f"Expected fractureSplitActive==True when is_fully_detached==True, got {vp_metrics_detached}"
+
+    page.screenshot(path=str(ARTIFACTS / "studio-v060-1220-joint-separation.png"))
+    assert not errors, f"Console/page errors in joint_failure flow: {errors}"
+    ctx.close()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--browser", help="Path to Chromium or Edge executable")
@@ -1609,6 +1875,7 @@ def main() -> None:
             run_assembly_overload_fracture_and_timeline_flow(browser)
             run_center_vfold_plate_flow(browser)
             run_stale_invalidation_unit_hint_and_exports_flow(browser)
+            run_joint_failure_separation_flow(browser)
         finally:
             browser.close()
     print("STRESSTEST_PANEL_SMOKE_OK")

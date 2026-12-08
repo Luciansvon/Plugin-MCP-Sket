@@ -395,10 +395,30 @@ pub struct CrackSegment {
     pub part_index: usize,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct JointFailureDetail {
+    pub joint_id: String,
+    pub part_a_index: usize,
+    pub part_b_index: usize,
+    pub detached_part_index: usize,
+    pub joint_sf: f64,
+    pub pull_force_n: f64,
+    pub shear_force_n: f64,
+    pub contact_center_mm: [f64; 3],
+    pub contact_normal: [f64; 3],
+    pub separation_dir: [f64; 3],
+    pub is_fully_detached: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fastener_points_mm: Vec<[f64; 3]>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub contact_outline_segments_mm: Vec<[[f64; 3]; 2]>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct FractureStatus {
     pub available: bool,
     pub mode: &'static str,
+    pub failure_cause: &'static str,
     pub is_illustrative: bool,
     pub label_required: &'static str,
     pub critical_load_percent: f64,
@@ -423,6 +443,8 @@ pub struct FractureStatus {
     pub critical_part_index: Option<usize>,
     pub failure_zone_triangle_indices: Vec<usize>,
     pub crack_segments_mm: Vec<CrackSegment>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub joint_failures: Vec<JointFailureDetail>,
 }
 
 #[derive(Debug, Serialize)]

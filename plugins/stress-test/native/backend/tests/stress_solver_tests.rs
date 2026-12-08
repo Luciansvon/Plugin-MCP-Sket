@@ -2480,3 +2480,309 @@ fn evaluates_tempered_glass_using_rankine_tensile_criterion_and_matches_nominal_
         "Expected nominal_safety_factor ({nom}) to also flag < 1.0 on overloaded glass"
     );
 }
+
+#[test]
+fn verifies_joint_failure_with_safe_boards_reports_joint_separation() {
+    // Dua papan tebal & kuat (Kayu Jati, tebal 80 mm) sehingga kedua part aman secara material (status_aman == "AMAN"),
+    // tetapi sambungan knockdown 1 pengikat (contact_points_mm.len() == 1 -> fastener_count = 1)
+    // menerima tarik/geser > kapasitas 500 N sehingga joint_sf < 1.0.
+    let strong_wood = MaterialInput {
+        id: "kayu_jati".to_string(),
+        name: "Kayu Jati (Teak)".to_string(),
+        elastic_modulus_mpa: 12_000.0,
+        poisson_ratio: 0.35,
+        bending_strength_mpa: 90.0,
+        density_kg_m3: Some(650.0),
+        category: Some("solid_wood".to_string()),
+        ..Default::default()
+    };
+
+    let parts = vec![
+        AssemblyPartInput {
+            id: "wall_board".to_string(),
+            name: "Papan Samping".to_string(),
+            geometry: make_box_geometry(60.0, 200.0, 200.0, [0.0, 0.0, 0.0]),
+            material: strong_wood.clone(),
+        },
+        AssemblyPartInput {
+            id: "shelf_board".to_string(),
+            name: "Papan Rak Tebal".to_string(),
+            geometry: make_box_geometry(120.0, 200.0, 80.0, [60.0, 0.0, 60.0]),
+            material: strong_wood,
+        },
+    ];
+
+    let input = AnalyzeStressInput {
+        case_id: Some("JOINT-FAIL-SAFE-BOARDS".to_string()),
+        solver_dir: None,
+        geometry: SurfaceGeometryInput::default(),
+        material: MaterialInput::default(),
+        constraints: vec![ConstraintInput {
+            id: "fix_wall_left".to_string(),
+            constraint_type: "fixed".to_string(),
+            label: Some("Tumpuan Papan Samping".to_string()),
+            part_id: Some("wall_board".to_string()),
+            polygon_mm: vec![
+                [0.0, 0.0, 0.0],
+                [0.0, 200.0, 0.0],
+                [0.0, 200.0, 200.0],
+                [0.0, 0.0, 200.0],
+            ],
+            holes_mm: vec![],
+            plane_normal: [-1.0, 0.0, 0.0],
+            selection_tolerance_mm: 0.5,
+        }],
+        loads: vec![LoadInput {
+            id: "pull_shelf_end".to_string(),
+            entity_type: "Face".to_string(),
+            label: Some("Beban Tarik Papan".to_string()),
+            part_id: Some("shelf_board".to_string()),
+            force_n: 1200.0,
+            direction_vector: [1.0, 0.0, 0.0],
+            segment_mm: None,
+            polygon_mm: Some(vec![
+                [180.0, 0.0, 60.0],
+                [180.0, 200.0, 60.0],
+                [180.0, 200.0, 140.0],
+                [180.0, 0.0, 140.0],
+            ]),
+            holes_mm: vec![],
+            plane_normal: Some([1.0, 0.0, 0.0]),
+            selection_tolerance_mm: 0.5,
+        }],
+        gravity: Default::default(),
+        mesh_options: MeshOptionsInput::default(),
+        solver_options: SolverOptionsInput::default(),
+        parts,
+        joints: vec![JointInput {
+            id: "joint_kd_single".to_string(),
+            part_a_id: "shelf_board".to_string(),
+            part_b_id: "wall_board".to_string(),
+            mode: "knockdown".to_string(),
+            contact_points_mm: vec![[60.0, 100.0, 100.0]],
+            contact_normal: Some([1.0, 0.0, 0.0]),
+            area_mm2: Some(200.0 * 80.0),
+            gap_mm: Some(0.0),
+            tolerance_mm: 1.5,
+        }],
+        lifetime_options: None,
+    };
+
+    let res = match solve(&dummy_request(Command::AnalyzeStress(Box::new(input)))) {
+        Outcome::Succeeded {
+            result: JobResult::StressAnalysis(r),
+        } => r,
+        other => panic!("Expected safe-boards joint failure solve to succeed, got {other:?}"),
+    };
+
+    println!(
+        "JOINT FAIL SAFE BOARDS: min_sf={:.3}, joint_sf={:?}, cause={}, mode={}, style={:?}, label={}, parts={:?}",
+        res.summary.min_safety_factor,
+        res.summary.min_joint_safety_factor,
+        res.fracture.failure_cause,
+        res.fracture.mode,
+        res.fracture.fracture_style,
+        res.fracture.label_required,
+        res.parts_summary
+            .iter()
+            .map(|p| (p.id.as_str(), p.min_safety_factor, p.status_aman))
+            .collect::<Vec<_>>()
+    );
+
+    assert!(
+        res.summary.min_safety_factor < 1.0,
+        "Expected overall min_safety_factor < 1.0, got {}",
+        res.summary.min_safety_factor
+    );
+    assert_eq!(res.parts_summary.len(), 2);
+    assert!(
+        res.parts_summary
+            .iter()
+            .all(|p| p.min_safety_factor >= 1.0 && p.status_aman == "AMAN"),
+        "Expected all parts to remain AMAN with SF >= 1.0, got {:?}",
+        res.parts_summary
+    );
+    assert!(res.fracture.available);
+    assert_eq!(res.fracture.failure_cause, "joint_failure");
+    assert_eq!(res.fracture.mode, "joint_separation");
+    assert_eq!(
+        res.fracture.fracture_style.as_deref(),
+        Some("joint_separation")
+    );
+    assert_eq!(res.fracture.label_required, "Ilustrasi sambungan lepas");
+    assert!(res.fracture.crack_origin_mm.is_none());
+    assert!(res.fracture.crack_plane_normal.is_none());
+    assert!(!res.fracture.joint_failures.is_empty());
+    for jf in &res.fracture.joint_failures {
+        assert!(jf.joint_sf < 1.0);
+        assert!(
+            jf.is_fully_detached,
+            "Expected 2-board single-joint failure to mark is_fully_detached = true for {}",
+            jf.joint_id
+        );
+        assert!(
+            !jf.fastener_points_mm.is_empty(),
+            "Expected fastener_points_mm for joint {}",
+            jf.joint_id
+        );
+        assert!(
+            !jf.contact_outline_segments_mm.is_empty(),
+            "Expected contact_outline_segments_mm for joint {}",
+            jf.joint_id
+        );
+    }
+    assert!(
+        res.fracture.crack_segments_mm.is_empty(),
+        "Expected crack_segments_mm to be empty on joint_failure, got {:?}",
+        res.fracture.crack_segments_mm
+    );
+}
+
+#[test]
+fn verifies_three_part_partial_joint_failure_keeps_part_attached() {
+    let strong_wood = MaterialInput {
+        id: "kayu_jati".to_string(),
+        name: "Kayu Jati (Teak)".to_string(),
+        elastic_modulus_mpa: 12_000.0,
+        poisson_ratio: 0.35,
+        bending_strength_mpa: 90.0,
+        density_kg_m3: Some(650.0),
+        category: Some("solid_wood".to_string()),
+        ..Default::default()
+    };
+
+    let parts = vec![
+        AssemblyPartInput {
+            id: "wall_left".to_string(),
+            name: "Dinding Kiri".to_string(),
+            geometry: make_box_geometry(40.0, 120.0, 120.0, [0.0, 0.0, 0.0]),
+            material: strong_wood.clone(),
+        },
+        AssemblyPartInput {
+            id: "wall_right".to_string(),
+            name: "Dinding Kanan".to_string(),
+            geometry: make_box_geometry(40.0, 120.0, 120.0, [160.0, 0.0, 0.0]),
+            material: strong_wood.clone(),
+        },
+        AssemblyPartInput {
+            id: "bridge_board".to_string(),
+            name: "Papan Jembatan".to_string(),
+            geometry: make_box_geometry(120.0, 120.0, 40.0, [40.0, 0.0, 40.0]),
+            material: strong_wood,
+        },
+    ];
+
+    let input = AnalyzeStressInput {
+        case_id: Some("JOINT-PARTIAL-3PART".to_string()),
+        solver_dir: None,
+        geometry: SurfaceGeometryInput::default(),
+        material: MaterialInput::default(),
+        constraints: vec![
+            ConstraintInput {
+                id: "fix_left".to_string(),
+                constraint_type: "fixed".to_string(),
+                label: Some("Tumpuan Kiri".to_string()),
+                part_id: Some("wall_left".to_string()),
+                polygon_mm: vec![
+                    [0.0, 0.0, 0.0],
+                    [0.0, 120.0, 0.0],
+                    [0.0, 120.0, 120.0],
+                    [0.0, 0.0, 120.0],
+                ],
+                holes_mm: vec![],
+                plane_normal: [-1.0, 0.0, 0.0],
+                selection_tolerance_mm: 0.5,
+            },
+            ConstraintInput {
+                id: "fix_right".to_string(),
+                constraint_type: "fixed".to_string(),
+                label: Some("Tumpuan Kanan".to_string()),
+                part_id: Some("wall_right".to_string()),
+                polygon_mm: vec![
+                    [200.0, 0.0, 0.0],
+                    [200.0, 120.0, 0.0],
+                    [200.0, 120.0, 120.0],
+                    [200.0, 0.0, 120.0],
+                ],
+                holes_mm: vec![],
+                plane_normal: [1.0, 0.0, 0.0],
+                selection_tolerance_mm: 0.5,
+            },
+        ],
+        loads: vec![LoadInput {
+            id: "push_left_half".to_string(),
+            entity_type: "Face".to_string(),
+            label: Some("Beban Sisi Kiri".to_string()),
+            part_id: Some("bridge_board".to_string()),
+            force_n: 2200.0,
+            direction_vector: [0.0, 0.0, -1.0],
+            segment_mm: None,
+            polygon_mm: Some(vec![
+                [40.0, 0.0, 80.0],
+                [160.0, 0.0, 80.0],
+                [160.0, 120.0, 80.0],
+                [40.0, 120.0, 80.0],
+            ]),
+            holes_mm: vec![],
+            plane_normal: Some([0.0, 0.0, 1.0]),
+            selection_tolerance_mm: 0.5,
+        }],
+        gravity: Default::default(),
+        mesh_options: MeshOptionsInput::default(),
+        solver_options: SolverOptionsInput::default(),
+        parts,
+        joints: vec![
+            JointInput {
+                id: "joint_left_kd".to_string(),
+                part_a_id: "bridge_board".to_string(),
+                part_b_id: "wall_left".to_string(),
+                mode: "knockdown".to_string(),
+                contact_points_mm: vec![[40.0, 60.0, 60.0]],
+                contact_normal: Some([1.0, 0.0, 0.0]),
+                area_mm2: Some(120.0 * 40.0),
+                gap_mm: Some(0.0),
+                tolerance_mm: 1.5,
+            },
+            JointInput {
+                id: "joint_right_bonded".to_string(),
+                part_a_id: "bridge_board".to_string(),
+                part_b_id: "wall_right".to_string(),
+                mode: "bonded".to_string(),
+                contact_points_mm: vec![[160.0, 60.0, 60.0]],
+                contact_normal: Some([-1.0, 0.0, 0.0]),
+                area_mm2: Some(120.0 * 40.0),
+                gap_mm: Some(0.0),
+                tolerance_mm: 1.5,
+            },
+        ],
+        lifetime_options: None,
+    };
+
+    let res = match solve(&dummy_request(Command::AnalyzeStress(Box::new(input)))) {
+        Outcome::Succeeded {
+            result: JobResult::StressAnalysis(r),
+        } => r,
+        other => panic!("Expected 3-part partial joint failure solve to succeed, got {other:?}"),
+    };
+
+    assert!(res.summary.min_safety_factor < 1.0);
+    assert!(
+        res.parts_summary
+            .iter()
+            .all(|p| p.min_safety_factor >= 1.0 && p.status_aman == "AMAN"),
+        "Expected all 3 parts AMAN, got {:?}",
+        res.parts_summary
+    );
+    assert_eq!(res.fracture.failure_cause, "joint_failure");
+    assert_eq!(res.fracture.mode, "joint_separation");
+    assert!(res.fracture.crack_segments_mm.is_empty());
+    assert_eq!(res.fracture.joint_failures.len(), 1);
+    let jf = &res.fracture.joint_failures[0];
+    assert_eq!(jf.joint_id, "joint_left_kd");
+    assert!(
+        !jf.is_fully_detached,
+        "Expected bridge_board to remain attached via joint_right_bonded"
+    );
+    assert!(!jf.fastener_points_mm.is_empty());
+    assert!(!jf.contact_outline_segments_mm.is_empty());
+}

@@ -2,8 +2,8 @@ use crate::JobError;
 use crate::assembly::{JointMode, PreparedAssembly, TiePair, build_tie_pairs};
 use crate::contract::{
     AnalysisResult, AnalyzeStressInput, CrackSegment, EquilibriumCheck, FractureStatus,
-    LegendMetricRange, LegendSpec, MarkerPositions, MaterialInput, PartResultSummary,
-    ScalarSeries, SolverInfo, SummaryMetrics, SurfaceMeshResult, UnitsSpec,
+    JointFailureDetail, LegendMetricRange, LegendSpec, MarkerPositions, MaterialInput,
+    PartResultSummary, ScalarSeries, SolverInfo, SummaryMetrics, SurfaceMeshResult, UnitsSpec,
 };
 use crate::geometry::{
     PlaneMatcher, ValidatedSolid, add, barycentric_coords_3d, compute_triangle_crack_chord,
@@ -13,7 +13,7 @@ use crate::geometry::{
 use crate::lifetime::compute_lifetime_summary;
 use crate::mesher::TetMesh;
 use crate::process_util::run_with_timeout;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::Write as FmtWrite;
 use std::fs;
 use std::path::Path;
@@ -1023,16 +1023,247 @@ fn parse_dat_buckling_factor(dat_path: &Path, load_scale: f64) -> Option<f64> {
     }
 }
 
+struct JointEvalResult {
+    min_joint_sf: Option<f64>,
+    warnings: Vec<String>,
+    failed_joints: Vec<JointFailureDetail>,
+}
+
+/// Computes which parts remain connected to any fixed part through strong (`joint_sf >= 1.0`) ties.
+fn compute_reachable_from_fixed(
+    part_count: usize,
+    fixed_parts: &[bool],
+    strong_edges: &[(usize, usize)],
+    ties: &[TiePair],
+    part_max_disp: &[f64],
+) -> Vec<bool> {
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); part_count];
+    for &(a, b) in strong_edges {
+        if a < part_count && b < part_count {
+            adj[a].push(b);
+            adj[b].push(a);
+        }
+    }
+
+    let mut reachable = vec![false; part_count];
+    let mut queue = VecDeque::new();
+    for (p_idx, &is_fixed) in fixed_parts.iter().enumerate() {
+        if is_fixed && p_idx < part_count {
+            reachable[p_idx] = true;
+            queue.push_back(p_idx);
+        }
+    }
+
+    if queue.is_empty()
+        && let Some(seed_tie) = ties.iter().min_by(|a, b| {
+            let da = part_max_disp
+                .get(a.part_a_idx)
+                .copied()
+                .unwrap_or(f64::INFINITY);
+            let db = part_max_disp
+                .get(b.part_a_idx)
+                .copied()
+                .unwrap_or(f64::INFINITY);
+            da.total_cmp(&db)
+        })
+        && seed_tie.part_a_idx < part_count
+    {
+        reachable[seed_tie.part_a_idx] = true;
+        queue.push_back(seed_tie.part_a_idx);
+    }
+
+    while let Some(curr) = queue.pop_front() {
+        for &nbr in &adj[curr] {
+            if !reachable[nbr] {
+                reachable[nbr] = true;
+                queue.push_back(nbr);
+            }
+        }
+    }
+
+    reachable
+}
+
+/// Selects evenly distributed fastener positions on the joint contact patch via farthest-point sampling.
+fn sample_fastener_points(
+    slave_pts: &[[f64; 3]],
+    contact_center_mm: [f64; 3],
+    mode: JointMode,
+    fastener_count: usize,
+) -> Vec<[f64; 3]> {
+    if slave_pts.is_empty() {
+        return Vec::new();
+    }
+    let target_k = if mode == JointMode::Bonded {
+        4
+    } else {
+        fastener_count.clamp(1, 12)
+    };
+
+    let first_idx = slave_pts
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| {
+            let da = sub(**a, contact_center_mm);
+            let db = sub(**b, contact_center_mm);
+            dot(da, da).total_cmp(&dot(db, db))
+        })
+        .map(|(i, _)| i)
+        .unwrap_or(0);
+
+    let mut selected = Vec::with_capacity(target_k.min(slave_pts.len()));
+    selected.push(slave_pts[first_idx]);
+    let mut min_dist_sq: Vec<f64> = slave_pts
+        .iter()
+        .map(|&p| {
+            let d = sub(p, slave_pts[first_idx]);
+            dot(d, d)
+        })
+        .collect();
+
+    while selected.len() < target_k {
+        let Some((next_idx, &best_dsq)) = min_dist_sq
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a.total_cmp(b))
+        else {
+            break;
+        };
+        if best_dsq <= 1e-4 {
+            break;
+        }
+        let chosen = slave_pts[next_idx];
+        selected.push(chosen);
+        for (i, &p) in slave_pts.iter().enumerate() {
+            let d = sub(p, chosen);
+            let dsq = dot(d, d);
+            if dsq < min_dist_sq[i] {
+                min_dist_sq[i] = dsq;
+            }
+        }
+    }
+
+    selected
+        .into_iter()
+        .map(|p| [round_to(p[0], 2), round_to(p[1], 2), round_to(p[2], 2)])
+        .collect()
+}
+
+/// Builds a clean contact outline (4-edge rectangle, 1D line, or small cross) on the joint plane.
+fn build_contact_outline_segments(
+    slave_pts: &[[f64; 3]],
+    contact_normal: [f64; 3],
+    contact_center_mm: [f64; 3],
+) -> Vec<[[f64; 3]; 2]> {
+    let n = normalize(contact_normal).unwrap_or([0.0, 0.0, 1.0]);
+    let ref_ax = if n[0].abs() < 0.8 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let u = normalize(cross(n, ref_ax)).unwrap_or([1.0, 0.0, 0.0]);
+    let v = normalize(cross(n, u)).unwrap_or([0.0, 1.0, 0.0]);
+
+    let round2 = |p: [f64; 3]| [round_to(p[0], 2), round_to(p[1], 2), round_to(p[2], 2)];
+    let pt_uvn = |su: f64, sv: f64, sn: f64| add(add(scale(u, su), scale(v, sv)), scale(n, sn));
+
+    if slave_pts.is_empty() {
+        return vec![
+            [
+                round2(sub(contact_center_mm, scale(u, 6.0))),
+                round2(add(contact_center_mm, scale(u, 6.0))),
+            ],
+            [
+                round2(sub(contact_center_mm, scale(v, 6.0))),
+                round2(add(contact_center_mm, scale(v, 6.0))),
+            ],
+        ];
+    }
+
+    let mut min_u = f64::INFINITY;
+    let mut max_u = f64::NEG_INFINITY;
+    let mut min_v = f64::INFINITY;
+    let mut max_v = f64::NEG_INFINITY;
+    let mut sum_n = 0.0_f64;
+
+    for &pt in slave_pts {
+        let pu = dot(pt, u);
+        let pv = dot(pt, v);
+        let pn = dot(pt, n);
+        min_u = min_u.min(pu);
+        max_u = max_u.max(pu);
+        min_v = min_v.min(pv);
+        max_v = max_v.max(pv);
+        sum_n += pn;
+    }
+
+    let mean_n = sum_n / (slave_pts.len() as f64);
+    let span_u = max_u - min_u;
+    let span_v = max_v - min_v;
+
+    if span_u >= 2.0 && span_v >= 2.0 {
+        let c00 = round2(pt_uvn(min_u, min_v, mean_n));
+        let c10 = round2(pt_uvn(max_u, min_v, mean_n));
+        let c11 = round2(pt_uvn(max_u, max_v, mean_n));
+        let c01 = round2(pt_uvn(min_u, max_v, mean_n));
+        vec![[c00, c10], [c10, c11], [c11, c01], [c01, c00]]
+    } else if span_u >= 2.0 {
+        let mid_v = 0.5 * (min_v + max_v);
+        vec![[
+            round2(pt_uvn(min_u, mid_v, mean_n)),
+            round2(pt_uvn(max_u, mid_v, mean_n)),
+        ]]
+    } else if span_v >= 2.0 {
+        let mid_u = 0.5 * (min_u + max_u);
+        vec![[
+            round2(pt_uvn(mid_u, min_v, mean_n)),
+            round2(pt_uvn(mid_u, max_v, mean_n)),
+        ]]
+    } else {
+        vec![
+            [
+                round2(sub(contact_center_mm, scale(u, 6.0))),
+                round2(add(contact_center_mm, scale(u, 6.0))),
+            ],
+            [
+                round2(sub(contact_center_mm, scale(v, 6.0))),
+                round2(add(contact_center_mm, scale(v, 6.0))),
+            ],
+        ]
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn evaluate_joints_from_stress(
     ties: &[TiePair],
     parts: &[PartContext],
     stress_tensors: &HashMap<usize, [f64; 6]>,
-) -> (Option<f64>, Vec<String>) {
+    mesh: &TetMesh,
+    origin_mm: [f64; 3],
+    fixed_nodes: &[usize],
+    part_max_disp: &[f64],
+    part_max_disp_vec: &[[f64; 3]],
+    max_disp: f64,
+    max_disp_vec: [f64; 3],
+    part_bbox_min: &[[f64; 3]],
+    part_bbox_max: &[[f64; 3]],
+) -> JointEvalResult {
     let mut min_joint_sf = f64::INFINITY;
     let mut warnings = Vec::new();
     let mut evaluated_any = false;
+    let mut failed_entries: Vec<(usize, f64, JointFailureDetail)> = Vec::new();
+    let mut strong_edges: Vec<(usize, usize)> = Vec::new();
 
-    for tie in ties {
+    let mut fixed_parts = vec![false; parts.len()];
+    for &nid in fixed_nodes {
+        if let Some(&p_idx) = mesh.node_part_indices.get(&nid)
+            && p_idx < fixed_parts.len()
+        {
+            fixed_parts[p_idx] = true;
+        }
+    }
+
+    for (tie_idx, tie) in ties.iter().enumerate() {
         let n = normalize(tie.contact_normal).unwrap_or([0.0, 0.0, 1.0]);
         let mut sig_n_pos_sum = 0.0_f64;
         let mut tau_sum = 0.0_f64;
@@ -1101,18 +1332,176 @@ fn evaluate_joints_from_stress(
                 "Sambungan '{}' ({} <-> {}) berisiko tercabut/lepas pada pengikat (SF sambungan {:.2}x < 1.0; tarik {:.0} N, geser {:.0} N). Tambah pengikat atau gunakan siku penyangga.",
                 tie.joint_id, pa.name, pb.name, joint_sf, f_pull_n, f_shear_n
             ));
-        } else if joint_sf < 1.5 {
-            warnings.push(format!(
-                "Cadangan kekuatan sambungan '{}' ({} <-> {}) tipis (SF sambungan {:.2}x; tarik {:.0} N, geser {:.0} N).",
-                tie.joint_id, pa.name, pb.name, joint_sf, f_pull_n, f_shear_n
-            ));
+
+            let mut slave_pts: Vec<[f64; 3]> = tie
+                .slave_nodes
+                .iter()
+                .filter_map(|nid| mesh.node_coords.get(nid).map(|&c| add(c, origin_mm)))
+                .collect();
+            let contact_center_mm = if !slave_pts.is_empty() {
+                let c_sum = slave_pts.iter().copied().fold([0.0_f64; 3], add);
+                scale(c_sum, 1.0 / slave_pts.len() as f64)
+            } else {
+                let mut mid = [0.0_f64; 3];
+                for (ax, mid_ax) in mid.iter_mut().enumerate() {
+                    let lo_a = part_bbox_min
+                        .get(tie.part_a_idx)
+                        .map_or(f64::INFINITY, |b| b[ax]);
+                    let hi_a = part_bbox_max
+                        .get(tie.part_a_idx)
+                        .map_or(f64::NEG_INFINITY, |b| b[ax]);
+                    let lo_b = part_bbox_min
+                        .get(tie.part_b_idx)
+                        .map_or(f64::INFINITY, |b| b[ax]);
+                    let hi_b = part_bbox_max
+                        .get(tie.part_b_idx)
+                        .map_or(f64::NEG_INFINITY, |b| b[ax]);
+                    let ov_lo = lo_a.max(lo_b);
+                    let ov_hi = hi_a.min(hi_b);
+                    if ov_lo.is_finite() && ov_hi.is_finite() {
+                        *mid_ax = 0.5 * (ov_lo + ov_hi);
+                    }
+                }
+                slave_pts.push(mid);
+                mid
+            };
+
+            let a_fixed = fixed_parts.get(tie.part_a_idx).copied().unwrap_or(false);
+            let b_fixed = fixed_parts.get(tie.part_b_idx).copied().unwrap_or(false);
+            let (detached_part_index, retaining_part_index) = if a_fixed && !b_fixed {
+                (tie.part_b_idx, tie.part_a_idx)
+            } else if !a_fixed && b_fixed {
+                (tie.part_a_idx, tie.part_b_idx)
+            } else {
+                let disp_a = part_max_disp.get(tie.part_a_idx).copied().unwrap_or(0.0);
+                let disp_b = part_max_disp.get(tie.part_b_idx).copied().unwrap_or(0.0);
+                if disp_a > disp_b + 1e-9 {
+                    (tie.part_a_idx, tie.part_b_idx)
+                } else {
+                    (tie.part_b_idx, tie.part_a_idx)
+                }
+            };
+
+            let det_disp = part_max_disp.get(detached_part_index).copied().unwrap_or(0.0);
+            let det_vec = part_max_disp_vec
+                .get(detached_part_index)
+                .copied()
+                .unwrap_or([0.0, 0.0, 0.0]);
+            let separation_dir = if det_disp > 1e-9 {
+                normalize(det_vec)
+            } else {
+                None
+            }
+            .or_else(|| {
+                if max_disp > 1e-9 {
+                    normalize(max_disp_vec)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or([0.0, 0.0, -1.0]);
+
+            let mut oriented_normal = n;
+            let mut oriented = false;
+            if let (Some(rmin), Some(rmax), Some(dmin), Some(dmax)) = (
+                part_bbox_min.get(retaining_part_index).copied(),
+                part_bbox_max.get(retaining_part_index).copied(),
+                part_bbox_min.get(detached_part_index).copied(),
+                part_bbox_max.get(detached_part_index).copied(),
+            ) && rmin.iter().all(|v| v.is_finite())
+                && rmax.iter().all(|v| v.is_finite())
+                && dmin.iter().all(|v| v.is_finite())
+                && dmax.iter().all(|v| v.is_finite())
+            {
+                let c_ret = scale(add(rmin, rmax), 0.5);
+                let c_det = scale(add(dmin, dmax), 0.5);
+                let delta = sub(c_det, c_ret);
+                let dlen = norm(delta);
+                if dlen > 1e-6 {
+                    let proj = dot(oriented_normal, delta);
+                    if proj.abs() > 1e-3 * dlen {
+                        if proj < 0.0 {
+                            oriented_normal = scale(oriented_normal, -1.0);
+                        }
+                        oriented = true;
+                    }
+                }
+            }
+            if !oriented && dot(oriented_normal, separation_dir) < -1e-6 {
+                oriented_normal = scale(oriented_normal, -1.0);
+            }
+
+            let fastener_points_mm =
+                sample_fastener_points(&slave_pts, contact_center_mm, tie.mode, tie.fastener_count);
+            let contact_outline_segments_mm =
+                build_contact_outline_segments(&slave_pts, oriented_normal, contact_center_mm);
+
+            let detail = JointFailureDetail {
+                joint_id: tie.joint_id.clone(),
+                part_a_index: tie.part_a_idx,
+                part_b_index: tie.part_b_idx,
+                detached_part_index,
+                joint_sf: round_to(joint_sf, 3),
+                pull_force_n: round_to(f_pull_n, 2),
+                shear_force_n: round_to(f_shear_n, 2),
+                contact_center_mm: [
+                    round_to(contact_center_mm[0], 3),
+                    round_to(contact_center_mm[1], 3),
+                    round_to(contact_center_mm[2], 3),
+                ],
+                contact_normal: [
+                    round_to(oriented_normal[0], 4),
+                    round_to(oriented_normal[1], 4),
+                    round_to(oriented_normal[2], 4),
+                ],
+                separation_dir: [
+                    round_to(separation_dir[0], 4),
+                    round_to(separation_dir[1], 4),
+                    round_to(separation_dir[2], 4),
+                ],
+                is_fully_detached: false,
+                fastener_points_mm,
+                contact_outline_segments_mm,
+            };
+            failed_entries.push((tie_idx, joint_sf, detail));
+        } else {
+            strong_edges.push((tie.part_a_idx, tie.part_b_idx));
+            if joint_sf < 1.5 {
+                warnings.push(format!(
+                    "Cadangan kekuatan sambungan '{}' ({} <-> {}) tipis (SF sambungan {:.2}x; tarik {:.0} N, geser {:.0} N).",
+                    tie.joint_id, pa.name, pb.name, joint_sf, f_pull_n, f_shear_n
+                ));
+            }
         }
     }
 
-    if evaluated_any && min_joint_sf.is_finite() {
-        (Some(min_joint_sf), warnings)
-    } else {
-        (None, warnings)
+    if !failed_entries.is_empty() {
+        let reachable = compute_reachable_from_fixed(
+            parts.len(),
+            &fixed_parts,
+            &strong_edges,
+            ties,
+            part_max_disp,
+        );
+        for (_, _, detail) in &mut failed_entries {
+            detail.is_fully_detached = !reachable
+                .get(detail.detached_part_index)
+                .copied()
+                .unwrap_or(false);
+        }
+    }
+
+    failed_entries.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    let failed_joints = failed_entries.into_iter().map(|(_, _, d)| d).collect();
+
+    JointEvalResult {
+        min_joint_sf: if evaluated_any && min_joint_sf.is_finite() {
+            Some(min_joint_sf)
+        } else {
+            None
+        },
+        warnings,
+        failed_joints,
     }
 }
 
@@ -2055,8 +2444,22 @@ fn run_calculix_core(
     }
     let solid_min_sf = min_sf;
 
-    let (min_joint_sf_opt, stress_joint_warnings) =
-        evaluate_joints_from_stress(&ties, parts, &stress_tensors);
+    let joint_eval = evaluate_joints_from_stress(
+        &ties,
+        parts,
+        &stress_tensors,
+        mesh,
+        origin_mm,
+        &fixed_nodes,
+        &part_max_disp,
+        &part_max_disp_vec,
+        max_disp,
+        max_disp_vec,
+        &part_bbox_min,
+        &part_bbox_max,
+    );
+    let min_joint_sf_opt = joint_eval.min_joint_sf;
+    let stress_joint_warnings = joint_eval.warnings;
     joint_warnings.extend(stress_joint_warnings.iter().cloned());
     if let Some(j_sf) = min_joint_sf_opt {
         min_sf = min_sf.min(j_sf);
@@ -2157,8 +2560,12 @@ fn run_calculix_core(
         .map(|ax| (part_bbox_max[critical_part_idx][ax] - part_bbox_min[critical_part_idx][ax]).max(0.0))
         .fold(1.0_f64, f64::max);
 
-    let fracture_available = !failure_candidates.is_empty() || solid_min_sf < 1.0;
-    let fracture_geom = if fracture_available {
+    let has_solid_failure = !failure_candidates.is_empty() || solid_min_sf < 1.0;
+    let has_joint_failure = !has_solid_failure && !joint_eval.failed_joints.is_empty();
+    let has_buckling_failure =
+        !has_solid_failure && !has_joint_failure && buckling_factor_opt.is_some_and(|b| b < 1.0);
+
+    let fracture_geom = if has_solid_failure {
         let disp_vec = if norm(part_max_disp_vec[critical_part_idx]) > 1e-9 {
             part_max_disp_vec[critical_part_idx]
         } else {
@@ -2188,20 +2595,24 @@ fn run_calculix_core(
         None
     };
 
-    let crack_segments_mm = build_crack_segments(
-        &failure_candidates,
-        &triangles,
-        &tri_part_indices,
-        &tri_corner_nids,
-        &vertices_undeformed_mm,
-        &surf_displacements,
-        &v_vm,
-        &principals,
-        fracture_geom.as_ref(),
-        critical_part_idx,
-        &fixed_set,
-        critical_part_span,
-    );
+    let crack_segments_mm = if has_solid_failure {
+        build_crack_segments(
+            &failure_candidates,
+            &triangles,
+            &tri_part_indices,
+            &tri_corner_nids,
+            &vertices_undeformed_mm,
+            &surf_displacements,
+            &v_vm,
+            &principals,
+            fracture_geom.as_ref(),
+            critical_part_idx,
+            &fixed_set,
+            critical_part_span,
+        )
+    } else {
+        Vec::new()
+    };
 
     let critical_strength = parts[critical_part_idx]
         .material
@@ -2352,30 +2763,20 @@ fn run_calculix_core(
     let critical_load_percent = round_to((min_sf * 100.0).clamp(0.1, 9999.0), 1);
     let critical_load_ratio = round_to(min_sf.clamp(0.001, 99.99), 4);
 
-    let (
-        crack_origin_mm,
-        crack_plane_normal,
-        hinge_axis,
-        detached_side_displacement_dir,
-        fracture_style,
-        pivot_neg_mm,
-        pivot_pos_mm,
-        critical_part_index_out,
-    ) = if let Some(ref fg) = fracture_geom {
-        let round_pt = |p: [f64; 3], dec: i32| [round_to(p[0], dec), round_to(p[1], dec), round_to(p[2], dec)];
-        (
-            Some(round_pt(fg.origin, 2)),
-            Some(round_pt(fg.plane_normal, 4)),
-            Some(round_pt(fg.hinge_axis, 4)),
-            Some(round_pt(fg.disp_dir, 4)),
-            Some(fg.style),
-            fg.pivot_neg.map(|p| round_pt(p, 2)),
-            fg.pivot_pos.map(|p| round_pt(p, 2)),
-            Some(critical_part_idx),
-        )
-    } else {
-        (None, None, None, None, None, None, None, None)
-    };
+    let fracture = build_fracture_status(
+        has_solid_failure,
+        has_joint_failure,
+        has_buckling_failure,
+        critical_load_percent,
+        critical_load_ratio,
+        is_large_deflection_capped,
+        recommended_visual_cap_scale,
+        fracture_geom.as_ref(),
+        critical_part_idx,
+        failure_zone,
+        crack_segments_mm,
+        joint_eval.failed_joints,
+    );
     let lifetime = compute_lifetime_summary(
         &parts[critical_part_idx].material,
         min_sf,
@@ -2481,14 +2882,67 @@ fn run_calculix_core(
                 safety_factor: t_sf,
             },
         },
-        fracture: FractureStatus {
-            available: fracture_available,
-            mode: if fracture_available {
-                "illustrative_principal_stress"
-            } else {
-                "none"
-            },
-            is_illustrative: fracture_available,
+        fracture,
+        parts_summary,
+        lifetime,
+        joint_warnings,
+        warnings,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_fracture_status(
+    has_solid_failure: bool,
+    has_joint_failure: bool,
+    has_buckling_failure: bool,
+    critical_load_percent: f64,
+    critical_load_ratio: f64,
+    is_large_deflection_capped: bool,
+    recommended_visual_cap_scale: f64,
+    fracture_geom: Option<&FractureGeometry>,
+    critical_part_idx: usize,
+    failure_zone: Vec<usize>,
+    crack_segments_mm: Vec<CrackSegment>,
+    joint_failures: Vec<JointFailureDetail>,
+) -> FractureStatus {
+    let round_pt = |p: [f64; 3], dec: i32| {
+        [
+            round_to(p[0], dec),
+            round_to(p[1], dec),
+            round_to(p[2], dec),
+        ]
+    };
+
+    if has_solid_failure {
+        let (
+            crack_origin_mm,
+            crack_plane_normal,
+            hinge_axis,
+            detached_side_displacement_dir,
+            fracture_style,
+            pivot_neg_mm,
+            pivot_pos_mm,
+            critical_part_index,
+        ) = if let Some(fg) = fracture_geom {
+            (
+                Some(round_pt(fg.origin, 2)),
+                Some(round_pt(fg.plane_normal, 4)),
+                Some(round_pt(fg.hinge_axis, 4)),
+                Some(round_pt(fg.disp_dir, 4)),
+                Some(fg.style),
+                fg.pivot_neg.map(|p| round_pt(p, 2)),
+                fg.pivot_pos.map(|p| round_pt(p, 2)),
+                Some(critical_part_idx),
+            )
+        } else {
+            (None, None, None, None, None, None, None, Some(critical_part_idx))
+        };
+
+        FractureStatus {
+            available: true,
+            mode: "illustrative_principal_stress",
+            failure_cause: "solid_fracture",
+            is_illustrative: true,
             label_required: "Ilustrasi retak",
             critical_load_percent,
             critical_load_ratio,
@@ -2501,13 +2955,495 @@ fn run_calculix_core(
             fracture_style,
             pivot_neg_mm,
             pivot_pos_mm,
-            critical_part_index: critical_part_index_out,
+            critical_part_index,
             failure_zone_triangle_indices: failure_zone,
             crack_segments_mm,
-        },
-        parts_summary,
-        lifetime,
-        joint_warnings,
-        warnings,
-    })
+            joint_failures,
+        }
+    } else if has_joint_failure {
+        let primary = &joint_failures[0];
+        FractureStatus {
+            available: true,
+            mode: "joint_separation",
+            failure_cause: "joint_failure",
+            is_illustrative: true,
+            label_required: "Ilustrasi sambungan lepas",
+            critical_load_percent,
+            critical_load_ratio,
+            is_large_deflection_capped,
+            recommended_visual_cap_scale,
+            crack_origin_mm: None,
+            crack_plane_normal: None,
+            hinge_axis: None,
+            detached_side_displacement_dir: Some(primary.separation_dir),
+            fracture_style: Some("joint_separation"),
+            pivot_neg_mm: None,
+            pivot_pos_mm: None,
+            critical_part_index: Some(primary.detached_part_index),
+            failure_zone_triangle_indices: Vec::new(),
+            crack_segments_mm: Vec::new(),
+            joint_failures,
+        }
+    } else {
+        FractureStatus {
+            available: false,
+            mode: "none",
+            failure_cause: if has_buckling_failure {
+                "buckling"
+            } else {
+                "none"
+            },
+            is_illustrative: false,
+            label_required: "Ilustrasi retak",
+            critical_load_percent,
+            critical_load_ratio,
+            is_large_deflection_capped,
+            recommended_visual_cap_scale,
+            crack_origin_mm: None,
+            crack_plane_normal: None,
+            hinge_axis: None,
+            detached_side_displacement_dir: None,
+            fracture_style: None,
+            pivot_neg_mm: None,
+            pivot_pos_mm: None,
+            critical_part_index: None,
+            failure_zone_triangle_indices: Vec::new(),
+            crack_segments_mm: Vec::new(),
+            joint_failures: Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dummy_part(id: &str, name: &str) -> PartContext {
+        PartContext {
+            id: id.to_string(),
+            name: name.to_string(),
+            material: MaterialInput {
+                id: "wood".to_string(),
+                name: "Multipleks".to_string(),
+                elastic_modulus_mpa: 9000.0,
+                poisson_ratio: 0.3,
+                bending_strength_mpa: 30.0,
+                ..Default::default()
+            },
+        }
+    }
+
+    fn dummy_mesh(node_coords: Vec<(usize, [f64; 3], usize)>, mesh_max: f64) -> TetMesh {
+        let mut coords = HashMap::new();
+        let mut part_idx = HashMap::new();
+        let mut sorted = Vec::new();
+        for (nid, pos, p) in node_coords {
+            coords.insert(nid, pos);
+            part_idx.insert(nid, p);
+            sorted.push(nid);
+        }
+        sorted.sort_unstable();
+        TetMesh {
+            node_coords: coords,
+            node_ids_sorted: sorted,
+            node_part_indices: part_idx,
+            tets: Vec::new(),
+            elem_part_indices: Vec::new(),
+            part_count: 3,
+            surface_tris6: Vec::new(),
+            mesh_size_min_mm: mesh_max * 0.5,
+            mesh_size_max_mm: mesh_max,
+        }
+    }
+
+    #[test]
+    fn evaluate_joints_collects_and_sorts_failed_joints_with_detached_part() {
+        let parts = vec![
+            dummy_part("p0", "Tiang Tumpuan"),
+            dummy_part("p1", "Ambalan Kritis"),
+            dummy_part("p2", "Ambalan Sedang"),
+        ];
+        let mesh = dummy_mesh(
+            vec![
+                (1, [0.0, 0.0, 0.0], 0),
+                (2, [10.0, 20.0, 300.0], 1),
+                (3, [10.0, 40.0, 300.0], 1),
+                (4, [10.0, 20.0, 600.0], 2),
+                (5, [10.0, 40.0, 600.0], 2),
+            ],
+            10.0,
+        );
+        let origin_mm = [100.0, 200.0, 0.0];
+        let fixed_nodes = vec![1];
+
+        let ties = vec![
+            TiePair {
+                name: "TIE_0".to_string(),
+                joint_id: "j_mild_fail".to_string(),
+                slave_nodes: vec![4, 5],
+                master_faces: vec![(1, 1)],
+                position_tolerance_mm: 1.5,
+                part_a_idx: 0,
+                part_b_idx: 2,
+                mode: JointMode::Knockdown,
+                area_mm2: 200.0,
+                contact_normal: [-1.0, 0.0, 0.0], // flipped intentionally; p2 bbox is to +X of p0
+                fastener_count: 1,
+            },
+            TiePair {
+                name: "TIE_1".to_string(),
+                joint_id: "j_worst_fail".to_string(),
+                slave_nodes: vec![2, 3],
+                master_faces: vec![(2, 1)],
+                position_tolerance_mm: 1.5,
+                part_a_idx: 0,
+                part_b_idx: 1,
+                mode: JointMode::Knockdown,
+                area_mm2: 200.0,
+                contact_normal: [1.0, 0.0, 0.0],
+                fastener_count: 1,
+            },
+        ];
+
+        let mut stress_tensors = HashMap::new();
+        // Moderate pull on j_mild_fail -> ~600 N > 500 N cap -> SF < 1.0
+        stress_tensors.insert(4, [3.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        stress_tensors.insert(5, [3.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        // Higher pull on j_worst_fail -> ~1000 N -> SF ~0.5
+        stress_tensors.insert(2, [5.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        stress_tensors.insert(3, [5.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+
+        let part_max_disp = vec![0.1, 2.5, 1.0];
+        let part_max_disp_vec = vec![[0.0, 0.0, -0.1], [0.0, 0.0, -2.5], [0.0, 0.0, -1.0]];
+        let part_bbox_min = vec![
+            [100.0, 200.0, 0.0],
+            [110.0, 200.0, 290.0],
+            [110.0, 200.0, 590.0],
+        ];
+        let part_bbox_max = vec![
+            [110.0, 250.0, 700.0],
+            [310.0, 250.0, 310.0],
+            [310.0, 250.0, 610.0],
+        ];
+
+        let eval = evaluate_joints_from_stress(
+            &ties,
+            &parts,
+            &stress_tensors,
+            &mesh,
+            origin_mm,
+            &fixed_nodes,
+            &part_max_disp,
+            &part_max_disp_vec,
+            2.5,
+            [0.0, 0.0, -2.5],
+            &part_bbox_min,
+            &part_bbox_max,
+        );
+
+        assert_eq!(eval.failed_joints.len(), 2);
+        assert_eq!(eval.failed_joints[0].joint_id, "j_worst_fail");
+        assert_eq!(eval.failed_joints[1].joint_id, "j_mild_fail");
+        assert!(eval.failed_joints[0].joint_sf < eval.failed_joints[1].joint_sf);
+        assert_eq!(eval.failed_joints[0].detached_part_index, 1);
+        assert_eq!(eval.failed_joints[1].detached_part_index, 2);
+        // contact_center_mm includes origin_mm
+        assert!((eval.failed_joints[0].contact_center_mm[0] - 110.0).abs() < 1e-6);
+        assert!((eval.failed_joints[0].contact_center_mm[1] - 230.0).abs() < 1e-6);
+        assert!((eval.failed_joints[0].contact_center_mm[2] - 300.0).abs() < 1e-6);
+        // contact_normal oriented from retaining p0 (+X) toward detached p2
+        assert!(eval.failed_joints[1].contact_normal[0] > 0.99);
+        assert!((eval.failed_joints[0].separation_dir[2] + 1.0).abs() < 1e-6);
+        assert!(eval.min_joint_sf.is_some_and(|sf| sf < 1.0));
+        // Both p1 and p2 lose their only tie to fixed p0 -> both are fully detached
+        assert!(eval.failed_joints[0].is_fully_detached);
+        assert!(eval.failed_joints[1].is_fully_detached);
+        assert_eq!(eval.failed_joints[0].fastener_points_mm.len(), 1);
+        // Slave nodes span 20 mm along Y only -> 1D contact outline segment
+        assert_eq!(eval.failed_joints[0].contact_outline_segments_mm.len(), 1);
+        let seg = eval.failed_joints[0].contact_outline_segments_mm[0];
+        let y_lo = seg[0][1].min(seg[1][1]);
+        let y_hi = seg[0][1].max(seg[1][1]);
+        assert!((y_lo - 220.0).abs() < 1e-6 && (y_hi - 240.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn evaluate_joints_picks_higher_disp_part_when_neither_fixed_and_falls_back_bbox() {
+        let parts = vec![dummy_part("a", "Part A"), dummy_part("b", "Part B")];
+        let mesh = dummy_mesh(vec![], 10.0); // empty coords forces bbox midpoint fallback
+        let ties = vec![TiePair {
+            name: "TIE_0".to_string(),
+            joint_id: "j_unfixed".to_string(),
+            slave_nodes: vec![99],
+            master_faces: vec![(1, 1)],
+            position_tolerance_mm: 1.5,
+            part_a_idx: 0,
+            part_b_idx: 1,
+            mode: JointMode::Knockdown,
+            area_mm2: 100.0,
+            contact_normal: [0.0, 0.0, 1.0],
+            fastener_count: 1,
+        }];
+        let mut stress_tensors = HashMap::new();
+        stress_tensors.insert(99, [0.0, 0.0, 10.0, 0.0, 0.0, 0.0]);
+
+        let eval = evaluate_joints_from_stress(
+            &ties,
+            &parts,
+            &stress_tensors,
+            &mesh,
+            [0.0; 3],
+            &[],
+            &[3.2, 0.8],
+            &[[0.0, 0.0, -3.2], [0.0, 0.0, -0.8]],
+            3.2,
+            [0.0, 0.0, -3.2],
+            &[[0.0, 0.0, 0.0], [0.0, 0.0, 100.0]],
+            &[[100.0, 100.0, 100.0], [100.0, 100.0, 120.0]],
+        );
+
+        assert_eq!(eval.failed_joints.len(), 1);
+        assert_eq!(eval.failed_joints[0].detached_part_index, 0);
+        assert!((eval.failed_joints[0].contact_center_mm[0] - 50.0).abs() < 1e-6);
+        assert!((eval.failed_joints[0].contact_center_mm[1] - 50.0).abs() < 1e-6);
+        assert!((eval.failed_joints[0].contact_center_mm[2] - 100.0).abs() < 1e-6);
+        // Retaining part is 1 (z=100..120), detached is 0 (z=0..100) -> normal points -Z
+        assert!(eval.failed_joints[0].contact_normal[2] < -0.99);
+        assert_eq!(
+            eval.failed_joints[0].fastener_points_mm,
+            vec![[50.0, 50.0, 100.0]]
+        );
+        // Single fallback point (< 2mm span) -> 2 cross segments of +-6 mm
+        assert_eq!(eval.failed_joints[0].contact_outline_segments_mm.len(), 2);
+    }
+
+    #[test]
+    fn evaluate_joints_connectivity_and_fastener_sampling_and_outline() {
+        let parts = vec![
+            dummy_part("p0", "Tiang Kiri"),
+            dummy_part("p1", "Tiang Kanan"),
+            dummy_part("p2", "Ambalan"),
+        ];
+        // Grid of 9 slave nodes on X=0, Y in [0, 100], Z in [0, 40] for joint p0 <-> p2
+        let mut nodes = vec![(1, [0.0, 0.0, 0.0], 0), (2, [500.0, 0.0, 0.0], 1)];
+        let mut j_fail_nodes = Vec::new();
+        let mut next_nid = 10usize;
+        for &y in &[0.0, 50.0, 100.0] {
+            for &z in &[0.0, 20.0, 40.0] {
+                nodes.push((next_nid, [0.0, y, z], 2));
+                j_fail_nodes.push(next_nid);
+                next_nid += 1;
+            }
+        }
+        nodes.push((100, [500.0, 50.0, 20.0], 2));
+
+        let mesh = dummy_mesh(nodes, 10.0);
+        let ties = vec![
+            TiePair {
+                name: "TIE_FAIL".to_string(),
+                joint_id: "j_bonded_fail".to_string(),
+                slave_nodes: j_fail_nodes.clone(),
+                master_faces: vec![(1, 1)],
+                position_tolerance_mm: 1.5,
+                part_a_idx: 0,
+                part_b_idx: 2,
+                mode: JointMode::Bonded,
+                area_mm2: 100.0,
+                contact_normal: [1.0, 0.0, 0.0],
+                fastener_count: 1,
+            },
+            TiePair {
+                name: "TIE_STRONG".to_string(),
+                joint_id: "j_strong".to_string(),
+                slave_nodes: vec![100],
+                master_faces: vec![(2, 1)],
+                position_tolerance_mm: 1.5,
+                part_a_idx: 1,
+                part_b_idx: 2,
+                mode: JointMode::Bracket,
+                area_mm2: 400.0,
+                contact_normal: [-1.0, 0.0, 0.0],
+                fastener_count: 4,
+            },
+        ];
+
+        let mut stress_tensors = HashMap::new();
+        for nid in j_fail_nodes {
+            stress_tensors.insert(nid, [40.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        }
+        stress_tensors.insert(100, [0.1, 0.0, 0.0, 0.0, 0.0, 0.0]);
+
+        // Both p0 and p1 are fixed -> p2 stays connected via strong tie to p1
+        let eval_connected = evaluate_joints_from_stress(
+            &ties,
+            &parts,
+            &stress_tensors,
+            &mesh,
+            [0.0; 3],
+            &[1, 2],
+            &[0.0, 0.0, 1.5],
+            &[[0.0; 3], [0.0; 3], [0.0, 0.0, -1.5]],
+            1.5,
+            [0.0, 0.0, -1.5],
+            &[[-10.0, 0.0, 0.0], [500.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+            &[[0.0, 100.0, 40.0], [510.0, 100.0, 40.0], [500.0, 100.0, 40.0]],
+        );
+        assert_eq!(eval_connected.failed_joints.len(), 1);
+        let jf = &eval_connected.failed_joints[0];
+        assert!(!jf.is_fully_detached);
+        // Bonded mode samples up to 4 corner points
+        assert_eq!(jf.fastener_points_mm.len(), 4);
+        assert!(jf.fastener_points_mm.iter().all(|p| (p[0] - 0.0).abs() < 1e-6));
+        assert!(jf.fastener_points_mm.contains(&[0.0, 0.0, 0.0]));
+        assert!(jf.fastener_points_mm.contains(&[0.0, 100.0, 40.0]));
+        // 2D contact rectangle -> 4 outline segments
+        assert_eq!(jf.contact_outline_segments_mm.len(), 4);
+
+        // If only p0 is fixed (p1 not fixed and not connected to p0), p2 is no longer reachable from fixed
+        let eval_detached = evaluate_joints_from_stress(
+            &ties,
+            &parts,
+            &stress_tensors,
+            &mesh,
+            [0.0; 3],
+            &[1],
+            &[0.0, 1.5, 1.5],
+            &[[0.0; 3], [0.0, 0.0, -1.5], [0.0, 0.0, -1.5]],
+            1.5,
+            [0.0, 0.0, -1.5],
+            &[[-10.0, 0.0, 0.0], [500.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+            &[[0.0, 100.0, 40.0], [510.0, 100.0, 40.0], [500.0, 100.0, 40.0]],
+        );
+        assert_eq!(eval_detached.failed_joints.len(), 1);
+        assert!(eval_detached.failed_joints[0].is_fully_detached);
+    }
+
+    #[test]
+    fn build_fracture_status_distinguishes_all_four_failure_causes() {
+        let jf = JointFailureDetail {
+            joint_id: "j1".to_string(),
+            part_a_index: 0,
+            part_b_index: 1,
+            detached_part_index: 1,
+            joint_sf: 0.6,
+            pull_force_n: 700.0,
+            shear_force_n: 150.0,
+            contact_center_mm: [10.0, 20.0, 30.0],
+            contact_normal: [1.0, 0.0, 0.0],
+            separation_dir: [0.0, 0.0, -1.0],
+            is_fully_detached: true,
+            fastener_points_mm: vec![[10.0, 20.0, 30.0]],
+            contact_outline_segments_mm: vec![[[10.0, 10.0, 30.0], [10.0, 30.0, 30.0]]],
+        };
+
+        let stale_seg = CrackSegment {
+            start_mm: [0.0, 0.0, 0.0],
+            end_mm: [1.0, 0.0, 0.0],
+            start_disp_mm: [0.0; 3],
+            end_disp_mm: [0.0; 3],
+            threshold_load_ratio: 0.6,
+            part_index: 1,
+        };
+        let joint_case = build_fracture_status(
+            false,
+            true,
+            false,
+            60.0,
+            0.6,
+            false,
+            1.0,
+            None,
+            0,
+            Vec::new(),
+            vec![stale_seg],
+            vec![jf.clone()],
+        );
+        assert!(joint_case.available);
+        assert_eq!(joint_case.mode, "joint_separation");
+        assert_eq!(joint_case.failure_cause, "joint_failure");
+        assert_eq!(joint_case.label_required, "Ilustrasi sambungan lepas");
+        assert_eq!(joint_case.fracture_style, Some("joint_separation"));
+        assert_eq!(joint_case.critical_part_index, Some(1));
+        assert_eq!(
+            joint_case.detached_side_displacement_dir,
+            Some([0.0, 0.0, -1.0])
+        );
+        assert!(joint_case.crack_origin_mm.is_none());
+        assert!(joint_case.crack_segments_mm.is_empty());
+        assert_eq!(joint_case.joint_failures.len(), 1);
+        assert!(joint_case.joint_failures[0].is_fully_detached);
+        assert_eq!(joint_case.joint_failures[0].fastener_points_mm.len(), 1);
+        assert_eq!(
+            joint_case.joint_failures[0].contact_outline_segments_mm.len(),
+            1
+        );
+
+        let buckling_case = build_fracture_status(
+            false,
+            false,
+            true,
+            75.0,
+            0.75,
+            false,
+            1.0,
+            None,
+            0,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        assert!(!buckling_case.available);
+        assert_eq!(buckling_case.mode, "none");
+        assert_eq!(buckling_case.failure_cause, "buckling");
+        assert_eq!(buckling_case.label_required, "Ilustrasi retak");
+        assert!(buckling_case.crack_segments_mm.is_empty());
+
+        let safe_case = build_fracture_status(
+            false,
+            false,
+            false,
+            150.0,
+            1.5,
+            false,
+            1.0,
+            None,
+            0,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        assert!(!safe_case.available);
+        assert_eq!(safe_case.mode, "none");
+        assert_eq!(safe_case.failure_cause, "none");
+        assert_eq!(safe_case.label_required, "Ilustrasi retak");
+
+        let fg = FractureGeometry {
+            style: "cantilever_snap",
+            origin: [1.0, 2.0, 3.0],
+            plane_normal: [1.0, 0.0, 0.0],
+            hinge_axis: [0.0, 1.0, 0.0],
+            disp_dir: [0.0, 0.0, -1.0],
+            pivot_neg: None,
+            pivot_pos: None,
+        };
+        let solid_case = build_fracture_status(
+            true,
+            false,
+            false,
+            50.0,
+            0.5,
+            false,
+            1.0,
+            Some(&fg),
+            0,
+            vec![0],
+            Vec::new(),
+            vec![jf],
+        );
+        assert!(solid_case.available);
+        assert_eq!(solid_case.mode, "illustrative_principal_stress");
+        assert_eq!(solid_case.failure_cause, "solid_fracture");
+        assert_eq!(solid_case.label_required, "Ilustrasi retak");
+        assert_eq!(solid_case.joint_failures.len(), 1);
+    }
 }

@@ -61,6 +61,8 @@
     '        p = uPivotPos + rotAxis(r, k, -ang) + (uBreakDropVec * 0.35 + uBreakGapVec * 0.45) * (uBreakProgress * clampAtten);',
     '        n = rotAxis(n, k, -ang);',
     '      }',
+    '    } else if (uBreakStyle == 2) {',
+    '      p = p + (uBreakGapVec + uBreakDropVec) * uBreakProgress;',
     '    } else {',
     '      float ang = uBreakProgress * uBreakAngleMax;',
     '      vec3 r = p - uBreakOrigin;',
@@ -171,6 +173,8 @@
     '        vec3 r = p - uPivotPos;',
     '        p = uPivotPos + rotAxisLine(r, k, -ang) + (uBreakDropVec * 0.35 + uBreakGapVec * 0.45) * (uBreakProgress * clampAtten);',
     '      }',
+    '    } else if (uBreakStyle == 2) {',
+    '      p = p + (uBreakGapVec + uBreakDropVec) * uBreakProgress;',
     '    } else {',
     '      float ang = uBreakProgress * uBreakAngleMax;',
     '      vec3 r = p - uBreakOrigin;',
@@ -428,7 +432,7 @@
         setPlaying: function () {},
         setLoadFactor: function () {},
         getLoadFactor: function () { return 1.0; },
-        getMetrics: function () { return { supported: false, fps: 0, triCount: 0, loadFactor: 1.0, fractureSplitActive: false, fractureStyle: null }; },
+        getMetrics: function () { return { supported: false, fps: 0, triCount: 0, loadFactor: 1.0, fractureSplitActive: false, fractureStyle: null, recommendedScale: 1.0, scaleMode: 'auto' }; },
         renderNow: function () {},
         beginExportRender: function () {},
         endExportRender: function () {}
@@ -513,7 +517,7 @@
       recommendedScale: 1.0,
       fractureSplit: {
         active: false,
-        style: 'cantilever_snap',
+        style: null,
         criticalRatio: 1.0,
         origin: [0, 0, 0],
         normal: [1, 0, 0],
@@ -538,6 +542,7 @@
       timelineIndex: 0,
       timelinePoint: null,
       crackSegments: [],
+      failedJointMarkers: [],
       playing: false,
       playPhase: 0.0,
       lastFrameTs: 0,
@@ -1162,7 +1167,7 @@
 
       state.fractureSplit = {
         active: false,
-        style: 'cantilever_snap',
+        style: null,
         criticalRatio: 1.0,
         origin: [0, 0, 0],
         normal: [1, 0, 0],
@@ -1178,17 +1183,52 @@
         wallTriCount: 0
       };
       state.crackRibbons = [];
+      state.failedJointMarkers = [];
       state.lastRibbonSignature = '';
       state.ribbonHaloTriCount = 0;
       state.ribbonCoreTriCount = 0;
 
       if (!triCount || !verts.length) return { breakArr: breakArr, edgeBreakArr: null };
 
+      var isJointFailure = Boolean(fracture && (
+        fracture.failure_cause === 'joint_failure' ||
+        fracture.mode === 'joint_separation' ||
+        fracture.fracture_style === 'joint_separation'
+      ));
+      var isExplicitSolid = Boolean(
+        fracture &&
+        fracture.available !== false &&
+        !isJointFailure &&
+        (
+          fracture.crack_origin_mm ||
+          (Array.isArray(fracture.crack_segments_mm) && fracture.crack_segments_mm.length) ||
+          (Array.isArray(fracture.failure_zone_triangle_indices) && fracture.failure_zone_triangle_indices.length)
+        )
+      );
+
       var isVFold = !!(fracture && fracture.fracture_style === 'center_vfold');
       var critPartIdx = (fracture && fracture.critical_part_index != null) ? Number(fracture.critical_part_index) : null;
+      if (critPartIdx !== null && !Number.isFinite(critPartIdx)) critPartIdx = null;
       var vertParts = (surfaceMesh && Array.isArray(surfaceMesh.vertex_part_indices) && surfaceMesh.vertex_part_indices.length === verts.length)
         ? surfaceMesh.vertex_part_indices
         : null;
+
+      if (isExplicitSolid && critPartIdx === null && vertParts !== null) {
+        if (Array.isArray(fracture.crack_segments_mm) && fracture.crack_segments_mm.length > 0) {
+          var firstSeg = fracture.crack_segments_mm[0];
+          if (firstSeg && firstSeg.part_index != null && Number.isFinite(Number(firstSeg.part_index))) {
+            critPartIdx = Number(firstSeg.part_index);
+          }
+        }
+        if (critPartIdx === null && Array.isArray(fracture.failure_zone_triangle_indices) && fracture.failure_zone_triangle_indices.length > 0) {
+          var fzIdx0 = Number(fracture.failure_zone_triangle_indices[0]);
+          if (Number.isFinite(fzIdx0) && tris[fzIdx0]) {
+            var vp0 = vertParts[tris[fzIdx0][0]];
+            if (vp0 != null && Number.isFinite(Number(vp0))) critPartIdx = Number(vp0);
+          }
+        }
+      }
+
       var filterByPart = (critPartIdx !== null && vertParts !== null);
 
       var minSf = summary && summary.min_safety_factor != null ? Number(summary.min_safety_factor) : 99.0;
@@ -1196,124 +1236,270 @@
         ? Number(fracture.critical_load_ratio)
         : Math.max(0.001, Math.min(0.999, minSf));
 
-      var origin = fracture && pointFromAny(fracture.crack_origin_mm);
-      if (!origin && state.crackSegments.length > 0) {
-        origin = [
-          (state.crackSegments[0].a[0] + state.crackSegments[0].b[0]) * 0.5,
-          (state.crackSegments[0].a[1] + state.crackSegments[0].b[1]) * 0.5,
-          (state.crackSegments[0].a[2] + state.crackSegments[0].b[2]) * 0.5
-        ];
-      }
-      if (!origin && fracture && Array.isArray(fracture.failure_zone_triangle_indices) && fracture.failure_zone_triangle_indices.length) {
-        var fzTri = tris[fracture.failure_zone_triangle_indices[0]];
-        if (fzTri) {
-          var va = verts[fzTri[0]] || [0, 0, 0], vb = verts[fzTri[1]] || [0, 0, 0], vc = verts[fzTri[2]] || [0, 0, 0];
-          origin = [(va[0] + vb[0] + vc[0]) / 3, (va[1] + vb[1] + vc[1]) / 3, (va[2] + vb[2] + vc[2]) / 3];
-        }
-      }
-      if (!origin && summary && summary.markers && pointFromAny(summary.markers.max_stress_mm)) {
-        origin = pointFromAny(summary.markers.max_stress_mm);
-      }
-
-      var planeNormal = (fracture && pointFromAny(fracture.crack_plane_normal)) || null;
-      var dispDir = (fracture && pointFromAny(fracture.detached_side_displacement_dir)) || [0, 0, -1];
-      if (!planeNormal && origin && summary && summary.markers && pointFromAny(summary.markers.max_displacement_mm)) {
-        var dPos = pointFromAny(summary.markers.max_displacement_mm);
-        var spanV = vecSub(dPos, origin);
-        var orthoV = vecSub(spanV, vecScale(dispDir, vecDot(spanV, dispDir)));
-        planeNormal = vecNorm(Math.hypot(orthoV[0], orthoV[1], orthoV[2]) > 1.0 ? orthoV : spanV);
-      }
-      if (!planeNormal) planeNormal = [1, 0, 0];
-
-      var hingeAxis = (fracture && pointFromAny(fracture.hinge_axis)) || vecNorm(vecCross(planeNormal, dispDir));
       var spanL = Math.max(40.0, state.boundsRadius * 2.0);
       var triSides = new Uint8Array(triCount);
       var splitActive = false;
       var negSide = isVFold ? 2 : 0;
       var posSide = 1;
+      var detachedSet = new Set();
+      var origin = null;
 
-      if (minSf < 1.0 && origin) {
-        var n = vecNorm(planeNormal);
-        var minProj = Infinity, maxProj = -Infinity;
-        var partMinDisp = Infinity, partMaxDisp = 0.0;
-        for (var pv = 0; pv < verts.length; pv++) {
-          if (filterByPart && vertParts[pv] !== critPartIdx) continue;
-          var pVal = vecDot(verts[pv] || [0, 0, 0], n);
-          if (pVal < minProj) minProj = pVal;
-          if (pVal > maxProj) maxProj = pVal;
-          var dv = disps[pv] || [0, 0, 0];
-          var dMag = Math.hypot(dv[0], dv[1], dv[2]);
-          if (dMag < partMinDisp) partMinDisp = dMag;
-          if (dMag > partMaxDisp) partMaxDisp = dMag;
-        }
-        var origProj = vecDot(origin, n);
-        var projSpan = maxProj - minProj;
-        var splitOrigin = origin;
-        if (Number.isFinite(projSpan) && projSpan > 1e-3) {
-          var targetProj = Math.max(minProj + projSpan * 0.08, Math.min(maxProj - projSpan * 0.08, origProj));
-          splitOrigin = vecAdd(origin, vecScale(n, targetProj - origProj));
-        }
-
-        var upSeed = Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
-        var t1 = vecNorm(vecCross(n, upSeed));
-        var t2 = vecNorm(vecCross(n, t1));
-        var f1 = (Math.PI * 5.0) / spanL;
-        var f2 = (Math.PI * 13.0) / spanL;
-        var f3 = (Math.PI * 23.0) / spanL;
-        var amp = Math.max(4.0, spanL * 0.028);
-
-        var sideNegCount = 0, sidePosCount = 0;
-        for (var ti = 0; ti < triCount; ti++) {
-          var tr = tris[ti];
-          if (filterByPart && vertParts[tr[0]] !== critPartIdx) {
-            triSides[ti] = 0;
-            breakArr[ti * 3] = 0.0;
-            breakArr[ti * 3 + 1] = 0.0;
-            breakArr[ti * 3 + 2] = 0.0;
-            continue;
+      if (isJointFailure) {
+        var jointFailures = (fracture && Array.isArray(fracture.joint_failures)) ? fracture.joint_failures : [];
+        var primaryJoint = null;
+        for (var jfi = 0; jfi < jointFailures.length; jfi++) {
+          var jf = jointFailures[jfi];
+          if (!jf || typeof jf !== 'object') continue;
+          if (jf.is_fully_detached === true && jf.detached_part_index != null && Number.isFinite(Number(jf.detached_part_index))) {
+            detachedSet.add(Number(jf.detached_part_index));
+            if (!primaryJoint) primaryJoint = jf;
           }
-          var pa = verts[tr[0]] || [0, 0, 0];
-          var pb = verts[tr[1]] || [0, 0, 0];
-          var pc = verts[tr[2]] || [0, 0, 0];
-          var cx = (pa[0] + pb[0] + pc[0]) / 3.0;
-          var cy = (pa[1] + pb[1] + pc[1]) / 3.0;
-          var cz = (pa[2] + pb[2] + pc[2]) / 3.0;
-          var rel = [cx - splitOrigin[0], cy - splitOrigin[1], cz - splitOrigin[2]];
-          var projN = vecDot(rel, n);
-          var u = vecDot(rel, t1);
-          var v = vecDot(rel, t2);
-          var jag = amp * (0.52 * Math.sin(u * f1 + 0.4) + 0.30 * Math.cos(u * f2 + 1.7) + 0.18 * Math.sin(v * f3 + 0.9));
-          var side = (projN + jag) >= 0.0 ? posSide : negSide;
-          triSides[ti] = side;
-          if (side === posSide) sidePosCount++;
-          else sideNegCount++;
-          breakArr[ti * 3] = side;
-          breakArr[ti * 3 + 1] = side;
-          breakArr[ti * 3 + 2] = side;
+
+          var rawFasteners = Array.isArray(jf.fastener_points_mm) ? jf.fastener_points_mm : [];
+          var fastenerPoints = [];
+          var fastenerDisps = [];
+          for (var fpi = 0; fpi < rawFasteners.length; fpi++) {
+            var fp = pointFromAny(rawFasteners[fpi]);
+            if (fp) {
+              fastenerPoints.push(fp);
+              fastenerDisps.push(nearestVertexDisp(fp, verts, disps));
+            }
+          }
+
+          var rawOutlines = Array.isArray(jf.contact_outline_segments_mm) ? jf.contact_outline_segments_mm : [];
+          var outlineSegments = [];
+          var outlineDisps = [];
+          for (var oli = 0; oli < rawOutlines.length; oli++) {
+            var seg = rawOutlines[oli];
+            if (!Array.isArray(seg) || seg.length < 2) continue;
+            var p0 = pointFromAny(seg[0]);
+            var p1 = pointFromAny(seg[1]);
+            if (!p0 || !p1) continue;
+            outlineSegments.push(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2]);
+            var d0 = nearestVertexDisp(p0, verts, disps);
+            var d1 = nearestVertexDisp(p1, verts, disps);
+            outlineDisps.push(d0[0], d0[1], d0[2], d1[0], d1[1], d1[2]);
+          }
+
+          var jfCenter = pointFromAny(jf.contact_center_mm);
+          if (!jfCenter && fastenerPoints.length > 0) {
+            jfCenter = fastenerPoints[0].slice();
+          } else if (!jfCenter && outlineSegments.length >= 6) {
+            jfCenter = [
+              (outlineSegments[0] + outlineSegments[3]) * 0.5,
+              (outlineSegments[1] + outlineSegments[4]) * 0.5,
+              (outlineSegments[2] + outlineSegments[5]) * 0.5
+            ];
+          }
+          if (!jfCenter) jfCenter = [0, 0, 0];
+
+          var jfNormal = vecNorm(pointFromAny(jf.contact_normal) || [1, 0, 0]);
+          var rawSf = jf.joint_sf != null ? Number(jf.joint_sf) : critRatio;
+          var jfThreshold = Math.max(0.001, Math.min(0.999, Number.isFinite(rawSf) ? rawSf : critRatio));
+
+          state.failedJointMarkers.push({
+            jointId: jf.joint_id != null ? String(jf.joint_id) : ('joint_' + jfi),
+            center: jfCenter,
+            centerDisp: nearestVertexDisp(jfCenter, verts, disps),
+            normal: jfNormal,
+            fastenerPoints: fastenerPoints,
+            fastenerDisps: fastenerDisps,
+            outlineSegments: outlineSegments,
+            outlineDisps: outlineDisps,
+            threshold: jfThreshold
+          });
         }
 
-        if (sideNegCount >= 2 && sidePosCount >= 2) {
-          splitActive = true;
-          var pNeg = (fracture && pointFromAny(fracture.pivot_neg_mm)) ||
-            vecAdd(splitOrigin, vecScale(n, (Number.isFinite(minProj) ? minProj : origProj) - vecDot(splitOrigin, n)));
-          var pPos = (fracture && pointFromAny(fracture.pivot_pos_mm)) ||
-            vecAdd(splitOrigin, vecScale(n, (Number.isFinite(maxProj) ? maxProj : origProj) - vecDot(splitOrigin, n)));
+        if (!primaryJoint && jointFailures.length > 0) {
+          primaryJoint = jointFailures[0];
+        }
+
+        if (state.failedJointMarkers.length === 0 && state.crackSegments.length > 0) {
+          for (var lci = 0; lci < state.crackSegments.length; lci++) {
+            var lcs = state.crackSegments[lci];
+            var lCenter = [
+              (lcs.a[0] + lcs.b[0]) * 0.5,
+              (lcs.a[1] + lcs.b[1]) * 0.5,
+              (lcs.a[2] + lcs.b[2]) * 0.5
+            ];
+            var lThreshRaw = (lcs.threshold != null && Number.isFinite(lcs.threshold) && lcs.threshold > 0)
+              ? lcs.threshold
+              : critRatio;
+            var lThresh = Math.max(0.001, Math.min(0.999, lThreshRaw));
+            state.failedJointMarkers.push({
+              jointId: 'legacy_crack_' + lci,
+              center: lCenter,
+              centerDisp: [(lcs.da[0] + lcs.db[0]) * 0.5, (lcs.da[1] + lcs.db[1]) * 0.5, (lcs.da[2] + lcs.db[2]) * 0.5],
+              normal: [1, 0, 0],
+              fastenerPoints: [],
+              fastenerDisps: [],
+              outlineSegments: [lcs.a[0], lcs.a[1], lcs.a[2], lcs.b[0], lcs.b[1], lcs.b[2]],
+              outlineDisps: [lcs.da[0], lcs.da[1], lcs.da[2], lcs.db[0], lcs.db[1], lcs.db[2]],
+              threshold: lThresh
+            });
+          }
+        }
+
+        var jOrigin = (primaryJoint && pointFromAny(primaryJoint.contact_center_mm)) ||
+          (state.failedJointMarkers.length > 0 ? state.failedJointMarkers[0].center : null) ||
+          [0, 0, 0];
+        origin = jOrigin;
+
+        var jNormal = vecNorm((primaryJoint && pointFromAny(primaryJoint.contact_normal)) || [1, 0, 0]);
+        var jDispDir = vecNorm((primaryJoint && pointFromAny(primaryJoint.separation_dir)) || [0, 0, -1]);
+        var rawJAxis = vecCross(jNormal, jDispDir);
+        var jAxisLen = Math.hypot(rawJAxis[0], rawJAxis[1], rawJAxis[2]);
+        var jAxis = jAxisLen > 1e-6 ? vecNorm(rawJAxis) : [0, 1, 0];
+
+        var detachedTriCount = 0;
+        if (vertParts !== null && detachedSet.size > 0) {
+          for (var tiJ = 0; tiJ < triCount; tiJ++) {
+            var trJ = tris[tiJ];
+            var dVotes = 0;
+            for (var vi = 0; vi < 3; vi++) {
+              var vpJ = vertParts[trJ[vi]];
+              if (vpJ != null && detachedSet.has(Number(vpJ))) dVotes++;
+            }
+            if (dVotes >= 2) {
+              triSides[tiJ] = posSide;
+              breakArr[tiJ * 3] = 1.0;
+              breakArr[tiJ * 3 + 1] = 1.0;
+              breakArr[tiJ * 3 + 2] = 1.0;
+              detachedTriCount++;
+            }
+          }
+        }
+
+        state.fractureSplit.style = 'joint_separation';
+        if (vertParts !== null && detachedSet.size > 0 && detachedTriCount > 0) {
           state.fractureSplit.active = true;
-          state.fractureSplit.style = isVFold ? 'center_vfold' : 'cantilever_snap';
           state.fractureSplit.criticalRatio = critRatio;
-          state.fractureSplit.origin = splitOrigin;
-          state.fractureSplit.normal = n;
-          state.fractureSplit.axis = vecNorm(hingeAxis);
-          state.fractureSplit.dispDir = vecNorm(dispDir);
-          state.fractureSplit.gapVec = vecScale(n, Math.max(6.0, spanL * 0.022));
-          state.fractureSplit.dropVec = vecScale(vecNorm(dispDir), Math.max(8.0, spanL * 0.028));
-          state.fractureSplit.pivotNeg = pNeg;
-          state.fractureSplit.pivotPos = pPos;
-          state.fractureSplit.maxPartDisp = Math.max(1e-4, partMaxDisp);
-          state.fractureSplit.minPartDisp = Number.isFinite(partMinDisp) ? partMinDisp : 0.0;
-          state.fractureSplit.criticalPartIndex = critPartIdx;
+          state.fractureSplit.origin = jOrigin;
+          state.fractureSplit.normal = jNormal;
+          state.fractureSplit.dispDir = jDispDir;
+          state.fractureSplit.axis = jAxis;
+          state.fractureSplit.gapVec = vecScale(jNormal, Math.max(4.0, spanL * 0.012));
+          state.fractureSplit.dropVec = vecScale(jDispDir, Math.max(6.0, spanL * 0.018));
+          state.fractureSplit.criticalPartIndex = Array.from(detachedSet)[0];
         } else {
           breakArr.fill(0.0);
+          state.fractureSplit.active = false;
+        }
+      } else if (isExplicitSolid && minSf < 1.0) {
+        origin = fracture && pointFromAny(fracture.crack_origin_mm);
+        if (!origin && state.crackSegments.length > 0) {
+          origin = [
+            (state.crackSegments[0].a[0] + state.crackSegments[0].b[0]) * 0.5,
+            (state.crackSegments[0].a[1] + state.crackSegments[0].b[1]) * 0.5,
+            (state.crackSegments[0].a[2] + state.crackSegments[0].b[2]) * 0.5
+          ];
+        }
+        if (!origin && fracture && Array.isArray(fracture.failure_zone_triangle_indices) && fracture.failure_zone_triangle_indices.length) {
+          var fzTri = tris[fracture.failure_zone_triangle_indices[0]];
+          if (fzTri) {
+            var va = verts[fzTri[0]] || [0, 0, 0], vb = verts[fzTri[1]] || [0, 0, 0], vc = verts[fzTri[2]] || [0, 0, 0];
+            origin = [(va[0] + vb[0] + vc[0]) / 3, (va[1] + vb[1] + vc[1]) / 3, (va[2] + vb[2] + vc[2]) / 3];
+          }
+        }
+        if (!origin && summary && summary.markers && pointFromAny(summary.markers.max_stress_mm)) {
+          origin = pointFromAny(summary.markers.max_stress_mm);
+        }
+
+        var planeNormal = (fracture && pointFromAny(fracture.crack_plane_normal)) || null;
+        var dispDir = (fracture && pointFromAny(fracture.detached_side_displacement_dir)) || [0, 0, -1];
+        if (!planeNormal && origin && summary && summary.markers && pointFromAny(summary.markers.max_displacement_mm)) {
+          var dPos = pointFromAny(summary.markers.max_displacement_mm);
+          var spanV = vecSub(dPos, origin);
+          var orthoV = vecSub(spanV, vecScale(dispDir, vecDot(spanV, dispDir)));
+          planeNormal = vecNorm(Math.hypot(orthoV[0], orthoV[1], orthoV[2]) > 1.0 ? orthoV : spanV);
+        }
+        if (!planeNormal) planeNormal = [1, 0, 0];
+
+        var hingeAxis = (fracture && pointFromAny(fracture.hinge_axis)) || vecNorm(vecCross(planeNormal, dispDir));
+
+        if (origin) {
+          var n = vecNorm(planeNormal);
+          var minProj = Infinity, maxProj = -Infinity;
+          var partMinDisp = Infinity, partMaxDisp = 0.0;
+          for (var pv = 0; pv < verts.length; pv++) {
+            if (filterByPart && vertParts[pv] !== critPartIdx) continue;
+            var pVal = vecDot(verts[pv] || [0, 0, 0], n);
+            if (pVal < minProj) minProj = pVal;
+            if (pVal > maxProj) maxProj = pVal;
+            var dv = disps[pv] || [0, 0, 0];
+            var dMag = Math.hypot(dv[0], dv[1], dv[2]);
+            if (dMag < partMinDisp) partMinDisp = dMag;
+            if (dMag > partMaxDisp) partMaxDisp = dMag;
+          }
+          var origProj = vecDot(origin, n);
+          var projSpan = maxProj - minProj;
+          var splitOrigin = origin;
+          if (Number.isFinite(projSpan) && projSpan > 1e-3) {
+            var targetProj = Math.max(minProj + projSpan * 0.08, Math.min(maxProj - projSpan * 0.08, origProj));
+            splitOrigin = vecAdd(origin, vecScale(n, targetProj - origProj));
+          }
+
+          var upSeed = Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+          var t1 = vecNorm(vecCross(n, upSeed));
+          var t2 = vecNorm(vecCross(n, t1));
+          var f1 = (Math.PI * 5.0) / spanL;
+          var f2 = (Math.PI * 13.0) / spanL;
+          var f3 = (Math.PI * 23.0) / spanL;
+          var amp = Math.max(4.0, spanL * 0.028);
+
+          var sideNegCount = 0, sidePosCount = 0;
+          for (var ti = 0; ti < triCount; ti++) {
+            var tr = tris[ti];
+            if (filterByPart && vertParts[tr[0]] !== critPartIdx) {
+              triSides[ti] = 0;
+              breakArr[ti * 3] = 0.0;
+              breakArr[ti * 3 + 1] = 0.0;
+              breakArr[ti * 3 + 2] = 0.0;
+              continue;
+            }
+            var pa = verts[tr[0]] || [0, 0, 0];
+            var pb = verts[tr[1]] || [0, 0, 0];
+            var pc = verts[tr[2]] || [0, 0, 0];
+            var cx = (pa[0] + pb[0] + pc[0]) / 3.0;
+            var cy = (pa[1] + pb[1] + pc[1]) / 3.0;
+            var cz = (pa[2] + pb[2] + pc[2]) / 3.0;
+            var rel = [cx - splitOrigin[0], cy - splitOrigin[1], cz - splitOrigin[2]];
+            var projN = vecDot(rel, n);
+            var u = vecDot(rel, t1);
+            var v = vecDot(rel, t2);
+            var jag = amp * (0.52 * Math.sin(u * f1 + 0.4) + 0.30 * Math.cos(u * f2 + 1.7) + 0.18 * Math.sin(v * f3 + 0.9));
+            var side = (projN + jag) >= 0.0 ? posSide : negSide;
+            triSides[ti] = side;
+            if (side === posSide) sidePosCount++;
+            else sideNegCount++;
+            breakArr[ti * 3] = side;
+            breakArr[ti * 3 + 1] = side;
+            breakArr[ti * 3 + 2] = side;
+          }
+
+          if (sideNegCount >= 2 && sidePosCount >= 2) {
+            splitActive = true;
+            var pNeg = (fracture && pointFromAny(fracture.pivot_neg_mm)) ||
+              vecAdd(splitOrigin, vecScale(n, (Number.isFinite(minProj) ? minProj : origProj) - vecDot(splitOrigin, n)));
+            var pPos = (fracture && pointFromAny(fracture.pivot_pos_mm)) ||
+              vecAdd(splitOrigin, vecScale(n, (Number.isFinite(maxProj) ? maxProj : origProj) - vecDot(splitOrigin, n)));
+            state.fractureSplit.active = true;
+            state.fractureSplit.style = isVFold ? 'center_vfold' : 'cantilever_snap';
+            state.fractureSplit.criticalRatio = critRatio;
+            state.fractureSplit.origin = splitOrigin;
+            state.fractureSplit.normal = n;
+            state.fractureSplit.axis = vecNorm(hingeAxis);
+            state.fractureSplit.dispDir = vecNorm(dispDir);
+            state.fractureSplit.gapVec = vecScale(n, Math.max(6.0, spanL * 0.022));
+            state.fractureSplit.dropVec = vecScale(vecNorm(dispDir), Math.max(8.0, spanL * 0.028));
+            state.fractureSplit.pivotNeg = pNeg;
+            state.fractureSplit.pivotPos = pPos;
+            state.fractureSplit.maxPartDisp = Math.max(1e-4, partMaxDisp);
+            state.fractureSplit.minPartDisp = Number.isFinite(partMinDisp) ? partMinDisp : 0.0;
+            state.fractureSplit.criticalPartIndex = critPartIdx;
+          } else {
+            breakArr.fill(0.0);
+          }
         }
       }
 
@@ -1422,6 +1608,10 @@
 
       // Build thick branching 3D crack ribbons (both jagged seam cracks + principal stress forks)
       var sideForPt = function (pt, partIdx) {
+        if (isJointFailure) {
+          if (!state.fractureSplit.active) return 0.0;
+          return (partIdx !== null && detachedSet.has(Number(partIdx))) ? posSide : 0.0;
+        }
         if (!splitActive || !origin) return 0.0;
         if (filterByPart && partIdx !== null && partIdx !== critPartIdx) return 0.0;
         var n = state.fractureSplit.normal;
@@ -1447,27 +1637,29 @@
         return [built.norm[bestT * 9], built.norm[bestT * 9 + 1], built.norm[bestT * 9 + 2]];
       };
 
-      var ribbons = seamEdges.slice();
-      for (var ci = 0; ci < state.crackSegments.length; ci++) {
-        var cs = state.crackSegments[ci];
-        var mid = [(cs.a[0] + cs.b[0]) * 0.5, (cs.a[1] + cs.b[1]) * 0.5, (cs.a[2] + cs.b[2]) * 0.5];
-        var nSurf = nearestNormForPt(mid);
-        var sSide = sideForPt(mid, cs.partIndex);
-        var dMid = [(cs.da[0] + cs.db[0]) * 0.5, (cs.da[1] + cs.db[1]) * 0.5, (cs.da[2] + cs.db[2]) * 0.5];
-        var segVec = vecSub(cs.b, cs.a);
-        var segLen = Math.hypot(segVec[0], segVec[1], segVec[2]);
-        var perp = vecNorm(vecCross(nSurf, segVec));
-        var kinkSign = (ci % 2 === 0 ? 1.0 : -1.0);
-        var kink = vecAdd(mid, vecScale(perp, segLen * 0.22 * kinkSign));
-        ribbons.push({ a: cs.a, b: kink, da: cs.da, db: dMid, norm: nSurf, threshold: cs.threshold, side: sSide, widthMult: 1.0 });
-        ribbons.push({ a: kink, b: cs.b, da: dMid, db: cs.db, norm: nSurf, threshold: cs.threshold, side: sSide, widthMult: 1.0 });
+      var ribbons = isJointFailure ? [] : seamEdges.slice();
+      if (!isJointFailure) {
+        for (var ci = 0; ci < state.crackSegments.length; ci++) {
+          var cs = state.crackSegments[ci];
+          var mid = [(cs.a[0] + cs.b[0]) * 0.5, (cs.a[1] + cs.b[1]) * 0.5, (cs.a[2] + cs.b[2]) * 0.5];
+          var nSurf = nearestNormForPt(mid);
+          var sSide = sideForPt(mid, cs.partIndex);
+          var dMid = [(cs.da[0] + cs.db[0]) * 0.5, (cs.da[1] + cs.db[1]) * 0.5, (cs.da[2] + cs.db[2]) * 0.5];
+          var segVec = vecSub(cs.b, cs.a);
+          var segLen = Math.hypot(segVec[0], segVec[1], segVec[2]);
+          var perp = vecNorm(vecCross(nSurf, segVec));
+          var kinkSign = (ci % 2 === 0 ? 1.0 : -1.0);
+          var kink = vecAdd(mid, vecScale(perp, segLen * 0.22 * kinkSign));
+          ribbons.push({ a: cs.a, b: kink, da: cs.da, db: dMid, norm: nSurf, threshold: cs.threshold, side: sSide, widthMult: 1.0 });
+          ribbons.push({ a: kink, b: cs.b, da: dMid, db: cs.db, norm: nSurf, threshold: cs.threshold, side: sSide, widthMult: 1.0 });
 
-        if (ci < 64 && ci % 2 === 0 && segLen > 1e-3) {
-          var forkTip = vecAdd(
-            vecAdd(kink, vecScale(vecNorm(segVec), segLen * 0.65)),
-            vecScale(perp, segLen * 0.45 * -kinkSign)
-          );
-          ribbons.push({ a: kink, b: forkTip, da: dMid, db: dMid, norm: nSurf, threshold: cs.threshold, side: sSide, widthMult: 0.72 });
+          if (ci < 64 && ci % 2 === 0 && segLen > 1e-3) {
+            var forkTip = vecAdd(
+              vecAdd(kink, vecScale(vecNorm(segVec), segLen * 0.65)),
+              vecScale(perp, segLen * 0.45 * -kinkSign)
+            );
+            ribbons.push({ a: kink, b: forkTip, da: dMid, db: dMid, norm: nSurf, threshold: cs.threshold, side: sSide, widthMult: 0.72 });
+          }
         }
       }
       state.crackRibbons = ribbons;
@@ -1483,7 +1675,9 @@
         state.femWireCount = 0;
         state.crackSegments = [];
         state.crackRibbons = [];
+        state.failedJointMarkers = [];
         state.fractureSplit.active = false;
+        state.fractureSplit.style = null;
         state.fractureSplit.wallTriCount = 0;
         state.dirty = true;
         return;
@@ -1595,12 +1789,14 @@
     }
 
     function pushBreakUniforms(progUniforms, breakProg) {
-      var isVFold = state.fractureSplit.style === 'center_vfold';
+      var style = state.fractureSplit.style;
+      var styleCode = style === 'center_vfold' ? 1 : (style === 'joint_separation' ? 2 : 0);
+      var angleMax = style === 'center_vfold' ? 0.20 : (style === 'joint_separation' ? 0.0 : 0.28);
       gl.uniform1f(progUniforms.breakProgress, breakProg);
-      gl.uniform1i(progUniforms.breakStyle, isVFold ? 1 : 0);
+      gl.uniform1i(progUniforms.breakStyle, styleCode);
       gl.uniform3fv(progUniforms.breakOrigin, state.fractureSplit.origin);
       gl.uniform3fv(progUniforms.breakAxis, state.fractureSplit.axis);
-      gl.uniform1f(progUniforms.breakAngleMax, isVFold ? 0.20 : 0.28);
+      gl.uniform1f(progUniforms.breakAngleMax, angleMax);
       gl.uniform3fv(progUniforms.breakDropVec, state.fractureSplit.dropVec);
       gl.uniform3fv(progUniforms.breakGapVec, state.fractureSplit.gapVec);
       gl.uniform3fv(progUniforms.pivotNeg, state.fractureSplit.pivotNeg || [0, 0, 0]);
@@ -2186,6 +2382,71 @@
       gl.depthFunc(gl.LESS);
     }
 
+    function hasActiveFailedJointMarkers() {
+      if (!state.surfaceMesh || !state.failedJointMarkers.length) return false;
+      if (state.simMode === 'timeline') {
+        return Boolean(state.timelinePoint && state.timelinePoint.crack_active);
+      }
+      for (var i = 0; i < state.failedJointMarkers.length; i++) {
+        if (state.loadFactor + 1e-6 >= state.failedJointMarkers[i].threshold) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function drawFailedJointIndicators(cam, defFactor) {
+      if (!state.failedJointMarkers || !state.failedJointMarkers.length) return;
+      var isTimeline = state.simMode === 'timeline';
+      var activeMarkers = [];
+      for (var i = 0; i < state.failedJointMarkers.length; i++) {
+        var m = state.failedJointMarkers[i];
+        var isActive = isTimeline
+          ? Boolean(state.timelinePoint && state.timelinePoint.crack_active)
+          : (state.loadFactor + 1e-6 >= m.threshold);
+        if (isActive) activeMarkers.push(m);
+      }
+      if (!activeMarkers.length) return;
+
+      var pinRadius = Math.max(4.0, Math.min(18.0, state.boundsRadius * 0.016));
+      var df = Number.isFinite(defFactor) ? defFactor : 0.0;
+      var outlineColor = [1.0, 0.28, 0.14, 0.95];
+      var pinColor = [0.96, 0.22, 0.18, 1.0];
+
+      gl.disable(gl.DEPTH_TEST);
+      for (var mi = 0; mi < activeMarkers.length; mi++) {
+        var marker = activeMarkers[mi];
+        if (marker.outlineSegments && marker.outlineSegments.length >= 6) {
+          var segs = marker.outlineSegments;
+          if (df > 0.0 && marker.outlineDisps && marker.outlineDisps.length === segs.length) {
+            var deformedSegs = new Array(segs.length);
+            for (var si = 0; si < segs.length; si++) {
+              deformedSegs[si] = segs[si] + marker.outlineDisps[si] * df;
+            }
+            drawDynamicLines(deformedSegs, outlineColor, cam.proj, cam.view, 3.0);
+          } else {
+            drawDynamicLines(segs, outlineColor, cam.proj, cam.view, 3.0);
+          }
+        }
+
+        if (marker.fastenerPoints && marker.fastenerPoints.length > 0) {
+          for (var fi = 0; fi < marker.fastenerPoints.length; fi++) {
+            var fpt = marker.fastenerPoints[fi];
+            var fd = (df > 0.0 && marker.fastenerDisps && marker.fastenerDisps[fi]) ? marker.fastenerDisps[fi] : null;
+            var drawPt = fd ? [fpt[0] + fd[0] * df, fpt[1] + fd[1] * df, fpt[2] + fd[2] * df] : fpt;
+            drawPinMarker(drawPt, pinRadius, pinColor, cam);
+          }
+        } else if (marker.center) {
+          var cpt = marker.center;
+          var cd = (df > 0.0 && marker.centerDisp) ? marker.centerDisp : null;
+          var drawCenter = cd ? [cpt[0] + cd[0] * df, cpt[1] + cd[1] * df, cpt[2] + cd[2] * df] : cpt;
+          drawPinMarker(drawCenter, pinRadius, pinColor, cam);
+        }
+      }
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(gl.LESS);
+    }
+
     function renderScene() {
       var targetW, targetH;
       if (state.exportOverride && state.exportOverride.width > 0 && state.exportOverride.height > 0) {
@@ -2317,6 +2578,9 @@
         }
 
         drawCrackOverlay(cam, defFactor, breakProg);
+        if (state.failedJointMarkers.length > 0) {
+          drawFailedJointIndicators(cam, defFactor);
+        }
       } else if (state.cadTriCount > 0) {
         gl.useProgram(solidProg);
         gl.uniformMatrix4fv(uSolid.proj, false, cam.proj);
@@ -2766,9 +3030,13 @@
       },
       isCrackVisible: function () {
         if (state.simMode === 'timeline') {
-          return Boolean(state.timelinePoint && state.timelinePoint.crack_active && (state.crackRibbons.length > 0 || state.crackSegments.length > 0));
+          return Boolean(
+            state.timelinePoint &&
+            state.timelinePoint.crack_active &&
+            (state.crackRibbons.length > 0 || state.crackSegments.length > 0 || state.failedJointMarkers.length > 0 || effectiveBreakProgress() > 0.005)
+          );
         }
-        return getActiveCrackSegments().length > 0 || effectiveBreakProgress() > 0.005;
+        return getActiveCrackSegments().length > 0 || hasActiveFailedJointMarkers() || effectiveBreakProgress() > 0.005;
       },
       isFractureSplitActive: function () {
         return effectiveBreakProgress() > 0.005;
@@ -2826,7 +3094,9 @@
           femTriCount: state.femTriCount / 3,
           loadFactor: state.loadFactor,
           fractureSplitActive: effectiveBreakProgress() > 0.005,
-          fractureStyle: state.fractureSplit.style || null
+          fractureStyle: state.fractureSplit.style || null,
+          recommendedScale: state.recommendedScale,
+          scaleMode: state.scaleMode
         };
       }
     };

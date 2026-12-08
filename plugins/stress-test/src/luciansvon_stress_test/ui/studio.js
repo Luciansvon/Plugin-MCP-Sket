@@ -379,7 +379,18 @@
   function syncCrackHud() {
     var crackVisible = Boolean(activeResultData && viewport && viewport.isCrackVisible && viewport.isCrackVisible());
     var splitActive = Boolean(activeResultData && viewport && viewport.isFractureSplitActive && viewport.isFractureSplitActive());
-    hudCrackPill.textContent = splitActive ? '⚠ Ilustrasi retak & patah' : '⚠ Ilustrasi retak';
+    var isJointSep = Boolean(
+      (viewport && viewport.getMetrics && viewport.getMetrics().fractureStyle === 'joint_separation') ||
+      (activeResultData && activeResultData.fracture && (
+        activeResultData.fracture.failure_cause === 'joint_failure' ||
+        activeResultData.fracture.mode === 'joint_separation'
+      ))
+    );
+    if (isJointSep && crackVisible) {
+      hudCrackPill.textContent = '⚠ Ilustrasi sambungan lepas';
+    } else {
+      hudCrackPill.textContent = splitActive ? '⚠ Ilustrasi retak & patah' : '⚠ Ilustrasi retak';
+    }
     hudCrackPill.classList.toggle('is-hidden', !crackVisible);
   }
 
@@ -944,6 +955,9 @@
       activeScaleMode = btn.dataset.scale;
       if (viewport) viewport.setVisualization(activeMetric, activeScaleMode);
       callRuby('set_overlay_scale_mode', activeScaleMode);
+      if (activeResultData && simMode === 'load_ramp') {
+        updatePlayFactorDom(viewport ? viewport.getLoadFactor() : 1.0, gpuPlaying);
+      }
     });
   });
 
@@ -976,8 +990,13 @@
         var dCur = (Number(s.max_displacement_mm || 0) * clamped).toFixed(2);
         var baseKg = (resultSnapshotForceKg != null && resultSnapshotForceKg > 0) ? resultSnapshotForceKg : activeTotalForceKg;
         var curKg = formatCleanNumber(baseKg * clamped);
+        var metricsText = curKg + ' kg · Lentur ' + dCur + ' mm (' + pct + '%)';
+        var recScale = (viewport && viewport.getMetrics) ? Number(viewport.getMetrics().recommendedScale || 1.0) : 1.0;
+        if (activeScaleMode === 'auto' && viewport && viewport.getMetrics && recScale > 1.25 && Number(s.max_displacement_mm || 0) > 0) {
+          metricsText += ' · Visual ×' + formatCleanNumber(recScale);
+        }
         hudMetricsPill.classList.remove('is-hidden');
-        hudMetricsPill.textContent = curKg + ' kg · Lentur ' + dCur + ' mm (' + pct + '%)';
+        hudMetricsPill.textContent = metricsText;
       }
     }
     updatePlayButtonVisual(playing);
@@ -2107,12 +2126,22 @@
       var extraWarns = [].concat(Array.isArray(result.warnings) ? result.warnings : [], Array.isArray(result.joint_warnings) ? result.joint_warnings : []);
       var mechWarn = extraWarns.find(function (w) { return String(w || '').toLowerCase().indexOf('tekuk') >= 0 || String(w || '').toLowerCase().indexOf('tercabut') >= 0; });
       if (sfVal < 1.0 || s.status_aman === 'KRITIS') {
+        var isJointFailure = Boolean(frac && (frac.failure_cause === 'joint_failure' || frac.mode === 'joint_separation'));
         resultVerdictCard.className = 'verdict-card is-kritis';
-        resultVerdictBadge.textContent = '⚠ TIDAK KUAT — AKAN PATAH';
-        resultVerdictText.textContent =
-          'Beban uji (' + formatCleanNumber(verdictKg) + ' kg) melampaui kekuatan bahan/struktur. Mulai kritis saat baru mencapai ~' +
-          formatCleanNumber(capKg) + ' kg (' + formatCleanNumber(critPct) + '% beban).';
-        resCriticalBanner.textContent = mechWarn || ('Mulai kritis pada ' + formatCleanNumber(critPct) + '% beban (~' + formatCleanNumber(capKg) + ' kg). Gambar 3D menampilkan ilustrasi zona lemah agar mudah diperiksa.');
+        if (isJointFailure) {
+          resultVerdictBadge.textContent = '⚠ TIDAK KUAT — SAMBUNGAN BERISIKO LEPAS';
+          resultVerdictText.textContent =
+            'Beban uji (' + formatCleanNumber(verdictKg) + ' kg) melampaui kekuatan sambungan (papan aman, lentur asli ' +
+            Number(s.max_displacement_mm || 0).toFixed(2) + ' mm). Mulai kritis saat mencapai ~' +
+            formatCleanNumber(capKg) + ' kg (' + formatCleanNumber(critPct) + '% beban).';
+          resCriticalBanner.textContent = mechWarn || ('Mulai kritis pada ' + formatCleanNumber(critPct) + '% beban (~' + formatCleanNumber(capKg) + ' kg). Pin merah menandai titik sambungan yang berisiko lepas.');
+        } else {
+          resultVerdictBadge.textContent = '⚠ TIDAK KUAT — AKAN PATAH';
+          resultVerdictText.textContent =
+            'Beban uji (' + formatCleanNumber(verdictKg) + ' kg) melampaui kekuatan bahan/struktur. Mulai kritis saat baru mencapai ~' +
+            formatCleanNumber(capKg) + ' kg (' + formatCleanNumber(critPct) + '% beban).';
+          resCriticalBanner.textContent = mechWarn || ('Mulai kritis pada ' + formatCleanNumber(critPct) + '% beban (~' + formatCleanNumber(capKg) + ' kg). Gambar 3D menampilkan ilustrasi zona lemah agar mudah diperiksa.');
+        }
         resCriticalBanner.classList.remove('is-hidden');
       } else if (sfVal < 1.5) {
         resultVerdictCard.className = 'verdict-card is-warn';
@@ -2160,6 +2189,7 @@
       if (viewport) {
         viewport.setVisualization(activeMetric, activeScaleMode);
         viewport.setGhostVisible(ghostVisible);
+        var timelinePts = getTimelinePoints();
         if (surfMesh && isFreshResult) {
           loadedResultId = resId;
           if (loadingMode === 'analysis') {
@@ -2175,6 +2205,12 @@
               viewport.setSurfaceMesh(surfMesh, result);
               viewport.setLoadFactor(1.0);
               timelineIndex = 0;
+              viewport.setTimelinePoints(timelinePts);
+              if (simMode === 'timeline') {
+                if (timelinePts && timelinePts.length > 0) applyTimelinePoint(timelineIndex, gpuPlaying);
+              } else {
+                updatePlayFactorDom(1.0, gpuPlaying);
+              }
               hideLoadingOverlay();
               syncCrackHud();
             });
@@ -2186,7 +2222,6 @@
         } else if (loadingMode === 'analysis' && state !== 'running') {
           hideLoadingOverlay();
         }
-        var timelinePts = getTimelinePoints();
         viewport.setTimelinePoints(timelinePts);
         if (simMode === 'timeline') {
           renderLifetimeSummaryCard();
