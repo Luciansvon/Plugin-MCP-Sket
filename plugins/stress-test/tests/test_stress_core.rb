@@ -1541,6 +1541,86 @@ class StressCoreTests < Minitest::Test
     end
   end
 
+  def test_model_guid_change_keeps_imported_studio_model_and_marks_stale
+    box, = make_box_group(lx_mm: 120.0, ly_mm: 60.0, lz_mm: 18.0, pid: 9301, name: 'rangka-kanan')
+    model = FakeModel.new(title: 'GUID', entities: [box], selection: [box])
+    model.define_singleton_method(:guid) { 'guid-sebelum' }
+    studio = Luciansvon::StressTest::SolidExporter.extract_studio_model(model: model, entity: box)
+    st = Luciansvon::StressTest::PanelDialog.state
+    prev = {
+      studio: st[:studio_model], ver: st[:studio_model_version], guid: st[:studio_model_guid],
+      stale: st[:studio_geometry_stale], source_entities: st[:studio_source_entities],
+      support: st[:support_picks].dup, load: st[:load_picks].dup,
+      result: st[:analysis_result], stale_result: st[:result_stale], reason: st[:result_stale_reason]
+    }
+    begin
+      Luciansvon::StressTest::PanelDialog.send(:apply_imported_studio_model, studio, model: model, source_entities: [box])
+      assert_equal 'guid-sebelum', st[:studio_model_guid]
+
+      model.define_singleton_method(:guid) { 'guid-sesudah' }
+      Luciansvon::StressTest::PanelDialog.send(:check_sketchup_model_consistency!, model)
+
+      assert_equal studio, st[:studio_model], 'Model impor tidak boleh hilang hanya karena GUID dokumen berubah'
+      assert_equal 'guid-sesudah', st[:studio_model_guid]
+      assert st[:studio_geometry_stale], 'Jaring harus ditandai usang agar pengguna bisa mengimpor ulang'
+      payload = Luciansvon::StressTest::PanelDialog.send(:build_studio_payload, include_mesh: false)
+      assert payload[:has_model], 'Panel harus tetap menerima model yang sudah diimpor'
+    ensure
+      st[:studio_model] = prev[:studio]
+      st[:studio_model_version] = prev[:ver]
+      st[:studio_model_guid] = prev[:guid]
+      st[:studio_geometry_stale] = prev[:stale]
+      st[:studio_source_entities] = prev[:source_entities]
+      st[:support_picks] = prev[:support]
+      st[:load_picks] = prev[:load]
+      st[:analysis_result] = prev[:result]
+      st[:result_stale] = prev[:stale_result]
+      st[:result_stale_reason] = prev[:reason]
+    end
+  end
+
+  def test_ignored_joint_is_excluded_from_analysis_setup
+    a, = make_box_group(lx_mm: 100.0, ly_mm: 40.0, lz_mm: 20.0, pid: 9401, name: 'depan')
+    b, = make_box_group(lx_mm: 100.0, ly_mm: 40.0, lz_mm: 20.0, pid: 9402, name: 'belakang')
+    tx = IDENTITY.clone
+    tx.matrix = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 100.0 / 25.4, 0.0, 0.0, 1.0]
+    b.instance_variable_set(:@transformation, tx)
+    model = FakeModel.new(title: 'IgnoreJoint', entities: [a, b], selection: [a, b])
+    studio = Luciansvon::StressTest::SolidExporter.extract_studio_assembly(model: model, entities: [a, b])
+    st = Luciansvon::StressTest::PanelDialog.state
+    prev = {
+      studio: st[:studio_model], ver: st[:studio_model_version], ck: st[:cached_joints_key],
+      cj: st[:cached_joints], ignored: st[:ignored_joint_ids].dup, mj: st[:manual_joints].dup,
+      jm: st[:joint_modes].dup, source: st[:studio_source_entities], guid: st[:studio_model_guid],
+      stale: st[:studio_geometry_stale]
+    }
+    begin
+      Luciansvon::StressTest::PanelDialog.send(:apply_imported_studio_model, studio, model: model, source_entities: [a, b])
+      joints = Luciansvon::StressTest::PanelDialog.send(:cached_or_detect_joints, studio)
+      refute_empty joints
+      before_fp = Luciansvon::StressTest::PanelDialog.send(:setup_fingerprint)
+
+      Luciansvon::StressTest::PanelDialog.send(:handle_remove_joint, joints.first[:id].to_s)
+
+      assert_includes st[:ignored_joint_ids], joints.first[:id].to_s
+      assert_empty Luciansvon::StressTest::PanelDialog.send(:cached_or_detect_joints, studio)
+      refute_equal before_fp, Luciansvon::StressTest::PanelDialog.send(:setup_fingerprint)
+      payload = Luciansvon::StressTest::PanelDialog.send(:build_studio_payload, include_mesh: false)
+      assert_empty payload[:joints]
+    ensure
+      st[:studio_model] = prev[:studio]
+      st[:studio_model_version] = prev[:ver]
+      st[:cached_joints_key] = prev[:ck]
+      st[:cached_joints] = prev[:cj]
+      st[:ignored_joint_ids] = prev[:ignored]
+      st[:manual_joints] = prev[:mj]
+      st[:joint_modes] = prev[:jm]
+      st[:studio_source_entities] = prev[:source]
+      st[:studio_model_guid] = prev[:guid]
+      st[:studio_geometry_stale] = prev[:stale]
+    end
+  end
+
   def test_chunked_export_joint_cache_and_per_pick_load_forces
     box_a, = make_box_group(lx_mm: 100.0, ly_mm: 40.0, lz_mm: 20.0, pid: 9101, name: 'kiri')
     box_b, = make_box_group(lx_mm: 100.0, ly_mm: 40.0, lz_mm: 20.0, pid: 9102, name: 'kanan')

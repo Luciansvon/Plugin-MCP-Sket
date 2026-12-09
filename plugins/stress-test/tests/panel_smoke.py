@@ -37,6 +37,7 @@ window.sketchup = {
   set_all_joints_mode(v) { window.stressCalls.push(['set_all_joints_mode', v]); },
   add_manual_joint(v) { window.stressCalls.push(['add_manual_joint', v]); },
   remove_manual_joint(v) { window.stressCalls.push(['remove_manual_joint', v]); },
+  remove_joint(v) { window.stressCalls.push(['remove_joint', v]); },
   set_support_type(v) { window.stressCalls.push(['set_support_type', v]); },
   set_force(v) { window.stressCalls.push(['set_force', v]); },
   set_force_unit(v) { window.stressCalls.push(['set_force_unit', v]); },
@@ -1289,8 +1290,7 @@ def run_assembly_overload_fracture_and_timeline_flow(browser) -> None:
     page.locator("#sim-slider").fill("100")
     page.locator("#sim-slider").dispatch_event("input")
     page.wait_for_timeout(80)
-    expect(page.locator("#hud-crack-pill")).to_be_visible()
-    expect(page.locator("#hud-crack-pill")).to_contain_text("Ilustrasi retak & patah")
+    expect(page.locator("#hud-crack-pill")).to_be_hidden()
     assert page.evaluate("window.StressTestPanel.getViewportMetrics().fractureSplitActive") is True
     assert page.evaluate("window.StressTestPanel.getViewportMetrics().fractureStyle") == "cantilever_snap"
     expect(page.locator("#result-metrics-grid")).to_contain_text("Perpindahan maksimum")
@@ -1335,7 +1335,8 @@ def run_assembly_overload_fracture_and_timeline_flow(browser) -> None:
     page.locator("#sim-slider").dispatch_event("input")
     expect(page.locator("#sim-percent")).to_have_text("10 Tahun")
     expect(page.locator("#lifetime-wear")).to_have_text("45%")
-    expect(page.locator("#hud-crack-pill")).to_be_visible()
+    expect(page.locator("#hud-crack-pill")).to_be_hidden()
+    assert page.evaluate("window.StressTestPanel.getViewportMetrics().fractureSplitActive") is True
 
     # Open export drawer & test native 1080p FFmpeg frame-sequence export + report in timeline mode
     page.locator("#export-drawer summary").click()
@@ -1359,7 +1360,7 @@ def run_assembly_overload_fracture_and_timeline_flow(browser) -> None:
         "set_part_ignored",
         "set_joint_tolerance",
         "set_joint_mode",
-        "remove_manual_joint",
+        "remove_joint",
         "remove_support_pick",
         "remove_load_pick",
         "add_manual_joint",
@@ -1486,7 +1487,7 @@ def run_center_vfold_plate_flow(browser) -> None:
     page.locator("#sim-slider").fill("100")
     page.locator("#sim-slider").dispatch_event("input")
     page.wait_for_timeout(100)
-    expect(page.locator("#hud-crack-pill")).to_be_visible()
+    expect(page.locator("#hud-crack-pill")).to_be_hidden()
     assert page.evaluate("window.StressTestPanel.getViewportMetrics().fractureSplitActive") is True
     assert page.evaluate("window.StressTestPanel.getViewportMetrics().fractureStyle") == "center_vfold"
     page.screenshot(path=str(ARTIFACTS / "studio-v060-1220-center-vfold.png"))
@@ -1809,8 +1810,7 @@ def run_joint_failure_separation_flow(browser) -> None:
     expect(page.locator("#viewport-import-overlay")).to_be_hidden()
     expect(page.locator("#pane-step-3")).to_be_visible()
     expect(page.locator("#result-verdict-badge")).to_have_text("⚠ TIDAK KUAT — SAMBUNGAN BERISIKO LEPAS")
-    expect(page.locator("#hud-crack-pill")).to_be_visible()
-    expect(page.locator("#hud-crack-pill")).to_have_text("⚠ Ilustrasi sambungan lepas")
+    expect(page.locator("#hud-crack-pill")).to_be_hidden()
     expect(page.locator("#hud-status-pill")).to_be_visible()
     expect(page.locator("#hud-status-pill")).to_contain_text("TIDAK KUAT")
     status_pill_text = page.locator("#hud-status-pill").inner_text()
@@ -1823,9 +1823,10 @@ def run_joint_failure_separation_flow(browser) -> None:
 
     vp_metrics = page.evaluate("window.StressTestPanel.getViewportMetrics()")
     assert vp_metrics.get("fractureStyle") == "joint_separation", f"Expected fractureStyle=='joint_separation', got {vp_metrics}"
-    assert vp_metrics.get("fractureSplitActive") is False, f"Expected fractureSplitActive==False when is_fully_detached==False, got {vp_metrics}"
+    # Gagal sebagian: bagian tetap menempel di sambungan lain, jadi sambungan membuka kecil (animasi), tanpa pin atau pil.
+    assert vp_metrics.get("fractureSplitActive") is True, f"Expected partial joint opening animation, got {vp_metrics}"
+    assert vp_metrics.get("jointIndicatorsVisible") is False, f"Expected no joint pins while animation runs: {vp_metrics}"
 
-    # Verify scrubbing to 0% hides joint marker HUD and scrubbing back to 100% restores it (split remains False)
     page.locator("#sim-slider").fill("0")
     page.locator("#sim-slider").dispatch_event("input")
     expect(page.locator("#hud-crack-pill")).to_be_hidden()
@@ -1834,9 +1835,19 @@ def run_joint_failure_separation_flow(browser) -> None:
     page.locator("#sim-slider").fill("100")
     page.locator("#sim-slider").dispatch_event("input")
     page.wait_for_timeout(80)
+    expect(page.locator("#hud-crack-pill")).to_be_hidden()
+    assert page.evaluate("window.StressTestPanel.getViewportMetrics().fractureSplitActive") is True
+
+    # Cadangan: tanpa pemetaan titik-ke-bagian animasi tidak bisa dibuat, penanda sambungan dipakai.
+    jf_fallback_payload = json.loads(json.dumps(jf_payload))
+    jf_fallback_payload["analysis"]["result_id"] = 33
+    jf_fallback_payload["analysis"]["surface_mesh"].pop("vertex_part_indices", None)
+    page.evaluate(f"window.StressTestPanel.render({json.dumps(jf_fallback_payload)})")
+    page.wait_for_timeout(150)
+    fb_metrics = page.evaluate("window.StressTestPanel.getViewportMetrics()")
+    assert fb_metrics.get("fractureSplitActive") is False, f"Fallback should not animate: {fb_metrics}"
+    assert fb_metrics.get("jointIndicatorsVisible") is True, f"Fallback should show joint pins: {fb_metrics}"
     expect(page.locator("#hud-crack-pill")).to_be_visible()
-    expect(page.locator("#hud-crack-pill")).to_have_text("⚠ Ilustrasi sambungan lepas")
-    assert page.evaluate("window.StressTestPanel.getViewportMetrics().fractureSplitActive") is False
 
     # Case 2: is_fully_detached == True -> isFractureSplitActive() == True with joint_separation style
     jf_detached_payload = json.loads(json.dumps(jf_payload))
@@ -1846,11 +1857,12 @@ def run_joint_failure_separation_flow(browser) -> None:
     page.wait_for_timeout(150)
 
     expect(page.locator("#result-verdict-badge")).to_have_text("⚠ TIDAK KUAT — SAMBUNGAN BERISIKO LEPAS")
-    expect(page.locator("#hud-crack-pill")).to_be_visible()
-    expect(page.locator("#hud-crack-pill")).to_have_text("⚠ Ilustrasi sambungan lepas")
+    # Sambungan lepas penuh: langsung animasi, tanpa pil teks maupun pin merah.
+    expect(page.locator("#hud-crack-pill")).to_be_hidden()
     vp_metrics_detached = page.evaluate("window.StressTestPanel.getViewportMetrics()")
     assert vp_metrics_detached.get("fractureStyle") == "joint_separation", f"Expected fractureStyle=='joint_separation', got {vp_metrics_detached}"
     assert vp_metrics_detached.get("fractureSplitActive") is True, f"Expected fractureSplitActive==True when is_fully_detached==True, got {vp_metrics_detached}"
+    assert vp_metrics_detached.get("jointIndicatorsVisible") is False, f"Expected no joint pins while detach animation runs: {vp_metrics_detached}"
 
     page.screenshot(path=str(ARTIFACTS / "studio-v060-1220-joint-separation.png"))
     assert not errors, f"Console/page errors in joint_failure flow: {errors}"

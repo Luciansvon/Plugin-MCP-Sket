@@ -86,3 +86,16 @@ Biner native Windows x64 `wrong-nebula/forma` (`v0.4.5`, commit `fe9e2886e33d8c5
 | **Unit Test Ekstensi & Bridge** | `ruby tests/test_extension.rb` | **PASS** (3 runs, 65 assertions, 0 failures, 0 errors — memverifikasi **18 alat MCP** termasuk 3 alat Forma dan kontrak `writes_model` / `auto_undo`). |
 | **Unit Test Python (Packaging + Setup)** | `python -m unittest discover -s tests -v` | **PASS** (5 tests OK — `test_installer.py` + `test_setup_forma.py`). |
 | **Kemas Paket `.rbz`** | `python scripts/build_rbz.py` | **PASS** (45 berkas terverifikasi termasuk `core/forma_bridge.rb`, `cadops_studio-backend.exe`, dan `manifest.json`). |
+
+## 5. Pembersihan Face Sekat Internal pada `Clean` (9 Desember 2026)
+
+`MeshSanitizer.sanitize!` sebelumnya hanya membuang *stray edge* dan edge sebidang bermaterial sama. Face sekat internal (tepi yang dipakai ≥3 face) hanya dilaporkan di `inspect_mesh`, sehingga part hasil `boolean_subtract` / `mesh_csg_fallback` tetap `non-manifold` walau sudah di-`Clean` — impor gagal. Sekarang face yang **semua tepinya** dipakai ≥3 face dihapus lebih dulu, dilaporkan sebagai `removed_partition_faces`, lalu diagnostik dihitung ulang sebelum pembersihan sebidang.
+
+| Pemeriksaan | Perintah | Hasil Aktual |
+| --- | --- | --- |
+| **Uji Unit Terpisah** | `ruby tests/test_mesh_partition_cleanup.rb` | **PASS** (2 runs, 12 assertions, 0 failures, 0 errors) — kotak bersekat 4 tepi internal menjadi 0 dan kulit solid tidak ikut terhapus. |
+| **Regresi Ruby CadOps** | `ruby tests/test_core.rb`, `test_extension.rb`, `test_boolean_kernel.rb`, `test_refresh_debounce.rb` | **PASS** (9/6/3/2 runs, 0 failures). |
+| **Uji Langsung SketchUp `27.0.277` (model `produk-TA`)** | `reload_ecosystem_plugins` + `cadops_studio.sanitize_mesh` per part via MCP Hub | **PASS** — 4 part `pengunci rangka dudukan` (2 nakas `4 → 0`, 2 kursi `12 → 0` internal partition edge) dan 4 part `pengunci rangka bawah` (`stray_edges: 1 → 0`, `coplanar_redundant_edges: 2 → 0`). |
+| **Audit Solid Menyeluruh** | `cadops_studio.inspect_target` pada 39 part daun | **PASS** — 39/39 `manifold: true`, `solid_ready: true`, 0 stray / open boundary / internal partition / reversed seam. |
+
+Catatan: hasil `sanitize_mesh` memuat kunci baru `removed_partition_faces`; alat MCP `sanitize_mesh` memakai `manage_operation: false` sehingga setiap pembersihan menjadi satu operasi Undo milik Hub. File yang diubah: `src/cadops_studio/core/mesh_sanitizer.rb` dan `tests/test_mesh_partition_cleanup.rb`.

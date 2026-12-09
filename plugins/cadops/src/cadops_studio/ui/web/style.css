@@ -214,7 +214,7 @@ html[data-layout="ribbon"] body { background: var(--ribbon-bg); }
   padding: 6px 12px;
   border: none;
   border-radius: 5px;
-  background: #095bea;
+  background: var(--ribbon-accent);
   color: #fff;
   font-size: 11.5px;
   font-weight: 700;

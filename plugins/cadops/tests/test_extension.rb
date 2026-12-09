@@ -53,7 +53,7 @@ class CadOpsExtensionTest < Minitest::Test
     refute_empty Sketchup.extensions
   end
 
-  def test_ecosystem_bridge_registers_all_fifteen_cadops_tools
+  def test_ecosystem_bridge_registers_all_cadops_tools
     spec = Luciansvon::SketchUpMcp::Registry.registered['cadops_studio']
     refute_nil spec
     assert_equal '0.3.0', spec[:version]
@@ -94,6 +94,29 @@ class CadOpsExtensionTest < Minitest::Test
       tool = spec[:tools].find { |t| t[:name] == wtool }
       assert tool[:writes_model], "#{wtool} must mark writes_model"
       assert tool[:auto_undo], "#{wtool} must mark auto_undo"
+    end
+  end
+
+  def test_forma_handlers_translate_bridge_errors_to_command_error
+    spec = Luciansvon::SketchUpMcp::Registry.registered['cadops_studio']
+    bridge_error = Bima::CadOps::Core::FormaBridge::Error.new('manifest_digest_mismatch', 'bad manifest')
+    api = Bima::CadOps::API
+    originals = {}
+    %i[forma_status forma_inspect_selection forma_generate_group].each do |name|
+      originals[name] = api.method(name)
+      api.define_singleton_method(name) { |*_args| raise bridge_error }
+    end
+
+    begin
+      %w[forma_status forma_inspect_selection forma_generate_group].each do |name|
+        tool = spec[:tools].find { |t| t[:name] == name }
+        error = assert_raises(Luciansvon::SketchUpMcp::CommandError) do
+          tool[:handler].call(@model, { 'script' => 'part.forma' })
+        end
+        assert_equal 'manifest_digest_mismatch', error.code
+      end
+    ensure
+      originals.each { |name, method| api.define_singleton_method(name, method) }
     end
   end
 

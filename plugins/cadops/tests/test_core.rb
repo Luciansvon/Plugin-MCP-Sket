@@ -245,4 +245,23 @@ class CadOpsCoreTest < Minitest::Test
     fallback_faces = Bima::CadOps::GeometryWriter.write_faces(fallback_entities, specs)
     assert_equal 1, fallback_faces.length
   end
+
+  def test_geometry_writer_with_indices_preserves_spec_index_after_failed_face
+    calls = 0
+    face = Struct.new(:material, :back_material).new(nil, nil)
+    builder = Object.new
+    builder.define_singleton_method(:add_face) do |_outer, holes: nil|
+      calls += 1
+      calls == 1 ? nil : face
+    end
+    entities = Object.new
+    entities.define_singleton_method(:build) { |&block| block.call(builder) }
+    specs = [
+      { outer: [[0, 0, 0], [1, 0, 0], [1, 1, 0]] },
+      { outer: [[0, 0, 0], [2, 0, 0], [2, 2, 0]] }
+    ]
+
+    indexed = Bima::CadOps::GeometryWriter.write_faces(entities, specs, with_indices: true)
+    assert_equal [[1, face]], indexed
+  end
 end

@@ -14,7 +14,7 @@ Ekstensi SketchUp untuk pemodelan CAD visual & presisi (`Bevel`, `Deform`, `Bool
 - **Tab `Boolean`**:
   - `Subtract`, `Union`, `Intersect`, dan `Split` (aman menjaga status `ComponentInstance` & material dominan, dengan opsi `Keep Cutter`).
 - **Tab `Tools`**:
-  - `Clean` (hapus garis lepas & sebidang bermaterial sama), `Mirror` (`X / Y / Z`, opsi `Copy`), dan `Lock BOM` (`raw_stock_bounds_mm` pada `EcoCAD_Meta`).
+  - `Clean` (hapus garis lepas, sebidang bermaterial sama, **dan face sekat internal** yang semua tepinya dipakai ≥3 face), `Mirror` (`X / Y / Z`, opsi `Copy`), dan `Lock BOM` (`raw_stock_bounds_mm` pada `EcoCAD_Meta`).
 
 ## Uji & Pemasangan
 

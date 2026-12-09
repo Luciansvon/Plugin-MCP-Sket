@@ -25,6 +25,8 @@ Tumpuan jepit
 
 Pada uji papan acuan pertama (`1381 × 994 × 20 mm`), bandingkan lendutan dan tegangan dari pengaya SketchUp terhadap nilai acuan rumus tangan serta hasil uji pembanding di Autodesk Inventor. Catat material, satuan, dan toleransi sebelum uji, lalu simpan angka hasilnya. Untuk tahap retak, bandingkan beban saat retak mulai dan jalur rambatnya dengan data uji. Retak yang digambar untuk prototipe diberi label **Ilustrasi retak**. [Panduan pengujian](tests/README.md) · [Nilai Acuan](tests/balok-acuan/nilai-acuan.md)
 
+Kegagalan sambungan ditampilkan terutama lewat **animasi pemisahan bagian** (`joint_separation`), bukan pin atau garis anotasi di atas model. Pin merah dan pil "Ilustrasi sambungan lepas" hanya muncul sebagai cadangan bila data titik-ke-bagian tidak cukup untuk membuat animasi. Kegagalan sebagian tetap dianimasikan dengan jarak lepas setengahnya; label "Ilustrasi sambungan lepas" tetap tercatat di laporan PDF/Excel dan video ekspor.
+
 ## Mulai berkontribusi
 
 ```bash

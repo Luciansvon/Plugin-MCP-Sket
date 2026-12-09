@@ -6,21 +6,21 @@ module Bima
       module_function
 
       # Writes faces using Sketchup::EntitiesBuilder (SU 2022+) with automatic fallback to add_face.
-      def write_faces(entities, face_specs)
+      def write_faces(entities, face_specs, with_indices: false)
         raise ArgumentError, 'Koleksi entities tidak valid.' unless entities
         return [] if face_specs.nil? || face_specs.empty?
 
         if entities.respond_to?(:build)
-          write_with_builder(entities, face_specs)
+          write_with_builder(entities, face_specs, with_indices: with_indices)
         else
-          write_with_fallback(entities, face_specs)
+          write_with_fallback(entities, face_specs, with_indices: with_indices)
         end
       end
 
-      def write_with_builder(entities, face_specs)
+      def write_with_builder(entities, face_specs, with_indices: false)
         created = []
         entities.build do |builder|
-          face_specs.each do |spec|
+          face_specs.each_with_index do |spec, spec_idx|
             outer = spec.fetch(:outer)
             holes = spec[:holes]
             face = if holes && !holes.empty?
@@ -31,15 +31,15 @@ module Bima
             next unless face
 
             apply_face_properties(face, spec)
-            created << face
+            created << (with_indices ? [spec_idx, face] : face)
           end
         end
         created
       end
 
-      def write_with_fallback(entities, face_specs)
+      def write_with_fallback(entities, face_specs, with_indices: false)
         created = []
-        face_specs.each do |spec|
+        face_specs.each_with_index do |spec, spec_idx|
           outer = spec.fetch(:outer)
           face = entities.add_face(outer)
           next unless face
@@ -53,7 +53,7 @@ module Bima
           end
 
           apply_face_properties(face, spec)
-          created << face
+          created << (with_indices ? [spec_idx, face] : face)
         end
         created
       end

@@ -45,6 +45,7 @@ module EcoDraftNativeSmoke
 
   def fixture(model, dir)
     model.start_operation('EcoDraft disposable fixture', true)
+    begin
     part = model.definitions.add('Panel fixture EcoDraft')
     w = 600.0 / 25.4
     h = 300.0 / 25.4
@@ -88,6 +89,10 @@ module EcoDraftNativeSmoke
       a.set_attribute('JoineryStudio_Meta', 'joints_summary', JSON.generate(uuid => 'dowel'))
     end
     model.commit_operation
+    rescue StandardError
+      model.abort_operation
+      raise
+    end
     model.selection.clear
     model.selection.add([a, mirror_root, cut].compact)
     model.save(File.join(dir, 'panel-native-fixture.skp'))
@@ -244,7 +249,13 @@ module EcoDraftNativeSmoke
     timer = UI.start_timer(0.4, true) do
       attempts += 1
       marker = File.join(dir, 'launch.json')
-      next if !File.file?(marker) && attempts < 100
+      unless File.file?(marker)
+        next if attempts < 100
+
+        UI.stop_timer(timer)
+        fail_report({ 'status' => 'failed', 'checks' => [] }, dir, Errno::ENOENT.new(marker))
+        next
+      end
       launch = JSON.parse(File.read(marker, encoding: 'bom|utf-8'))
       model = Sketchup.active_model
       expected = launch['fixture'].to_s

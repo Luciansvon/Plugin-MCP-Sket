@@ -62,7 +62,8 @@
     '        n = rotAxis(n, k, -ang);',
     '      }',
     '    } else if (uBreakStyle == 2) {',
-    '      p = p + (uBreakGapVec + uBreakDropVec) * uBreakProgress;',
+    '      float jointScale = aBreakSide > 1.5 ? 1.0 : 0.5;',
+    '      p = p + (uBreakGapVec + uBreakDropVec) * (uBreakProgress * jointScale);',
     '    } else {',
     '      float ang = uBreakProgress * uBreakAngleMax;',
     '      vec3 r = p - uBreakOrigin;',
@@ -174,7 +175,8 @@
     '        p = uPivotPos + rotAxisLine(r, k, -ang) + (uBreakDropVec * 0.35 + uBreakGapVec * 0.45) * (uBreakProgress * clampAtten);',
     '      }',
     '    } else if (uBreakStyle == 2) {',
-    '      p = p + (uBreakGapVec + uBreakDropVec) * uBreakProgress;',
+    '      float jointScale = aBreakSide > 1.5 ? 1.0 : 0.5;',
+    '      p = p + (uBreakGapVec + uBreakDropVec) * (uBreakProgress * jointScale);',
     '    } else {',
     '      float ang = uBreakProgress * uBreakAngleMax;',
     '      vec3 r = p - uBreakOrigin;',
@@ -543,6 +545,7 @@
       timelinePoint: null,
       crackSegments: [],
       failedJointMarkers: [],
+      jointMarkerHits: [],
       playing: false,
       playPhase: 0.0,
       lastFrameTs: 0,
@@ -1242,6 +1245,7 @@
       var negSide = isVFold ? 2 : 0;
       var posSide = 1;
       var detachedSet = new Set();
+      var fullyDetachedSet = new Set();
       var origin = null;
 
       if (isJointFailure) {
@@ -1250,9 +1254,13 @@
         for (var jfi = 0; jfi < jointFailures.length; jfi++) {
           var jf = jointFailures[jfi];
           if (!jf || typeof jf !== 'object') continue;
-          if (jf.is_fully_detached === true && jf.detached_part_index != null && Number.isFinite(Number(jf.detached_part_index))) {
-            detachedSet.add(Number(jf.detached_part_index));
-            if (!primaryJoint) primaryJoint = jf;
+          if (jf.detached_part_index != null && Number.isFinite(Number(jf.detached_part_index))) {
+            var jfPartIdx = Number(jf.detached_part_index);
+            detachedSet.add(jfPartIdx);
+            if (jf.is_fully_detached === true) {
+              fullyDetachedSet.add(jfPartIdx);
+              if (!primaryJoint || primaryJoint.is_fully_detached !== true) primaryJoint = jf;
+            }
           }
 
           var rawFasteners = Array.isArray(jf.fastener_points_mm) ? jf.fastener_points_mm : [];
@@ -1361,10 +1369,11 @@
               if (vpJ != null && detachedSet.has(Number(vpJ))) dVotes++;
             }
             if (dVotes >= 2) {
+              var jointSideCode = (fullyDetachedSet.has(Number(vertParts[trJ[0]])) || fullyDetachedSet.has(Number(vertParts[trJ[1]])) || fullyDetachedSet.has(Number(vertParts[trJ[2]]))) ? 2.0 : 1.0;
               triSides[tiJ] = posSide;
-              breakArr[tiJ * 3] = 1.0;
-              breakArr[tiJ * 3 + 1] = 1.0;
-              breakArr[tiJ * 3 + 2] = 1.0;
+              breakArr[tiJ * 3] = jointSideCode;
+              breakArr[tiJ * 3 + 1] = jointSideCode;
+              breakArr[tiJ * 3 + 2] = jointSideCode;
               detachedTriCount++;
             }
           }
@@ -1670,12 +1679,14 @@
     function uploadSurfaceMesh(surfaceMesh, resultMeta) {
       state.surfaceMesh = surfaceMesh;
       state.resultMeta = resultMeta || null;
+      state.jointMarkerHits = [];
       if (!surfaceMesh || !Array.isArray(surfaceMesh.vertices_undeformed_mm) || !Array.isArray(surfaceMesh.triangles)) {
         state.femTriCount = 0;
         state.femWireCount = 0;
         state.crackSegments = [];
         state.crackRibbons = [];
         state.failedJointMarkers = [];
+        state.jointMarkerHits = [];
         state.fractureSplit.active = false;
         state.fractureSplit.style = null;
         state.fractureSplit.wallTriCount = 0;
@@ -2091,11 +2102,21 @@
       if (!state.joints || !state.joints.length) return;
       var pinRadius = Math.max(4.0, Math.min(18.0, state.boundsRadius * 0.016));
       var armLen = Math.max(10.0, Math.min(42.0, state.boundsRadius * 0.04));
+      var viewW = canvas.clientWidth || 640;
+      var viewH = canvas.clientHeight || 480;
+      var markerHits = [];
+      var track = function (jid, pts) {
+        for (var ki = 0; ki < pts.length; ki++) {
+          var sp = projectPoint(cam.vp, pts[ki], viewW, viewH);
+          if (sp) markerHits.push({ x: sp[0], y: sp[1], depth: sp[2], joint_id: jid });
+        }
+      };
 
       // Joint seams sit between touching faces, so draw without depth occlusion to remain visible in CAD preview.
       gl.disable(gl.DEPTH_TEST);
       for (var i = 0; i < state.joints.length; i++) {
         var joint = state.joints[i];
+        var jid = joint.joint_id != null ? joint.joint_id : joint.id;
         var mode = String(joint.mode || 'bonded').toLowerCase();
         var geom = extractJointGeometry(joint);
 
@@ -2117,6 +2138,7 @@
           for (var pi = 0; pi < pinPts.length; pi++) {
             drawPinMarker(pinPts[pi], pinRadius, gold, cam);
           }
+          track(jid, pinPts);
         } else if (mode === 'bracket') {
           var orange = [0.98, 0.45, 0.09, 1.0];
           var purple = [0.66, 0.30, 0.96, 1.0];
@@ -2147,6 +2169,7 @@
             drawDynamicLines(lSegs, purple, cam.proj, cam.view, 3.0);
             drawDynamicLines(lSegs, orange, cam.proj, cam.view, 1.6);
           }
+          track(jid, brPts);
         } else {
           // bonded (Lem / Sekrup Penuh): titik biru/tosca sepanjang garis temu
           var teal = [0.04, 0.76, 0.78, 1.0];
@@ -2168,8 +2191,10 @@
           for (var di = 0; di < dotPts.length; di++) {
             drawPinMarker(dotPts[di], pinRadius * 0.65, teal, cam);
           }
+          track(jid, dotPts);
         }
       }
+      state.jointMarkerHits = markerHits;
       gl.enable(gl.DEPTH_TEST);
       gl.depthFunc(gl.LESS);
     }
@@ -2382,8 +2407,13 @@
       gl.depthFunc(gl.LESS);
     }
 
+    function jointSeparationAnimated() {
+      return Boolean(state.fractureSplit.active && state.fractureSplit.style === 'joint_separation');
+    }
+
     function hasActiveFailedJointMarkers() {
       if (!state.surfaceMesh || !state.failedJointMarkers.length) return false;
+      if (jointSeparationAnimated()) return false;
       if (state.simMode === 'timeline') {
         return Boolean(state.timelinePoint && state.timelinePoint.crack_active);
       }
@@ -2397,6 +2427,7 @@
 
     function drawFailedJointIndicators(cam, defFactor) {
       if (!state.failedJointMarkers || !state.failedJointMarkers.length) return;
+      if (jointSeparationAnimated()) return;
       var isTimeline = state.simMode === 'timeline';
       var activeMarkers = [];
       for (var i = 0; i < state.failedJointMarkers.length; i++) {
@@ -2881,7 +2912,7 @@
         startY: e.clientY,
         moved: 0,
         button: e.button,
-        pickAtDown: Boolean(state.pickMode && e.button === 0)
+        pickAtDown: e.button === 0
       };
     });
 
@@ -2931,11 +2962,38 @@
       }
     });
 
+    function pickJointMarkerAt(clientX, clientY) {
+      var hits = state.jointMarkerHits || [];
+      if (!hits.length) return null;
+      var rect = canvas.getBoundingClientRect();
+      if (rect.width < 2 || rect.height < 2) return null;
+      var sx = clientX - rect.left;
+      var sy = clientY - rect.top;
+      var best = null;
+      var bestDist = 16.0;
+      for (var i = 0; i < hits.length; i++) {
+        var h = hits[i];
+        var d = Math.hypot(sx - h.x, sy - h.y);
+        if (d < bestDist - 0.5 || (Math.abs(d - bestDist) <= 0.5 && best && h.depth < best.depth)) {
+          bestDist = d;
+          best = h;
+        }
+      }
+      return best;
+    }
+
     function endDrag(e) {
       if (drag && drag.id === e.pointerId) {
         var cur = drag;
         drag = null;
         canvas.classList.remove('is-dragging');
+        if (e.type === 'pointerup' && cur.pickAtDown && cur.moved <= 5) {
+          var marker = !state.pickMode ? pickJointMarkerAt(e.clientX, e.clientY) : null;
+          if (marker && typeof options.onJointMarkerPicked === 'function') {
+            options.onJointMarkerPicked(marker.joint_id, marker);
+            return;
+          }
+        }
         if (e.type === 'pointerup' && cur.pickAtDown && cur.moved <= 5 && state.pickMode) {
           if (state.pickMode === 'joint_a' || state.pickMode === 'joint_b') {
             var pickedPart = pickPartAt(e.clientX, e.clientY);
@@ -3029,11 +3087,12 @@
         requestRender();
       },
       isCrackVisible: function () {
+        if (jointSeparationAnimated()) return effectiveBreakProgress() > 0.005;
         if (state.simMode === 'timeline') {
           return Boolean(
             state.timelinePoint &&
             state.timelinePoint.crack_active &&
-            (state.crackRibbons.length > 0 || state.crackSegments.length > 0 || state.failedJointMarkers.length > 0 || effectiveBreakProgress() > 0.005)
+            (state.crackRibbons.length > 0 || state.crackSegments.length > 0 || (state.failedJointMarkers.length > 0 && !jointSeparationAnimated()) || effectiveBreakProgress() > 0.005)
           );
         }
         return getActiveCrackSegments().length > 0 || hasActiveFailedJointMarkers() || effectiveBreakProgress() > 0.005;
@@ -3094,6 +3153,7 @@
           femTriCount: state.femTriCount / 3,
           loadFactor: state.loadFactor,
           fractureSplitActive: effectiveBreakProgress() > 0.005,
+        jointIndicatorsVisible: hasActiveFailedJointMarkers(),
           fractureStyle: state.fractureSplit.style || null,
           recommendedScale: state.recommendedScale,
           scaleMode: state.scaleMode

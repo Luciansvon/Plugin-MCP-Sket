@@ -185,11 +185,23 @@ pub fn render_shaded(
     })
 }
 
+fn rgba_buffer_limit(width: u32, height: u32) -> Option<usize> {
+    let bytes = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
+    (bytes > 0 && bytes <= crate::MAX_ARTIFACT_BYTES).then_some(bytes)
+}
+
 pub fn decode_png_rgba(png_base64: &str) -> Option<(u32, u32, Vec<u8>)> {
     let bytes = decode_base64(png_base64)?;
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::ALPHA | png::Transformations::EXPAND);
     let mut reader = decoder.read_info().ok()?;
+    let (width, height) = {
+        let info = reader.info();
+        (info.width, info.height)
+    };
+    rgba_buffer_limit(width, height)?;
     let mut buf = vec![0; reader.output_buffer_size()?];
     let info = reader.next_frame(&mut buf).ok()?;
     if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
@@ -312,6 +324,13 @@ pub fn decode_base64(input: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_rgba_buffer_sizes_beyond_artifact_budget() {
+        assert_eq!(rgba_buffer_limit(2, 2), Some(16));
+        assert!(rgba_buffer_limit(100_000, 100_000).is_none());
+        assert!(rgba_buffer_limit(u32::MAX, u32::MAX).is_none());
+    }
 
     #[test]
     fn z_buffer_occludes_back_triangle_and_encodes_valid_png() {

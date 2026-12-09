@@ -38,20 +38,16 @@ module CadopsTimerStub
   end
 end
 
-module CadopsTimerOverride
-  def start_timer(seconds, repeat, &block)
-    CadopsTimerStub.start_timer(seconds, repeat, &block)
-  end
-
-  def stop_timer(handle)
-    CadopsTimerStub.stop_timer(handle)
-  end
-end
-
-UI.singleton_class.prepend(CadopsTimerOverride)
-
 class CadopsRefreshDebounceTest < Minitest::Test
   def setup
+    @original_start_timer = UI.method(:start_timer)
+    @original_stop_timer = UI.respond_to?(:stop_timer) ? UI.method(:stop_timer) : nil
+    UI.define_singleton_method(:start_timer) do |seconds, repeat, &block|
+      CadopsTimerStub.start_timer(seconds, repeat, &block)
+    end
+    UI.define_singleton_method(:stop_timer) do |handle|
+      CadopsTimerStub.stop_timer(handle)
+    end
     CadopsTimerStub.reset!
     @model = Sketchup::Model.new
     Sketchup.active_model = @model
@@ -62,6 +58,16 @@ class CadopsRefreshDebounceTest < Minitest::Test
     @controller.define_singleton_method(:observe_active_model) { nil }
     @controller.define_singleton_method(:sync_bevel_tool_selection) { nil }
     @controller.define_singleton_method(:push_state) { push_count[:value] += 1 }
+  end
+
+  def teardown
+    UI.define_singleton_method(:start_timer, @original_start_timer)
+    if @original_stop_timer
+      UI.define_singleton_method(:stop_timer, @original_stop_timer)
+    elsif UI.singleton_class.instance_methods(false).include?(:stop_timer)
+      UI.singleton_class.send(:remove_method, :stop_timer)
+    end
+    CadopsTimerStub.reset!
   end
 
   def test_twenty_selection_events_leave_one_timer_and_one_push

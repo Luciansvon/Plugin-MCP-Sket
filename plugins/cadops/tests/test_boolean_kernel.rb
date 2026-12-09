@@ -160,13 +160,15 @@ class CadOpsBooleanKernelTest < Minitest::Test
     bool = Bima::CadOps::Engines::BooleanEngine
     kernel = Bima::CadOps::Core::BooleanKernel
     cyl_tris, cyl_bb = closed_cylinder(radial_segments: 125, height_rings: 3)
-    queries = [
-      { face_id: 1, point: Geom::Point3d.new(1.0, 1.0, 10.0), normal: Geom::Vector3d.new(0, 0, 1) }
-    ]
+    queries = (1..21).map do |face_id|
+      { face_id: face_id, point: Geom::Point3d.new(1.0, 1.0, 10.0), normal: Geom::Vector3d.new(0, 0, 1) }
+    end
 
     Dir.mktmpdir('cadops-bad-bin-') do |tmp|
       corrupt = File.join(tmp, 'bad.exe')
-      File.binwrite(corrupt, 'NOT_AN_EXE')
+      File.binwrite(corrupt, 'MZ_INVALID_BINARY')
+      not_pe = File.join(tmp, 'not_pe.exe')
+      File.binwrite(not_pe, 'NOT_AN_EXE')
 
       # Auto mode must safely fall back to Ruby when worker is corrupt or missing
       auto_a, _auto_b, engine = bool.classify_pair(
@@ -176,7 +178,8 @@ class CadOpsBooleanKernelTest < Minitest::Test
         worker_path: corrupt
       )
       assert_equal 'ruby', engine
-      assert_equal({ 1 => :inside }, auto_a)
+      assert_equal :inside, auto_a[1]
+      assert_equal 21, auto_a.length
 
       # Explicit :rust mode must reject invalid worker cleanly
       err = assert_raises(kernel::Error) do
@@ -184,7 +187,7 @@ class CadOpsBooleanKernelTest < Minitest::Test
           queries, cyl_tris, cyl_bb,
           queries, cyl_tris, cyl_bb,
           backend: :rust,
-          worker_path: corrupt
+          worker_path: not_pe
         )
       end
       assert_equal 'backend_digest_mismatch', err.code

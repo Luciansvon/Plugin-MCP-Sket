@@ -767,9 +767,19 @@ fn capture_cli_subprocess(
         }
     };
 
+    if timed_out {
+        // shortcut: a killed CLI can leave descendants holding the pipes open; detaching the readers avoids an unbounded join.
+        return Ok(CliCaptureResult {
+            exit_code: status.and_then(|s| s.code()),
+            stdout: String::new(),
+            stderr: String::new(),
+            timed_out: true,
+        });
+    }
+
     let out_bytes = t_out.join().unwrap_or_default();
     let err_bytes = t_err.join().unwrap_or_default();
-    if out_bytes.len() > MAX_CLI_CAPTURE_BYTES {
+    if out_bytes.len() > MAX_CLI_CAPTURE_BYTES || err_bytes.len() > MAX_CLI_CAPTURE_BYTES {
         return Err(JobError {
             code: "output_too_large",
             message: "Keluaran teks CLI melebihi batas ukuran aman.",

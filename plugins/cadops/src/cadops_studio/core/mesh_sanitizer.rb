@@ -65,6 +65,7 @@ module Bima
           'smooth_edges' => smooth_count,
           'solid_ready' => manifold && reversed_seams.empty?,
           '_stray_refs' => stray,
+          '_internal_refs' => internal_partition,
           '_coplanar_refs' => coplanar_redundant
         }
       end
@@ -91,6 +92,7 @@ module Bima
         entity = target_ctx.entity
         before = public_report(inspect_mesh(entity.definition))
         removed_stray = 0
+        removed_partition_faces = 0
         removed_coplanar = 0
         made_unique = false
         stock_meta = nil
@@ -119,9 +121,16 @@ module Bima
             removed_stray = stray_refs.length
           end
 
+          diag_after_stray = inspect_mesh(defn)
+          partition_faces = internal_partition_faces(diag_after_stray['_internal_refs'])
+          unless partition_faces.empty?
+            defn.entities.erase_entities(partition_faces)
+            removed_partition_faces = partition_faces.length
+          end
+
           if remove_coplanar
-            diag_after_stray = inspect_mesh(defn)
-            coplanar_refs = diag_after_stray['_coplanar_refs'].select(&:valid?)
+            diag_after_partition = inspect_mesh(defn)
+            coplanar_refs = diag_after_partition['_coplanar_refs'].select(&:valid?)
             unless coplanar_refs.empty?
               defn.entities.erase_entities(coplanar_refs)
               removed_coplanar = coplanar_refs.length
@@ -134,6 +143,7 @@ module Bima
             'sanitize_mesh',
             {
               'removed_stray_edges' => removed_stray,
+              'removed_partition_faces' => removed_partition_faces,
               'removed_coplanar_edges' => removed_coplanar,
               'made_unique' => made_unique
             }
@@ -147,6 +157,7 @@ module Bima
           'persistent_id_path' => target_ctx.persistent_id_path,
           'made_unique' => made_unique,
           'removed_stray_edges' => removed_stray,
+          'removed_partition_faces' => removed_partition_faces,
           'removed_coplanar_edges' => removed_coplanar,
           'before' => before,
           'after' => after,
@@ -362,6 +373,17 @@ module Bima
         return unless vol6 < -1e-6
 
         faces.each { |f| f.reverse! if f.valid? && f.respond_to?(:reverse!) }
+      end
+
+      # Hapus sekat internal (semua tepinya dipakai >=3 face) agar dua ruang menyatu jadi satu solid.
+      def internal_partition_faces(partition_edges)
+        return [] if partition_edges.nil? || partition_edges.empty?
+
+        candidates = partition_edges.flat_map { |edge| edge.faces.select(&:valid?) }.uniq
+        candidates.select do |face|
+          edges = face.respond_to?(:edges) ? face.edges.select(&:valid?) : []
+          !edges.empty? && edges.all? { |edge| edge.faces.select(&:valid?).length > 2 }
+        end
       end
 
       def find_material_by_name(model, name)

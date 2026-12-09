@@ -386,10 +386,12 @@
         activeResultData.fracture.mode === 'joint_separation'
       ))
     );
-    if (isJointSep && crackVisible) {
+    if (splitActive) {
+      crackVisible = false;
+    } else if (isJointSep && crackVisible) {
       hudCrackPill.textContent = '⚠ Ilustrasi sambungan lepas';
     } else {
-      hudCrackPill.textContent = splitActive ? '⚠ Ilustrasi retak & patah' : '⚠ Ilustrasi retak';
+      hudCrackPill.textContent = '⚠ Ilustrasi retak';
     }
     hudCrackPill.classList.toggle('is-hidden', !crackVisible);
   }
@@ -532,6 +534,9 @@
 
   var viewport = window.StressTestViewport3D
     ? window.StressTestViewport3D.create(canvas, {
+      onJointMarkerPicked: function (jointId) {
+        focusJointRow(jointId);
+      },
       onRegionHover: function (pick) {
         if (activePickMode !== 'support' && activePickMode !== 'load') return;
         if (pick && pick.label) {
@@ -1628,6 +1633,25 @@
     }
   }
 
+  function focusJointRow(jointId) {
+    var id = String(jointId == null ? '' : jointId);
+    var rows = jointsList.querySelectorAll('.joint-row');
+    var target = null;
+    for (var i = 0; i < rows.length; i++) {
+      if (String(rows[i].getAttribute('data-joint-id')) === id) {
+        target = rows[i];
+        break;
+      }
+    }
+    if (!target) return;
+    Array.prototype.forEach.call(rows, function (row) { row.classList.remove('is-focused'); });
+    target.classList.add('is-focused');
+    target.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    if (jointsDrawer) jointsDrawer.classList.remove('is-hidden');
+    var pair = target.querySelector('.joint-pair');
+    viewportPickText.textContent = 'Sambungan: ' + (pair ? pair.textContent : id) + ' — klik × untuk mengabaikan';
+  }
+
   function renderAssemblyPartsAndJoints(studio, setup) {
     studio = studio || {};
     setup = setup || {};
@@ -1826,6 +1850,7 @@
 
             var jRow = document.createElement('div');
             jRow.className = 'joint-row';
+            jRow.setAttribute('data-joint-id', String(jid));
 
             var jHead = document.createElement('div');
             jHead.className = 'joint-head';
@@ -1842,19 +1867,19 @@
               manualTag.className = 'mini-pill';
               manualTag.textContent = 'Manual';
               headRight.appendChild(manualTag);
-
-              var delJointBtn = document.createElement('button');
-              delJointBtn.type = 'button';
-              delJointBtn.className = 'joint-del-btn';
-              delJointBtn.textContent = '×';
-              delJointBtn.setAttribute('aria-label', 'Hapus sambungan manual ' + pairTitle);
-              delJointBtn.title = 'Hapus sambungan manual';
-              delJointBtn.addEventListener('click', function () {
-                showBusyPill('Menghapus sambungan...');
-                callRuby('remove_manual_joint', String(jid));
-              });
-              headRight.appendChild(delJointBtn);
             }
+
+            var delJointBtn = document.createElement('button');
+            delJointBtn.type = 'button';
+            delJointBtn.className = 'joint-del-btn';
+            delJointBtn.textContent = '×';
+            delJointBtn.setAttribute('aria-label', (isManual ? 'Hapus sambungan manual ' : 'Abaikan sambungan ') + pairTitle);
+            delJointBtn.title = isManual ? 'Hapus sambungan manual' : 'Abaikan sambungan ini saat analisis';
+            delJointBtn.addEventListener('click', function () {
+              showBusyPill(isManual ? 'Menghapus sambungan...' : 'Mengabaikan sambungan...');
+              callRuby(isManual ? 'remove_manual_joint' : 'remove_joint', String(jid));
+            });
+            headRight.appendChild(delJointBtn);
             jHead.appendChild(headRight);
 
             var jCtrl = document.createElement('div');
@@ -2134,7 +2159,7 @@
             'Beban uji (' + formatCleanNumber(verdictKg) + ' kg) melampaui kekuatan sambungan (papan aman, lentur asli ' +
             Number(s.max_displacement_mm || 0).toFixed(2) + ' mm). Mulai kritis saat mencapai ~' +
             formatCleanNumber(capKg) + ' kg (' + formatCleanNumber(critPct) + '% beban).';
-          resCriticalBanner.textContent = mechWarn || ('Mulai kritis pada ' + formatCleanNumber(critPct) + '% beban (~' + formatCleanNumber(capKg) + ' kg). Pin merah menandai titik sambungan yang berisiko lepas.');
+          resCriticalBanner.textContent = mechWarn || ('Mulai kritis pada ' + formatCleanNumber(critPct) + '% beban (~' + formatCleanNumber(capKg) + ' kg). Animasi 3D menunjukkan bagian yang lepas; pin dipakai hanya jika animasi tidak tersedia.');
         } else {
           resultVerdictBadge.textContent = '⚠ TIDAK KUAT — AKAN PATAH';
           resultVerdictText.textContent =

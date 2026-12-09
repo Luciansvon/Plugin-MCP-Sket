@@ -406,6 +406,13 @@
 
     var params = byId('ribbonParamsGroup');
     var focusId = params.contains(document.activeElement) ? document.activeElement.id : '';
+    var focusValue = null;
+    var focusSelection = null;
+    if (focusId) {
+      var focused = document.activeElement;
+      if ('value' in focused) focusValue = focused.value;
+      if ('selectionStart' in focused) focusSelection = [focused.selectionStart, focused.selectionEnd];
+    }
     params.innerHTML = '';
 
     var bevel = state.bevel || {};
@@ -502,7 +509,14 @@
       }
     }
 
-    if (focusId && byId(focusId)) byId(focusId).focus({ preventScroll: true });
+    if (focusId && byId(focusId)) {
+      var restored = byId(focusId);
+      if (focusValue !== null && 'value' in restored) restored.value = focusValue;
+      restored.focus({ preventScroll: true });
+      if (focusSelection && typeof restored.setSelectionRange === 'function') {
+        try { restored.setSelectionRange(focusSelection[0], focusSelection[1]); } catch (error) { /* non-text control */ }
+      }
+    }
   }
 
   function renderStatusAndGuard(state) {

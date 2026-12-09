@@ -4,6 +4,8 @@
   const G = window.EcoGeometry;
   const K = window.EcoDraftKernel;
   const { add, sub, mul, dist, unit, perp, mix, arc, path, line, text, angle, clamp } = G;
+  const marginMm = doc => clamp(Number(doc.options.margin_mm) || 10, 5, 25);
+  const arrowSizeMm = style => clamp(Number(style.arrow_mm) || 2.5, .5, 10);
   const LAYERS = [
     ["00_BORDER", "#232c38", 0.35, []], ["01_CUT", "#182132", 0.35, []],
     ["02_VISIBLE", "#243648", 0.18, []], ["03_HIDDEN", "#576a7e", 0.10, [3, 1.5]],
@@ -159,7 +161,7 @@
   function templateMarks(doc, sheet, index) {
     const mode = sheet.template || doc.options.template || "compact";
     if (!sheet.master || mode === "blank") return [];
-    const margin = clamp(Number(doc.options.margin_mm) || 10, 5, 25);
+    const margin = marginMm(doc);
     const left = mode === "iso" ? Math.max(margin, 20) : margin;
     const right = sheet.width - margin, top = sheet.height - margin;
     if (mode === "frame") return [rectangle([left, margin, right, top], "00_BORDER")];
@@ -200,7 +202,7 @@
   }
 
   function defaultBomLayout(doc, sheet) {
-    const margin = clamp(Number(doc.options.margin_mm) || 10, 5, 25);
+    const margin = marginMm(doc);
     const leftMargin = Math.max(margin, 20);
     return {
       x: leftMargin + 4,
@@ -285,7 +287,9 @@
     const origin = [view.at[0] + b[0] * view.scale, view.at[1] + b[1] * view.scale - 5];
     const magnitude = Math.max(20 / view.scale, 1);
     const major = 10 ** Math.floor(Math.log10(magnitude));
-    const length = magnitude >= major * 5 ? major * 5 : magnitude >= major * 2 ? major * 2 : major;
+    let length = major;
+    if (magnitude >= major * 5) length = major * 5;
+    else if (magnitude >= major * 2) length = major * 2;
     const [x, y] = sub(origin, [0, 3.2]), end = x + length * view.scale;
     return [
       text(origin, view.view.title + "  " + scaleText(view.scale), 2.5),
@@ -353,8 +357,6 @@
     const user = sheet.marks.map(item => ({ ...item, editId: item.id }));
     return [border, ...views, [...user, ...sheet.annotations]];
   }
-
-  const layout = (doc, sheet, index) => layoutGroups(doc, sheet, index).flat().filter(item => layerVisible(doc, sheet, item));
 
   const sourceShape = item => item.frame ? item.world : item;
   const sourcePoint = (item,p) => item.frame ? mul(sub(p,item.frame.at),1/item.frame.scale) : p;
@@ -477,7 +479,7 @@
   }
 
   function arrow(base, vector, style) {
-    const size = clamp(Number(style.arrow_mm) || 2.5, .5, 10);
+    const size = arrowSizeMm(style);
     const tip = add(base, mul(vector, size));
     const normal = mul(perp(vector), size*.22);
     if (style.arrow === "dot") return [arc(base,size*.17,0,G.TAU,"06_DIM")];
@@ -491,7 +493,7 @@
     const direction=dist(center,target)>G.EPS ? target : rim.point;
     const tip=curve ? G.curvePoint(curve,G.curveFraction(curve,direction)) : rim.point;
     const radial=unit(sub(tip,center));
-    const arrowSize=clamp(Number(style.arrow_mm)||2.5,.5,10);
+    const arrowSize=arrowSizeMm(style);
     const elbow=add(tip,mul(radial,Math.max(arrowSize+1,G.dot(sub(target,tip),radial))));
     const left=radial[0]<-G.EPS || (Math.abs(radial[0])<=G.EPS && target[0]<center[0]);
     const [labelLeft,,labelRight]=G.bounds(caption);
@@ -589,8 +591,9 @@
     }
     if (["DRA","DDI","DAR"].includes(kind)) {
       const radius=refs[0].radius ?? lengthBetween(first,last);
-      const length = kind === "DDI" ? radius*2 : kind === "DAR" ? radius*Math.abs(refs[0].sweep ?? dimension.sweep ?? G.TAU) : radius;
-      const prefix = kind === "DDI" ? "Ø" : kind === "DAR" ? "⌒" : "R";
+      let length = radius, prefix = "R";
+      if (kind === "DDI") { length = radius * 2; prefix = "Ø"; }
+      else if (kind === "DAR") { length = radius * Math.abs(refs[0].sweep ?? dimension.sweep ?? G.TAU); prefix = "⌒"; }
       const target=c || add(b,[7,5]);
       const value=prefix+dimValue(length,style);
       if (kind!=="DAR") return radialLeader(a,refs[1],target,label([0,0],value),style);
@@ -710,7 +713,11 @@
     if (code!==undefined && code<0) return {kind:null,center:point};
     const horizontal=code===undefined ? Math.abs(dx)>=Math.abs(dy) : code%2===0;
     const sign=firstAngle ? -1 : 1;
-    const direction=horizontal ? (dx*sign>0 ? 1 : 0) : (dy*sign>0 ? 2 : 3);
+    let direction = 3;
+    if (horizontal) {
+      direction = 0;
+      if (dx * sign > 0) direction = 1;
+    } else if (dy * sign > 0) direction = 2;
     const kind=code===undefined ? PROJECTIONS[parent.view.kind]?.[direction] : CAMERA_KINDS[Math.floor(code/2)];
     return {kind, axis:horizontal ? "horizontal" : "vertical",
       center:horizontal ? [point[0],center[1]] : [center[0],point[1]]};
@@ -896,9 +903,10 @@
     current.warnings = incoming.warnings;
     current.options.hidden = incoming.options.hidden;
     current.options.projection = incoming.options.projection;
-    const updates=targets ? matchSyncSheets(current,incoming,targets)
-      : incoming.sheets.length===current.sheets.length ? current.sheets.map((target,i)=>[target,incoming.sheets[i]])
-      : [[current.sheets[index],incoming.sheets[0]]];
+    let updates;
+    if (targets) updates = matchSyncSheets(current, incoming, targets);
+    else if (incoming.sheets.length === current.sheets.length) updates = current.sheets.map((target, i) => [target, incoming.sheets[i]]);
+    else updates = [[current.sheets[index], incoming.sheets[0]]];
     for (const [target,updated] of updates) {
       target.views=updated.views.map((next,i)=>{
         const previous=target.views[i];
@@ -915,7 +923,7 @@
   window.EcoDocument = {
     uid, LAYERS, LAYER, DRAFT_SCALES, PROJECTIONS, SIZES, scaleText, rectangle, normalize, historyCopy, layerVisible,
     templateMarks, defaultBomLayout, bomBounds, bomMarks, viewportLabelMarks,
-    placedView, layout, layoutGroups, anchor, resolve, dimValue, measurement, linearAxis, measuredArea, lengthBetween, dimensionMarks, rebuildDimensions, reconnectDimensionRef,
+    placedView, layoutGroups, anchor, resolve, dimValue, measurement, linearAxis, measuredArea, lengthBetween, dimensionMarks, rebuildDimensions, reconnectDimensionRef,
     fitViewport, isDetailViewport, viewportBounds, viewportFrame, resizeViewportFrame, applyViewportResize, projectionTarget, projectionLink, projectionParent, viewportAtCenter,
     viewportChanges, reflowProjections, releaseProjectionLinks, addMarkup, matchSyncSheets, mergeSync, sourceShape, moveDimension, reframeViewport, shiftViewport
   };

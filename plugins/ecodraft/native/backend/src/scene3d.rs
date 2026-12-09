@@ -434,6 +434,7 @@ fn hatch_style(material: &str) -> (f64, f64, Option<f64>) {
             ["solid end", "end grain", "melintang"],
             (15.0, 2.2, Some(75.0)),
         ),
+        (["fill", "isian", "solid fill"], (0.0, 1.1, None)),
         (["solid", "wood", "kayu"], (10.0, 2.8, None)),
         (["plywood", "multipleks", "ply"], (35.0, 2.8, Some(145.0))),
         (["mdf", "hmr", "particle"], (55.0, 2.1, Some(125.0))),
@@ -444,7 +445,6 @@ fn hatch_style(material: &str) -> (f64, f64, Option<f64>) {
         (["concrete", "beton", "semen"], (20.0, 4.4, Some(110.0))),
         (["brick", "bata", "batu"], (0.0, 3.5, Some(90.0))),
         (["rubber", "karet", "isolasi"], (75.0, 2.6, Some(105.0))),
-        (["fill", "isian", "solid fill"], (0.0, 1.1, None)),
     ];
     patterns
         .into_iter()
@@ -533,7 +533,9 @@ fn measure_line(
     if frame.perspective {
         for (i, parameter) in parameters.iter_mut().enumerate() {
             let t = positions[i];
-            *parameter = t * projected[0][2] / ((1.0 - t) * projected[1][2] + t * projected[0][2]);
+            let near = projected[0][2];
+            let far = projected[1][2];
+            *parameter = t * far / ((1.0 - t) * near + t * far);
         }
     }
     Measure::Line {
@@ -1068,4 +1070,35 @@ pub fn project(scene: &Snapshot, spec: &ViewSpec, plot_scale: f64) -> Result<Vie
         raster,
         spec: spec.clone(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn measure_line_inverts_perspective_projection() {
+        let frame = Frame {
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
+            eye: [0.0, 0.0, 1.0],
+            center: [0.0, 0.0, 0.0],
+            distance: 1000.0,
+            perspective: true,
+        };
+        let xyz = [[0.0, 0.0, 0.0], [100.0, 0.0, 100.0]];
+        let projected = [frame.point(xyz[0]), frame.point(xyz[1])];
+        let middle = [50.0, 0.0, 50.0];
+        let span = [xy(projected[0]), xy(frame.point(middle))];
+        let measure = measure_line(frame, xyz, projected, span, [0.0; 3]);
+        let Measure::Line { ends, .. } = measure else {
+            panic!("expected line measure");
+        };
+        assert!(
+            ends[1].iter().zip(middle).all(|(got, want)| (got - want).abs() < 1e-6),
+            "perspective midpoint measured at {:?}, expected {:?}",
+            ends[1],
+            middle
+        );
+    }
 }

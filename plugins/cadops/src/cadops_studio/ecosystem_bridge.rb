@@ -473,6 +473,10 @@ module Bima
 
       def handle_forma_status(_model, _arguments)
         API.forma_status
+      rescue Core::FormaBridge::Error => error
+        raise_command_error(error.code, error.message)
+      rescue ArgumentError => error
+        raise_command_error('invalid_arguments', error.message)
       end
 
       def handle_forma_inspect_selection(model, arguments)

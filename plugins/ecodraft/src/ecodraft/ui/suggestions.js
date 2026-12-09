@@ -20,8 +20,11 @@
       this.rows = this.commands
         .map(([code, [label]], order) => {
           const alias = Object.keys(this.aliases).find(word => this.aliases[word] === code && word.startsWith(value));
-          const score = code === value || alias === value ? 0
-            : code.startsWith(value) ? 1 : alias ? 2 : label.toUpperCase().startsWith(value) ? 3 : 4;
+          let score = 4;
+          if (code === value || alias === value) score = 0;
+          else if (code.startsWith(value)) score = 1;
+          else if (alias) score = 2;
+          else if (label.toUpperCase().startsWith(value)) score = 3;
           return { code, label, alias, score, order };
         })
         .filter(row => row.score < 4)

@@ -54,3 +54,36 @@ Sedang — setiap pesan status di atas kanvas `WebGL2` wajib memiliki batas hidu
 - [ ] Same root cause seen in another project
 - [ ] Root cause belongs to shared infrastructure
 - [ ] Shared prevention/change required
+
+---
+
+## INC-0002 - Anotasi pin merah menutupi visualisasi kegagalan sambungan
+
+Status: Resolved  
+First observed: 2026-12-09  
+Environment: SketchUp Desktop 27.0.277 (Windows 11, UI::HtmlDialog Edge WebView2), StressTest `0.6.0`
+
+### Symptom
+
+Saat analisis assembly menghasilkan `mode: "joint_separation"`, layar 3D menampilkan outline kotak merah dan pin bintang merah di sepanjang sambungan, disertai pil "Ilustrasi sambungan lepas" di atas model. Anotasi ini menutupi geometri dan bentuk kegagalan, sehingga pengguna lebih mudah salah membaca bagian mana yang benar-benar lepas.
+
+### Root cause
+
+`ui/viewport3d.js` menggambar `failedJointMarkers` (outline + pin) tanpa memeriksa apakah animasi pemisahan sudah berjalan. `studio.js:379-394` (`syncCrackHud`) juga menampilkan pil teks hanya dari `isCrackVisible()`, yang bernilai benar karena marker aktif. Data `joint_failures[]` dari Rust sudah memuat `detached_part_index` dan `is_fully_detached`, sehingga animasi dapat dibuat langsung tanpa anotasi tambahan.
+
+### Fix
+
+- `ui/viewport3d.js`: saat `fractureSplit.active && fractureSplit.style === "joint_separation"`, pin dan outline tidak digambar, `isCrackVisible()` tidak menganggap marker sebagai retak, dan shader memberi kode sisi `2` untuk lepas penuh serta `1` untuk lepas sebagian (setengah jarak).
+- `ui/studio.js`: pil teks disembunyikan selama animasi berjalan; teks cadangan di banner hasil tidak lagi menyebut pin merah.
+- Pin dan pil tetap tampil sebagai cadangan bila `vertex_part_indices` tidak ada sehingga animasi tidak dapat dibuat. Label "Ilustrasi sambungan lepas" tetap tercatat di laporan dan video ekspor.
+
+### Verification
+
+- `node --check` pada `studio.js` dan `viewport3d.js`: lulus.
+- `ruby tests/test_stress_core.rb`: 34 runs, 498 assertions, 0 failures.
+- Alur Playwright yang tersentuh: CAD/material/load, overload fracture, V-fold, stale invalidation, dan joint separation lulus. Satu alur ekspor video gagal dengan `0 byte` juga pada kode sebelum perubahan ini, sehingga bukan regresi INC-0002.
+- `cargo test --manifest-path native/backend/Cargo.toml`: 15 + 31 test lulus.
+
+### Recurrence risk
+
+Sedang. Setiap penanda kegagalan baru wajib memeriksa status animasi aktif sebelum menggambar overlay di atas model, dan uji Playwright perlu memeriksa `jointIndicatorsVisible: false` saat animasi berjalan.

@@ -77,7 +77,7 @@ module BimaPlugin_ecodraft
         raise Backend::Error.new('invalid_format', 'Pilih PDF, DXF, SVG, atau PNG.')
       end
 
-      directory = File.join(ENV['LOCALAPPDATA'] || Dir.home, 'EcoDraft', 'Exports')
+      directory = File.expand_path(File.join(ENV['LOCALAPPDATA'] || Dir.home, 'EcoDraft', 'Exports'))
       FileUtils.mkdir_p(directory)
       slug = name.to_s.gsub(/[^\p{L}\p{N}_-]+/, '-').gsub(/\A-+|-+\z/, '')[0, 72]
       slug = 'gambar' if slug.empty?

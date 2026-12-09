@@ -206,6 +206,7 @@ module Bima
         previous = @dialog
         @dialog = nil
         @ready = false
+        stop_refresh_timer
         clear_profile_preview
         previous.close if previous&.visible?
       end

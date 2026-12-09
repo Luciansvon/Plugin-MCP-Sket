@@ -2040,6 +2040,12 @@ body {
   min-width: 0;
 }
 
+.joint-row.is-focused {
+  border-color: #4d9dff;
+  outline: 2px solid rgba(77, 157, 255, 0.45);
+  background: rgba(77, 157, 255, 0.14);
+}
+
 .joint-head {
   display: flex;
   align-items: center;

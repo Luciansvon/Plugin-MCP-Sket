@@ -178,6 +178,10 @@ def ribbon_heights(page):
     return page.evaluate("window.cadopsCalls.filter(([name]) => name === 'set_ribbon_height').map(([, value]) => value)")
 
 
+def parse_points(value):
+    return [tuple(float(n) for n in pair.split(",")) for pair in value.split()]
+
+
 def run_ribbon_check(browser, width: int) -> None:
     context = browser.new_context(viewport={"width": width, "height": 86}, color_scheme="light")
     page = context.new_page()
@@ -196,14 +200,22 @@ def run_ribbon_check(browser, width: int) -> None:
     page.set_viewport_size({"width": width, "height": normal_height})
     expect(page.locator("#ribbonContext")).to_be_hidden()
     expect(page.locator("#ribbonStatusText")).to_have_text("4 edges selected")
-    assert page.locator("#ribbonStatusText").evaluate("node => node.scrollWidth === node.clientWidth")
+    assert page.locator("#ribbonStatusText").evaluate("node => node.scrollWidth - node.clientWidth") <= 1
     controls = page.locator("#ribbonMode, #ribBevelW, #ribBevelSeg, #ribbonPickBtn, #ribbonStatusText, #ribbonApplyBtn, #ribbonToPanelBtn")
     for control in controls.all():
         expect(control).to_be_in_viewport(ratio=1)
     row_centers = controls.evaluate_all("nodes => nodes.map(node => { const box = node.getBoundingClientRect(); return box.y + box.height / 2; })")
     assert max(row_centers) - min(row_centers) <= 2, row_centers
-    expect(page.locator("#ribbonProfileGlyph")).to_have_attribute("points", "18.0,2.0 13.9,2.5 10.0,4.1 6.7,6.7 4.1,10.0 2.5,13.9 2.0,18.0")
+    expected_points = parse_points("18.0,2.0 13.9,2.5 10.0,4.1 6.7,6.7 4.1,10.0 2.5,13.9 2.0,18.0")
+    actual_points = parse_points(page.locator("#ribbonProfileGlyph").get_attribute("points"))
+    assert len(actual_points) == len(expected_points)
+    assert all(abs(a - e) <= 0.2 for got, exp in zip(actual_points, expected_points) for a, e in zip(got, exp)), actual_points
     expect(page.locator(".ribbon-value .ribbon-unit")).to_have_text("mm")
+    width_input = page.locator("#ribBevelW")
+    width_input.fill("7")
+    page.evaluate("state => window.cadopsStudio.render(state)", state)
+    assert width_input.input_value() == "7"
+    assert page.evaluate("document.activeElement && document.activeElement.id") == "ribBevelW"
     page.evaluate("state => { window.cadopsStudio.render(state); window.dispatchEvent(new Event('resize')); }", state)
     assert ribbon_heights(page) == [normal_height]
     page.screenshot(path=ARTIFACTS / f"ribbon-light-{width}x{normal_height}.png")

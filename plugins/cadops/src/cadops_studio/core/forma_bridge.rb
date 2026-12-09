@@ -213,7 +213,11 @@ module Bima
           out_target = out_png_path.to_s.strip
           raise Error.new('invalid_arguments', 'Path output PNG wajib diisi.') if out_target.empty?
 
-          px = Integer(size)
+          begin
+            px = Integer(size)
+          rescue ArgumentError, TypeError
+            raise Error.new('invalid_arguments', 'Ukuran render PNG harus antara 64 dan 2048 px.')
+          end
           raise Error.new('invalid_arguments', 'Ukuran render PNG harus antara 64 dan 2048 px.') unless px.between?(64, 2048)
 
           info = resolve_binary!(forma_path: forma_path)
@@ -410,7 +414,8 @@ module Bima
           end
 
           sha = Digest::SHA256.hexdigest(image)
-          expected_sha = manifest&.dig('binaries', expected_name, 'sha256')
+          binaries = manifest.is_a?(Hash) ? manifest['binaries'] : nil
+          expected_sha = binaries.is_a?(Hash) ? binaries.dig(expected_name, 'sha256') : nil
           if expected_sha && sha.downcase != expected_sha.to_s.downcase
             raise Error.new('manifest_digest_mismatch', "SHA-256 #{expected_name} tidak cocok dengan manifest.json.")
           end

@@ -90,11 +90,11 @@ module Bima
           end
 
           ents = created_grp.definition.entities
-          created_faces = GeometryWriter.write_faces(ents, specs)
-          created_faces.each_with_index do |face, idx|
-            next unless face.valid? && specs[idx] && specs[idx][:normal]
+          created_faces = GeometryWriter.write_faces(ents, specs, with_indices: true)
+          created_faces.each do |spec_idx, face|
+            next unless face.valid? && specs[spec_idx] && specs[spec_idx][:normal]
 
-            face.reverse! if face.respond_to?(:reverse!) && face.normal.dot(specs[idx][:normal]) < 0.0
+            face.reverse! if face.respond_to?(:reverse!) && face.normal.dot(specs[spec_idx][:normal]) < 0.0
           end
           soften_forma_seams!(ents)
           stray = ents.grep(Sketchup::Edge).select { |e| e.valid? && e.faces.empty? }

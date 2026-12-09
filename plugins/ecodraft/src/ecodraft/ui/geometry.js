@@ -25,6 +25,13 @@
   const path = (points, closed = false, layer) => mark("path", { points, closed }, layer);
   const arc = (c, r, start = 0, sweep = TAU, layer) => mark("arc", { c, r, start, sweep }, layer);
   const text = (at, value, height = 2.5, layer = "07_ANNO", turn = 0) => mark("text", { at, text: value, height, angle: turn }, layer);
+  const unitScale = token => {
+    if (token.endsWith("cm")) return 10;
+    if (token.endsWith("in")) return 25.4;
+    if (token.endsWith("mm")) return 1;
+    if (token.endsWith("m")) return 1000;
+    return 1;
+  };
 
   function calculate(input) {
     const source = input.replace(/\s+/g, "").replace(/,/g, ".");
@@ -40,8 +47,7 @@
       }
       if (token === "+" || token === "-") return (token === "-" ? -1 : 1) * primary();
       if (!token || !/^(?:\d|\.)/.test(token)) throw Error("Angka belum lengkap.");
-      const scale = token.endsWith("cm") ? 10 : token.endsWith("in") ? 25.4 : token.endsWith("mm") ? 1 : token.endsWith("m") ? 1000 : 1;
-      return Number.parseFloat(token) * scale;
+      return Number.parseFloat(token) * unitScale(token);
     }
     function product() {
       let value = primary();

@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative '../core/boolean_kernel'
+
 module Bima
   module CadOps
     MM_PER_INCH = 25.4 unless const_defined?(:MM_PER_INCH, false)

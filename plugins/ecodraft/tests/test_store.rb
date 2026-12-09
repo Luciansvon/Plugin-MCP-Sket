@@ -46,6 +46,12 @@ class TestEcoDraftStore < Minitest::Test
     end
   end
 
+  def test_destination_uses_a_normalized_export_directory
+    base = ENV.fetch('LOCALAPPDATA', Dir.home)
+    expected = File.join(File.expand_path(base), 'EcoDraft', 'Exports', 'ecodraft-Meja-20.pdf')
+    assert_equal expected, Store.destination('Meja 20', 'pdf')
+  end
+
   def test_preview_response_leaves_the_current_document_in_workspace
     workspace = BimaPlugin_ecodraft::Workspace
     model = Object.new

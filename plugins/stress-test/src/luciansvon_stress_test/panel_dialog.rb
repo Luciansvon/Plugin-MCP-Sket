@@ -80,6 +80,7 @@ module Luciansvon
           ignored_part_ids: [],
           joint_modes: {},
           manual_joints: [],
+          ignored_joint_ids: [],
           gap_tolerance_mm: 1.5,
           lifetime_options: {
             'usage_mode' => 'cyclic',
@@ -162,6 +163,7 @@ module Luciansvon
           gap_tolerance_mm: state[:gap_tolerance_mm].to_f.round(4),
           joint_modes: (state[:joint_modes] || {}).transform_keys(&:to_s).sort.to_h,
           manual_joints: manual_sorted,
+          ignored_joint_ids: Array(state[:ignored_joint_ids]).map(&:to_s).sort,
           support_picks: canonical_picks_fingerprint(state[:support_picks]),
           load_picks: canonical_picks_fingerprint(state[:load_picks], include_load_fields: true)
         }
@@ -233,14 +235,17 @@ module Luciansvon
 
         cur_guid = model&.respond_to?(:guid) ? model.guid.to_s : nil
         if state[:studio_model_guid] && cur_guid && state[:studio_model_guid] != cur_guid
-          state[:studio_model] = nil
-          state[:studio_source_entities] = nil
-          state[:studio_geometry_stale] = false
+          # Setiap aksi panel (sambungan, bahan, tumpuan, beban) memanggil refresh.
+          # Membuang jaring impor di sini membuat model hilang hanya karena GUID dokumen berubah.
           state[:studio_model_guid] = cur_guid
+          state[:studio_geometry_stale] = true
           state[:support_picks] = []
           state[:load_picks] = []
           sync_legacy_single_picks!
-          invalidate_analysis_result!(model)
+          mark_result_stale_if_needed!(
+            model,
+            reason: 'Dokumen SketchUp berubah sejak model diimpor. Klik Impor Pilihan untuk menyegarkan jaring 3D.'
+          )
           return
         end
 
@@ -697,6 +702,7 @@ module Luciansvon
           studio_version.to_i,
           state[:gap_tolerance_mm].to_f.round(3),
           Array(state[:ignored_part_ids]).map(&:to_s).sort,
+          Array(state[:ignored_joint_ids]).map(&:to_s).sort,
           Array(state[:manual_joints]).map do |mj|
             [mj[:id] || mj['id'], mj[:part_a_id] || mj['part_a_id'], mj[:part_b_id] || mj['part_b_id'], mj[:mode] || mj['mode']]
           end
@@ -711,20 +717,30 @@ module Luciansvon
         return [] unless studio[:is_assembly] || raw_parts.length > 1
 
         cache_key = build_joints_cache_key
-        if state[:cached_joints_key] == cache_key && state[:cached_joints].is_a?(Array)
-          return SolidExporter.apply_joint_modes(joints: state[:cached_joints], joint_modes: state[:joint_modes])
-        end
+        joints = if state[:cached_joints_key] == cache_key && state[:cached_joints].is_a?(Array)
+                   SolidExporter.apply_joint_modes(joints: state[:cached_joints], joint_modes: state[:joint_modes])
+                 else
+                   detected = SolidExporter.detect_assembly_joints(
+                     parts: raw_parts,
+                     tolerance_mm: state[:gap_tolerance_mm],
+                     ignored_part_ids: state[:ignored_part_ids],
+                     joint_modes: {},
+                     manual_joints: state[:manual_joints]
+                   )
+                   state[:cached_joints_key] = cache_key
+                   state[:cached_joints] = detected
+                   SolidExporter.apply_joint_modes(joints: detected, joint_modes: state[:joint_modes])
+                 end
 
-        detected = SolidExporter.detect_assembly_joints(
-          parts: raw_parts,
-          tolerance_mm: state[:gap_tolerance_mm],
-          ignored_part_ids: state[:ignored_part_ids],
-          joint_modes: {},
-          manual_joints: state[:manual_joints]
-        )
-        state[:cached_joints_key] = cache_key
-        state[:cached_joints] = detected
-        SolidExporter.apply_joint_modes(joints: detected, joint_modes: state[:joint_modes])
+        ignored = {}
+        Array(state[:ignored_joint_ids]).each { |id| ignored[id.to_s] = true }
+        return joints if ignored.empty?
+
+        joints.reject do |j|
+          ignored[j[:id].to_s] ||
+            ignored[(j[:joint_id] || j[:id]).to_s] ||
+            ignored["#{j[:part_a_id]}|#{j[:part_b_id]}"]
+        end
       end
       private_class_method :cached_or_detect_joints
 
@@ -1112,6 +1128,7 @@ module Luciansvon
         state[:ignored_part_ids] = []
         state[:joint_modes] = {}
         state[:manual_joints] = []
+        state[:ignored_joint_ids] = []
         state[:gap_tolerance_mm] = 1.5
         if studio.is_a?(Hash) && studio[:joints].is_a?(Array)
           state[:cached_joints_key] = build_joints_cache_key(studio_version: state[:studio_model_version])
@@ -1469,6 +1486,37 @@ module Luciansvon
         refresh(skip_model_scan: true)
       end
       private_class_method :handle_remove_manual_joint
+
+      # Sambungan otomatis boleh diabaikan bila kontaknya bukan sambungan nyata
+      # (misal pengait yang hanya menumpu). Joint yang diabaikan tidak masuk tie FEA.
+      def handle_remove_joint(raw_id)
+        clear_studio_error!
+        target_id = raw_id.to_s.strip
+        return if target_id.empty?
+
+        keys = [target_id]
+        studio = state[:studio_model]
+        if studio
+          found = cached_or_detect_joints(studio).find do |j|
+            j[:id].to_s == target_id || (j[:joint_id] || j[:id]).to_s == target_id
+          end
+          if found
+            keys << "#{found[:part_a_id]}|#{found[:part_b_id]}"
+            state[:manual_joints].reject! do |mj|
+              [mj[:part_a_id].to_s, mj[:part_b_id].to_s].sort ==
+                [found[:part_a_id].to_s, found[:part_b_id].to_s].sort
+            end
+          end
+        end
+
+        ignored = Array(state[:ignored_joint_ids]).map(&:to_s)
+        state[:ignored_joint_ids] = (ignored + keys).uniq
+        state[:validation] = nil
+        refresh(skip_model_scan: true)
+      rescue StandardError
+        nil
+      end
+      private_class_method :handle_remove_joint
 
       def handle_set_lifetime_options(json_str)
         data = JSON.parse(json_str.to_s)
@@ -2328,6 +2376,7 @@ module Luciansvon
         dialog.add_action_callback('set_all_joints_mode') { |_ctx, mode| handle_set_all_joints_mode(mode) }
         dialog.add_action_callback('add_manual_joint') { |_ctx, json_str| handle_add_manual_joint(json_str) }
         dialog.add_action_callback('remove_manual_joint') { |_ctx, val| handle_remove_manual_joint(val) }
+        dialog.add_action_callback('remove_joint') { |_ctx, val| handle_remove_joint(val) }
         dialog.add_action_callback('remove_support_pick') { |_ctx, val| handle_remove_pick(:support, val) }
         dialog.add_action_callback('remove_load_pick') { |_ctx, val| handle_remove_pick(:load, val) }
         dialog.add_action_callback('set_load_pick_direction') { |_ctx, json_str| handle_set_load_pick_direction(json_str) }
