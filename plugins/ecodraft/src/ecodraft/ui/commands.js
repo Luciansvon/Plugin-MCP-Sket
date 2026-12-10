@@ -16,7 +16,7 @@
     DRA: ["Radius",2], DDI: ["Diameter",2], DAR: ["Panjang busur",2], AUTO: ["Dimensi otomatis 3-lapis",0],
     ML: ["Multileader",2], BALLOON: ["Balon BOM",2], SYMBOL: ["Simbol",1], H: ["Arsir batas",0],
     BLOCK: ["Simpan blok",0], INSERT: ["Pasang blok",1], DELETE: ["Hapus",0], COPYEDGE: ["Ambil garis viewport",1],
-    DETAIL: ["Kotak detail",2], BREAK: ["Pemendek",2], PAN: ["Pindah viewport",2],
+    DETAIL: ["Kotak detail",2], BREAK: ["Pemendek",2], SECTION: ["Garis potongan",2], PAN: ["Pindah viewport",2],
     GUIDE: ["Garis penggaris",2], REV: ["Catat revisi",0]
   };
   const ALIASES = {
@@ -162,6 +162,22 @@
           if (dist(a,b) < EPS) throw Error("Titik harus berbeda.");
           const v = mul(unit(sub(b,a)), 3 * Math.hypot(sheet.width,sheet.height));
           return [line(sub(a,v),add(a,v),"99_DEFPOINTS")];
+        }
+        case "SECTION": {
+          if (dist(a,b) < EPS) throw Error("Pick two different points.");
+          const dir = unit(sub(b,a)), normal = perp(dir);
+          const start = sub(a,mul(dir,7)), end = add(b,mul(dir,7));
+          const arrow = (tip, toward) => {
+            const base = sub(tip,mul(toward,3));
+            return [line(base,add(base,mul(normal,1.6)),"08_DETAIL"), line(base,sub(base,mul(normal,1.6)),"08_DETAIL")];
+          };
+          const label = argumentText || param.note || "A";
+          const mid = mul(add(a,b),.5);
+          return [line(start,end,"08_DETAIL"),
+            line(sub(a,mul(normal,3)),add(a,mul(normal,3)),"08_DETAIL"),
+            line(sub(b,mul(normal,3)),add(b,mul(normal,3)),"08_DETAIL"),
+            ...arrow(a,dir), ...arrow(b,mul(dir,-1)),
+            text(add(mid,mul(normal,4)), label+"-"+label, 3, "08_DETAIL")];
         }
         case "PL": {
           if (args[0]?.toUpperCase() === "ARC" && points.length >= 3) {
@@ -420,7 +436,7 @@
         return addItems(geometry.map(item=>({...item,block_id:instance,block_name:name})));
       }
       const edited=this.transformed(command,selected,points);
-      if (edited) return this.edit(selected,sheet,()=>edited,id,write,id==="CO");
+      if (edited) return this.edit(selected,sheet,()=>edited,id,write,id==="CO" || id==="MI");
       switch (id) {
         case "M": return this.moveSelection(sub(b,a));
         case "TR":
@@ -822,16 +838,20 @@
     symbol(p,name,note) {
       const key=name.toLowerCase();
       const q=(x,y)=>add(p,[x,y]);
-      switch (key) {
-        case "grain": return [line(q(-7,0),q(7,0),"07_ANNO"),path([q(4,1.5),q(7,0),q(4,-1.5)],false,"07_ANNO"),text(q(-4,1.3),"Serat",2)];
-        case "edge": return [line(q(-6,0),q(6,0),"07_ANNO"),line(q(-6,.8),q(6,.8),"07_ANNO"),text(q(-5,1.3),note||"PVC 1 mm",2)];
-        case "hinge": return [arc(p,1.4,0,TAU,"07_ANNO"),path([q(0,0),q(8,6),q(8,-6)],false,"04_CENTER"),text(q(1,1.5),"Engsel",2)];
-        case "section":return [line(q(-8,0),q(8,0),"08_DETAIL"),path([q(7,-2),q(7,0),q(5,-2)],false,"08_DETAIL"),text(q(7,1.1),note||"A–A",2.4)];
-        case "elevation":return [path([q(-3,0),q(0,-2),q(3,0),q(8,0)],false,"07_ANNO"),text(q(2,1.1),note||"+0.00",2.4)];
-        case "grid":return [arc(p,2.5,0,TAU,"07_ANNO"),text(q(-.6,-.8),note||"A",2.2),line(q(0,-2.5),q(0,-8),"04_CENTER")];
-        case "north":return [path([q(-2,-5),q(0,2),q(2,-5),q(0,-3)],true,"07_ANNO"),text(q(-.7,3),"U",2.4)];
-        default:return [path([q(-4,2),q(-1,0),q(3,4)],false,"07_ANNO"),text(q(1,2),note||"Ra 3.2",2)];
-      }
+      const label = note || { grain:"Serat", edge:"PVC 1 mm", hinge:"Engsel", section:"A-A", elevation:"+0.00", grid:"A", north:"U", finish:"Ra 3.2" }[key] || name;
+      const marks = (() => {
+        switch (key) {
+          case "grain": return [line(q(-7,0),q(7,0),"07_ANNO"),path([q(4,1.5),q(7,0),q(4,-1.5)],false,"07_ANNO"),text(q(-4,1.3),label,2)];
+          case "edge": return [line(q(-6,0),q(6,0),"07_ANNO"),line(q(-6,.8),q(6,.8),"07_ANNO"),text(q(-5,1.3),label,2)];
+          case "hinge": return [arc(p,1.4,0,TAU,"07_ANNO"),path([q(0,0),q(8,6),q(8,-6)],false,"04_CENTER"),text(q(1,1.5),label,2)];
+          case "section":return [line(q(-8,0),q(8,0),"08_DETAIL"),path([q(7,-2),q(7,0),q(5,-2)],false,"08_DETAIL"),text(q(7,1.1),label,2.4)];
+          case "elevation":return [path([q(-3,0),q(0,-2),q(3,0),q(8,0)],false,"07_ANNO"),text(q(2,1.1),label,2.4)];
+          case "grid":return [arc(p,2.5,0,TAU,"07_ANNO"),text(q(-.6,-.8),label,2.2),line(q(0,-2.5),q(0,-8),"04_CENTER")];
+          case "north":return [path([q(-2,-5),q(0,2),q(2,-5),q(0,-3)],true,"07_ANNO"),text(q(-.7,3),label,2.4)];
+          default:return [path([q(-4,2),q(-1,0),q(3,4)],false,"07_ANNO"),text(q(1,2),label,2)];
+        }
+      })();
+      return marks.map(item=>({...item, symbol_name:key}));
     }
     detail(sheet,view,a,b,scale,write,circular=false) {
       if (scale<=0 || scale>100) throw Error("Skala detail di luar batas.");
@@ -866,5 +886,5 @@
       });
     }
   }
-  window.EcoCommands = { Commands, COMMON, ALIASES };
+  window.EcoCommands = { Commands, COMMON, ALIASES, makeSymbol:(point,name,note)=>new Commands({}).symbol(point,name,note) };
 })();

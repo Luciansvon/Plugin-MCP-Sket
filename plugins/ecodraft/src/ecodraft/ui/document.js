@@ -329,7 +329,7 @@
         if(!from)return;
         const rows=Math.max(1,Math.floor((sheet.height-22-86)/5.8));
         const at=[sheet.width-20-9*Math.floor(i/rows),sheet.height-22-(i%rows)*5.8];
-        border.push(line(from,sub(at,[2.5,0]),"07_ANNO"),arc(at,2.5,0,G.TAU,"07_ANNO"),text(sub(at,[1,.75]),String(i+1),2));
+        border.push(line(from,sub(at,[2.5,0]),"07_ANNO"),arc(at,2.5,0,G.TAU,"07_ANNO"),text(sub(at,[1,.75]),String(sheet.balloon_numbers?.[part.id] ?? i+1),2));
       });
     }
     if(sheet.bom && sheet.views.length) {
@@ -570,7 +570,8 @@
     }
     const height = clamp(Number(style.height) || 2.5, 1, 30);
     const label = (at, value, rotation = 0) => {
-      let content = (style.prefix || "") + value + (style.suffix || "") + (style.tolerance ? " " + style.tolerance : "");
+      const shown = dimension.textOverride === undefined ? value : dimension.textOverride;
+      let content = (style.prefix || "") + shown + (style.suffix || "") + (style.tolerance ? " " + style.tolerance : "");
       if (detached) content += " △";
       const result = text(at, content, height, layer, rotation);
       if (detached) result.color = [183,106,14];

@@ -201,8 +201,13 @@ module BimaPlugin_ecodraft
       end
 
       return if edge.soft? || edge.smooth?
+      # Facet lines from curved faces are not part of the drafting geometry.
+      # They make a shop drawing look like a tessellated model instead of the
+      # real silhouette, so drop short segments and near-coplanar face joins.
+      return if edge.length < 0.6.m
       first, second = edge.faces
-      return if second && first.normal.parallel?(second.normal) && first.material == second.material
+      return if second && first.material == second.material &&
+                (first.normal.parallel?(second.normal) || first.normal.angle(second.normal) < 0.12)
 
       result['segments'] << {
         'id' => edge.persistent_id.to_s, 'part' => part,

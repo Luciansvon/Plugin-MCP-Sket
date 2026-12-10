@@ -92,7 +92,12 @@
 
   function drawPaths(ctx, batches, zoom, lwt) {
     for (const { item, path, color, weight, dash, fill } of batches) {
-      const width = lwt ? Math.max(weight, .55 / zoom) : 1 / zoom;
+      // Lineweight is a paper millimetre value. Convert it to screen pixels
+      // (96 dpi) before dividing by the canvas zoom, so a heavier weight
+      // actually looks wider instead of only darker.
+      const desired = weight ?? .18;
+      const screenPx = Math.max(desired * 3.78, .6);
+      const width = (lwt ? screenPx : 1) / zoom;
       if (item) drawMark(ctx, item, color, width, dash);
       else if (fill) {
         ctx.fillStyle = color;
@@ -133,9 +138,11 @@
           override:config.color, colors:new Map() };
         layerStyles.set(item.layer, style);
       }
+      const ownWeight = item.weight, ownDash = item.dash;
       const material = Array.isArray(item.color) && (item.fill || !style.override) ? item.color : null;
       const keep = item.fill && material;
       if (!keep && profile === "mono" && item.layer !== "99_DEFPOINTS") {
+        if (ownWeight != null || ownDash != null) return { color:"#182334", weight:ownWeight ?? style.weight, dash:ownDash ?? style.dash };
         return style.mono ||= { color:"#182334", weight:style.weight, dash:style.dash };
       }
       const key = material ? (material[0] * 65536 + material[1] * 256 + material[2]) : -1;
@@ -146,7 +153,7 @@
         const [r,g,b] = material || color.slice(1).match(/../g).map(c => parseInt(c,16));
         color = "#" + hex(Math.round(r*.2126+g*.7152+b*.0722)).repeat(3);
       }
-      const resolved = { color, weight:style.weight, dash:style.dash };
+      const resolved = { color, weight:ownWeight ?? style.weight, dash:ownDash ?? style.dash };
       style.colors.set(cacheKey, resolved);
       return resolved;
     });

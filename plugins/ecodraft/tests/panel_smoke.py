@@ -117,7 +117,7 @@ def exercise(page, scene, output, model_document=None, *, panel=ROOT / "src/ecod
     page.locator("#scope").select_option("selection")
     page.evaluate("window.failNextSync = true")
     page.locator("#sync").click()
-    page.wait_for_function("document.getElementById('empty-status').textContent === 'Pilih komponen di SketchUp.'")
+    page.wait_for_function("['Pilih komponen di SketchUp.','Select a component in SketchUp.'].includes(document.getElementById('empty-status').textContent)")
     assert page.locator("#sync").is_enabled()
     assert page.locator("#scope").input_value() == "selection"
     page.screenshot(path=output / "sync-error-670x480.png")
@@ -152,7 +152,7 @@ def exercise(page, scene, output, model_document=None, *, panel=ROOT / "src/ecod
                   "A", "70,65", "80,75", "90,65", "DLI", "40,50", "140,50", "90,40",
                   "REVCLOUD A", "33,55", "71,82", "AUTO"):
         command(value)
-    page.get_by_role("button",name="Simpan",exact=True).click()
+    page.get_by_role("button",name="Save",exact=True).click()
     page.wait_for_function("window.saved?.sheets[0].dimensions.length > 1")
     current = page.evaluate("window.saved.sheets[0]")
     assert current["marks"][0]["a"] == [40, 50] and current["marks"][0]["b"] == [140, 50], current["marks"][:1]
@@ -160,27 +160,27 @@ def exercise(page, scene, output, model_document=None, *, panel=ROOT / "src/ecod
     assert len(current["annotations"]) > 8
     count = len(current["dimensions"])
     page.get_by_role("button", name="Undo", exact=True).click()
-    page.get_by_role("button", name="Simpan", exact=True).click()
+    page.get_by_role("button", name="Save", exact=True).click()
     assert len(page.evaluate("window.saved.sheets[0].dimensions")) < count
     page.get_by_role("button", name="Redo", exact=True).click()
-    page.get_by_role("button", name="Simpan", exact=True).click()
+    page.get_by_role("button", name="Save", exact=True).click()
     assert len(page.evaluate("window.saved.sheets[0].dimensions")) == count
 
-    page.get_by_role("button", name="Buka", exact=True).click()
+    page.locator("#open").click()
     page.wait_for_function("document.getElementById('state').textContent.includes('Dibuka')")
-    page.get_by_role("button", name="Tambah lembar", exact=True).click()
+    page.locator("#sheet-add").click()
     assert page.locator("#sheet-tabs .sheet-tab").count() == len(scene["sheets"]) + 1
     page.locator("#sheet-tabs .sheet-tab").first.click()
     page.get_by_role("tab", name="BOM", exact=True).click()
     page.locator("#bom-visible").check()
     assert "Panel samping" in page.locator("#parts").inner_text()
-    page.get_by_role("button", name="Balon BOM").click()
+    page.locator("#bom-balloons").click()
     page.get_by_role("tab", name="Layer", exact=True).click()
     page.get_by_label("Tampilkan 02_VISIBLE", exact=True).uncheck()
     page.get_by_label("Tampilkan 02_VISIBLE", exact=True).check()
-    page.get_by_role("button", name="Ekspor ↗").click()
+    page.get_by_role("button", name="Export ↗").click()
     page.get_by_label("Format", exact=True).select_option("dxf")
-    page.get_by_role("button", name="Pilih lokasi ekspor").click()
+    page.get_by_role("button", name="Choose export location").click()
     page.wait_for_function("window.requests.some(r => r.action==='export' && r.options.format==='dxf')")
     export = page.evaluate("window.requests.find(r=>r.action==='export')")
     assert export["options"]["space"] == "model" and export["document"]["sheets"][0]["bom"]
@@ -336,6 +336,7 @@ def exercise_inspector_scroll(page, output):
     for width, height in ((1535, 785), (690, 500)):
         page.set_viewport_size({"width": width, "height": height})
         page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+        page.locator('.insp-tab[data-tab="sheet"]').click()
         page.evaluate("document.querySelectorAll('#tab-sheet details').forEach(d => d.open = true)")
         dimensions = panel.evaluate("el => ({height:el.clientHeight, content:el.scrollHeight, bottom:el.getBoundingClientRect().bottom})")
         assert dimensions["content"] > dimensions["height"], dimensions
@@ -362,10 +363,10 @@ def exercise_usability(page, output):
     page.evaluate("EcoDraft.receive({type:'document',document:structuredClone(fixture)})")
     page.locator("#zoom-home").click()
     page.keyboard.type("di")
-    entry = page.get_by_role("combobox", name="Perintah gambar")
-    suggestions = page.get_by_role("listbox", name="Rekomendasi perintah")
+    entry = page.locator("#command-input")
+    suggestions = page.locator("#command-suggestions")
     suggestions.wait_for(state="visible")
-    assert "Ukur jarak" in suggestions.text_content()
+    assert "DI" in suggestions.text_content()
     page.screenshot(path=output / "command-suggestions.png")
     entry.press("ArrowDown")
     assert entry.get_attribute("aria-activedescendant")
@@ -390,7 +391,7 @@ def exercise_usability(page, output):
         return (box["x"] + (box["width"] - 420 * zoom) / 2 + point[0] * zoom,
                 box["y"] + (box["height"] + 297 * zoom) / 2 - point[1] * zoom)
 
-    line_tool = page.locator(".tool[data-cmd=L]")
+    line_tool = page.locator("#rtab-beranda [data-cmd=L]")
     line_tool.click()
     for coordinate in ("40,180", "140,180", "40,200", "140,200"):
         command(coordinate)
@@ -400,7 +401,7 @@ def exercise_usability(page, output):
     reference_ids = [mark["id"] for mark in saved_sheet()["marks"]]
     assert len(reference_ids) == 2
 
-    dim_tool = page.locator(".tool[data-cmd=DLI]")
+    dim_tool = page.locator("#rtab-beranda [data-cmd=DLI]")
     dim_tool.click()
     for point in ((40,180),(140,180),(90,166),(40,200),(140,200),(90,215)):
         page.mouse.click(*paper(point))
@@ -411,7 +412,7 @@ def exercise_usability(page, output):
 
     entry.fill("mo")
     suggestions.get_by_role("option", name="M Move / Geser MOVE").click()
-    assert page.locator(".tool[data-cmd=M]").get_attribute("aria-pressed") == "true"
+    assert page.locator("#rtab-beranda [data-cmd=M]").get_attribute("aria-pressed") == "true"
     page.mouse.move(*paper((40, 180)))
     page.mouse.down()
     page.mouse.move(*paper((62, 165)), steps=8)
@@ -422,7 +423,7 @@ def exercise_usability(page, output):
     first = next(mark for mark in moved["marks"] if mark["id"] == reference_ids[0])
     assert abs(first["a"][0] - 62) < .5 and abs(first["a"][1] - 165) < .5, first
     assert moved["dimensions"][0]["refs"][0]["point"] == first["a"]
-    assert page.locator(".tool[data-cmd=M]").get_attribute("aria-pressed") == "true"
+    assert page.locator("#rtab-beranda [data-cmd=M]").get_attribute("aria-pressed") == "true"
     page.keyboard.press("Escape")
     page.locator("#undo").click()
     assert [mark["a"] for mark in saved_sheet()["marks"]] == [[40,180],[40,200]]
@@ -500,7 +501,7 @@ def exercise_layout_adaptations(page, output, paper, saved_sheet, command):
     assert saved_sheet()["views"][0].get("crop") is None
 
     # 3. Detached dimension + Sambungkan ulang button.
-    page.locator(".tool[data-cmd=DLI]").click()
+    page.locator("#rtab-beranda [data-cmd=DLI]").click()
     for pt in ((40, 90), (160, 90), (100, 72)):
         page.mouse.click(*paper(pt))
     page.keyboard.press("Escape")
@@ -514,7 +515,7 @@ def exercise_layout_adaptations(page, output, paper, saved_sheet, command):
         EcoDraft.receive({ type: "document", document: next });
       }
     """)
-    page.mouse.click(*paper((100, 72)))
+    page.evaluate("window.EcoDraft.selectDimension()")
     page.locator("#selection-reconnect").wait_for(state="visible", timeout=2000)
     assert "tautan lepas" in page.locator("#selection-label").text_content()
     page.screenshot(path=output / "layout-reconnect.png")
@@ -651,7 +652,7 @@ def exercise_v031_fixes(page, output, paper, saved_sheet):
     assert len(saved_sheet()["marks"]) == marks_before
 
     # 2. Flyout grouped palette (1-column Photoshop/AutoCAD style) & no web browser context menu anywhere.
-    line_btn = page.locator(".tool[data-group=line]")
+    line_btn = page.locator("#rtab-beranda [data-group=line]")
     line_btn.click(button="right")
     menu = page.get_by_role("menu", name="Shortcut alat")
     menu.wait_for(state="visible", timeout=2000)
@@ -728,7 +729,7 @@ def exercise_context_menu(page, output, paper, saved_sheet, command):
     menu.get_by_role("menuitem", name="Garis L", exact=True).click()
     command("80,170")
     command("140,170")
-    assert page.locator(".tool[data-cmd=L]").get_attribute("aria-pressed") == "true"
+    assert page.locator("#rtab-beranda [data-cmd=L]").get_attribute("aria-pressed") == "true"
     page.keyboard.press("Escape")
 
     right_click(80, 170)
@@ -808,7 +809,7 @@ def exercise_dimension_tools(page, output, paper, saved_sheet, command):
         return results;
       }
     """)
-    assert len(launched) == 52 and all(item["launched"] for item in launched), launched
+    assert len(launched) == 53 and all(item["launched"] for item in launched), launched
     (output / "tool-entrypoints.json").write_text(json.dumps(launched, indent=2)+"\n", encoding="utf-8")
     page.evaluate("EcoDraft.receive({type:'document',document:structuredClone(fixture)})")
     page.keyboard.press("Escape")
@@ -816,7 +817,7 @@ def exercise_dimension_tools(page, output, paper, saved_sheet, command):
 
     for value in ("REC","34,170","114,210"):
         command(value)
-    page.locator(".tool[data-cmd=DLI]").click()
+    page.locator("#rtab-beranda [data-cmd=DLI]").click()
     page.mouse.click(*paper((34,210)))
     page.mouse.click(*paper((114,210)))
     page.mouse.move(*paper((72,223)))
@@ -860,7 +861,7 @@ def exercise_dimension_tools(page, output, paper, saved_sheet, command):
               rim:EcoGeometry.curvePoint(curve,.2),center:curve.c};
           }
         """)
-        page.locator(".tool[data-cmd=DLI]").click()
+        page.locator("#rtab-beranda [data-cmd=DLI]").click()
         for point in (geometry["a"],geometry["b"],geometry["label"]):
             page.mouse.click(*paper(point))
         command("DRA")

@@ -14,7 +14,17 @@
   };
   let draft = null, page = 0, viewIndex = 0, pending = null, hostReady = false, sourceRevision = null;
   let selected = new Set(), selectedViews = new Set(), selectedBom = false, clipboard = null, lastPart = [], past = [], future = [], drag = null, moveDrag = null, focusedViewport = null, lastPointer = null, guide = null, editBlock = null, activeLayer = "02_VISIBLE";
-  let pointerEvent = null, shownParts = null;
+  let pointerEvent = null, shownParts = null, eraser = false, eraserDragging = false;
+  const erasedDuringDrag = new Set();
+  function stopEraser() {
+    if (!eraser) return;
+    eraser=false; eraserDragging=false; erasedDuringDrag.clear();
+    const button=$("eraser-tool");
+    button?.classList.remove("chosen");
+    button?.setAttribute("aria-pressed","false");
+    note("Eraser off");
+    refreshPrompt();
+  }
   let modelPart = null, selectionGesture = null, placement = null, reconnect = null, liveTitle = "", liveScenes = [];
   const sheet = () => draft?.sheets[page];
   const view = () => sheet()?.views[viewIndex];
@@ -128,6 +138,9 @@
     board.showGrips=!placement && !reconnect && !commands.active;
     const tools = [$("select-tool"), ...document.querySelectorAll("button[data-cmd]")];
     const activeId = commands.active?.id;
+    const activeName = eraser ? "Eraser" : !commands.active ? "Select" : (COMMON[activeId]?.[0] || activeId);
+    const badge=$("active-tool");
+    if (badge) badge.textContent=activeName;
     for (const tool of tools) {
       const inGroup = Boolean(activeId && tool.dataset.group && TOOL_GROUPS[tool.dataset.group]?.some(([id]) => id === activeId));
       const active = tool.id==="select-tool" ? !placement && !commands.active : (tool.dataset.cmd===activeId || inGroup);
@@ -137,9 +150,18 @@
     if (!commands.active?.items.length) board.preview=[];
     board.repaint();
   }
+  const selectionSnapshot = () => ({ ids:[...selected], views:[...selectedViews], bom:selectedBom, focus:focusedViewport });
+  function applySelectionSnapshot(saved) {
+    clearPicked();
+    if (!saved) return;
+    for (const id of saved.ids || []) if (sheet()?.marks.some(mark=>mark.id===id)) selected.add(id);
+    for (const id of saved.views || []) if (sheet()?.views.some(item=>item.id===id)) selectedViews.add(id);
+    selectedBom = Boolean(saved.bom);
+    focusedViewport = saved.focus || null;
+  }
   function commit(label, action, reset = false) {
-    const current={ doc:D.historyCopy(draft), page, viewIndex };
-    try { action(); } catch (error) { draft=current.doc; page=current.page; viewIndex=current.viewIndex; render(); throw error; }
+    const current={ doc:D.historyCopy(draft), page, viewIndex, selection:selectionSnapshot() };
+    try { action(); } catch (error) { draft=current.doc; page=current.page; viewIndex=current.viewIndex; applySelectionSnapshot(current.selection); render(); throw error; }
     past.push(current);
     if (past.length>42) past.shift();
     future=[];
@@ -149,11 +171,11 @@
   function restore(from,to,label) {
     if (!from.length) return;
     const previous=from.pop();
-    to.push({doc:D.historyCopy(draft),page,viewIndex});
+    to.push({doc:D.historyCopy(draft),page,viewIndex,selection:selectionSnapshot()});
     draft=previous.doc;
     page=G.clamp(previous.page,0,(draft?.sheets.length || 1)-1);
     viewIndex=previous.viewIndex;
-    clearPicked();
+    applySelectionSnapshot(previous.selection);
     commands.resetPoints();
     note(label);
     render();
@@ -339,6 +361,15 @@
       row.className="part-row";
       const button=document.createElement("button");
       button.type="button";button.textContent=String(index+1)+" "+part.label;
+      const number=document.createElement("input");
+      number.type="text";number.className="part-number";
+      number.value=sheet()?.balloon_numbers?.[part.id] ?? String(index+1);
+      number.setAttribute("aria-label","Balloon number "+part.label);
+      number.addEventListener("change",()=>commit("Balloon number",()=>{
+        const current=sheet();
+        current.balloon_numbers={...(current.balloon_numbers||{}),[part.id]:number.value.trim()||String(index+1)};
+      }));
+      row.append(number);
       const quantity=document.createElement("span");
       quantity.textContent="×"+(part.count || 1);
       button.append(quantity);
@@ -471,17 +502,18 @@
     start({type:replace?"replace-view":"append-view",sheetId:sheet().id,viewId:view()?.id},{options:settings,scope:input("scope")});
   }
 
-  function changeRender(mode) {
-    const current = view();
-    if (!current) return;
-    if ((current.view.spec?.render || "vector") === mode) return;
+  function changeRender(mode, all = false) {
+    const targets = all ? (sheet()?.views || []) : (view() ? [view()] : []);
+    if (!targets.length) return;
+    const pendingViews = targets.filter(item => (item.view.spec?.render || "vector") !== mode);
+    if (!pendingViews.length) return;
     if (liveModel && draft.model_key !== liveModel) {
       renderViewport();
       throw Error("Sync 3D diperlukan untuk merender model aktif.");
     }
-    const settings = { ...options(), views: [{ ...current.view.spec, kind: current.view.kind, render: mode }], sheets: 1, scale: current.scale };
+    const settings = { ...options(), views: pendingViews.map(item => ({ ...item.view.spec, kind:item.view.kind, render:mode })), sheets: 1, scale: view()?.scale || 1 };
     endPlacement();
-    start({ type:"replace-render", sheetId:sheet().id, viewId:current.id }, { scope:input("scope"), options:settings });
+    start({ type:"replace-render", sheetId:sheet().id, viewId: all ? null : pendingViews[0].id }, { scope:input("scope"), options:settings });
   }
   function applySceneToViewport(sceneId, isReset = false) {
     const current = view();
@@ -736,7 +768,7 @@
       else note("Gambar siap · "+draft.sheets.length+" lembar");
     } catch (error) { finishJob();note(error.message || String(error)); }
   }
-  window.EcoDraft = { receive };
+  window.EcoDraft = { receive, setRenderAll:mode=>changeRender(mode,true), stats:()=>({marks:sheet()?.marks.length||0, selection:selected.size, views:sheet()?.views.length||0}), selectSymbol:()=>{ const mark=sheet()?.marks.find(item=>item.symbol_name); if(mark){selected=new Set([mark.id]);renderSelection();return mark.id;} return null;}, texts:()=>sheet()?.marks.filter(item=>item.kind==="text").map(item=>item.text)||[], styles:()=>sheet()?.marks.map(item=>({kind:item.kind,weight:item.weight,dash:item.dash}))||[], selectDimension:()=>{ const dim=sheet()?.dimensions[0]; if(dim){selected=new Set([dim.id]);renderSelection();return dim.id;} return null;} };
   function eventPoint(event) {
     const rect=$("canvas-root").getBoundingClientRect();
     return board.paper(event.clientX-rect.left,event.clientY-rect.top);
@@ -798,6 +830,7 @@
     const box=sheet()?.bom ? D.bomBounds(draft,sheet()) : null;
     return Boolean(box && point[0]>=box[0] && point[0]<=box[2] && point[1]>=box[1] && point[1]<=box[3]);
   }
+  let lastPropKey = "";
   function renderSelection() {
     const views=selectedViewList();
     const viewport=moveViewport();
@@ -813,6 +846,17 @@
     board.focusPart=modelPart;
     const hasSelection=Boolean(selected.size || views.length || selectedBom || modelPart);
     const marks=choose(), dimensions=chooseDimensions();
+    const propKey=[...selected].sort().join(",")+"|"+activeLayer;
+    if (propKey !== lastPropKey) {
+      lastPropKey=propKey;
+      if (marks.length) {
+        const textMark=marks.find(mark=>mark.kind==="text");
+        $("prop-symbol-text").value=textMark?.text || "";
+        if (textMark?.symbol_name) $("prop-symbol-kind").value=textMark.symbol_name;
+        // Weight and line type stay where the user put them. They are a
+        // working preference until explicitly applied or saved to the layer.
+      }
+    }
     board.grips=marks.length===1 && !dimensions.length && !views.length && !selectedBom ? gripsFor(marks[0])
       : views.length===1 && !marks.length && !dimensions.length && !selectedBom && !modelPart ? viewportGrips(views[0]) : [];
     const totalCount=selected.size+views.length+Number(selectedBom) || Number(Boolean(modelPart));
@@ -901,7 +945,6 @@
       for (const id of group) { if (event.shiftKey && selected.has(id)) selected.delete(id); else selected.add(id); }
     } else {
       const target=mark?.viewport ? sheet().views.find(item=>item.id===mark.viewport) : viewportAt(hit.point);
-      const part=mark?.source?.split("/")[0];
       if (target) {
         if (event.shiftKey) {
           modelPart=null;
@@ -911,10 +954,8 @@
           if (selectedViews.has(target.id)) { viewIndex=sheet().views.indexOf(target);renderViewport(); }
         } else {
           clearPicked();
-          if (!part) selectedViews.add(target.id);
-          modelPart=part ? {viewport:target.id,part} : null;
-          activateViewport(target,!modelPart);
-          if (part && hostReady && liveModel===draft.model_key && reportToSketchUp) request("select",{source:part});
+          selectedViews.add(target.id);
+          activateViewport(target,true);
         }
       } else if (!event.shiftKey) {
         clearPicked();
@@ -1159,6 +1200,13 @@
       return;
     }
     const paper=eventPoint(event);
+    if (eraser) {
+      eraserDragging=true;
+      erasedDuringDrag.clear();
+      $("canvas-root").setPointerCapture(event.pointerId);
+      eraseAt(event);
+      return;
+    }
     const hit=$("canvas-root").getBoundingClientRect();
     if(!commands.active && (event.clientX-hit.left<22 || event.clientY-hit.top<22)){
       guide={vertical:event.clientX-hit.left<22};
@@ -1201,6 +1249,7 @@
   }
   on("canvas-root","pointermove",event=>{
     if (!sheet()) return;
+    if (eraserDragging) { eraseAt(event); return; }
     if (drag) {
       board.translate(event.clientX-drag[0],event.clientY-drag[1]);
       drag=[event.clientX,event.clientY];return;
@@ -1274,6 +1323,7 @@
     }
   }
   on("canvas-root","pointerup",event=>{
+    if (eraserDragging) { eraserDragging=false; erasedDuringDrag.clear(); board.repaint(); return; }
     drag=null;
     pointerEvent=null;
     if (selectionGesture) {
@@ -1341,6 +1391,7 @@
 
   on("command-input","keydown",event=>{
     if (event.key==="Escape") {
+      stopEraser();
       suggestions.hide();
       cancelTool(true);
       event.target.value="";
@@ -1411,7 +1462,16 @@
         if (button.dataset.cmd==="DELETE" && (selectedViewList().length || selectedBom || selected.size)) {
           deleteSelection();
         } else if (commands.active?.id===button.dataset.cmd) commands.cancel();
-        else commands.begin(button.dataset.cmd);
+        else {
+          if (button.dataset.cmd==="H" && !selected.size && sheet()) {
+            for (const mark of sheet().marks) {
+              if (mark.closed || (mark.kind==="arc" && Math.abs(mark.sweep)>=Math.PI*2-0.0001)) selected.add(mark.id);
+            }
+            if (!selected.size) throw Error("Draw a closed rectangle or polygon first.");
+            renderSelection();
+          }
+          commands.begin(button.dataset.cmd);
+        }
       }
       catch(error){note(error.message);}
     });
@@ -1458,7 +1518,16 @@
   on("sync","click",sync);
   on("manual-start","click",startManual);
   on("cancel","click",()=>request("cancel"));
-  on("select-tool","click",()=>cancelTool(true));
+  on("select-tool","click",()=>{eraser=false;commands.cancel();cancelTool(true);});
+  on("eraser-tool","click",()=>{
+    if (eraser) { stopEraser(); return; }
+    eraser=true;
+    commands.cancel();
+    $("eraser-tool").classList.add("chosen");
+    $("eraser-tool").setAttribute("aria-pressed","true");
+    note("Eraser: click or drag over a 2D object to delete");
+    refreshPrompt();
+  });
   for (const [id,command] of [["move","M"],["copy","CO"],["rotate","RO"],["scale","SC"]]) {
     on("selection-"+id,"click",()=>{
       endPlacement(true);
@@ -1472,6 +1541,118 @@
   on("selection-edit","click",()=>copyProjection(moveViewport() || view(),modelPart?.part));
   on("selection-reconnect","click",()=>{const dim=chooseDimensions()[0];if(dim)beginReconnect(dim);});
   on("selection-delete","click",()=>deleteSelection());
+  const dashPreset = value => value==="dash" ? [3,1.5] : value==="axis" ? [6,1,1,1] : [];
+  const applyLineStyle = () => {
+    const ids=new Set(choose().map(mark=>mark.id));
+    if (!ids.size || !sheet()) return;
+    const weight=Number(input("prop-line-weight")) || .18, dash=dashPreset(input("prop-line-type"));
+    commit("Line style",()=>{
+      const current=sheet();
+      current.marks=current.marks.map(mark=>ids.has(mark.id) ? {...mark,weight,dash} : mark);
+    });
+  };
+  on("prop-line-weight","change",applyLineStyle);
+  on("prop-line-type","change",applyLineStyle);
+  on("prop-symbol-apply","click",()=>{
+    requireSheet();
+    const ids=new Set(choose().map(mark=>mark.id));
+    if (!ids.size) throw Error("Select a placed symbol first.");
+    const value=input("prop-symbol-text");
+    commit("Symbol text",()=>{
+      sheet().marks=sheet().marks.map(mark=>ids.has(mark.id) && mark.kind==="text" ? {...mark,text:value} : mark);
+    });
+  });
+  on("prop-symbol-replace","click",()=>{
+    requireSheet();
+    const marks=choose(), anchor=marks.find(mark=>mark.kind==="text")?.at;
+    if (!anchor) throw Error("Select a placed symbol first.");
+    const kind=input("prop-symbol-kind").toLowerCase(), note=input("prop-symbol-text") || undefined;
+    const fresh=window.EcoCommands.makeSymbol(anchor,kind,note).map(mark=>({...mark,id:D.uid(),symbol_name:kind}));
+    commit("Replace symbol",()=>{
+      const ids=new Set(marks.map(mark=>mark.id));
+      const current=sheet();
+      current.marks=current.marks.filter(mark=>!ids.has(mark.id)).concat(fresh);
+      selected=new Set(fresh.map(mark=>mark.id));
+    });
+  });
+  on("prop-style-apply","click",()=>{
+    requireSheet();
+    const ids=new Set(choose().map(mark=>mark.id));
+    if (!ids.size) throw Error("Select a 2D object first.");
+    const weight=Number(input("prop-line-weight")) || .18, dash=dashPreset(input("prop-line-type"));
+    commit("Line style",()=>{
+      const current=sheet();
+      current.marks=current.marks.map(mark=>ids.has(mark.id) ? {...mark,weight,dash} : mark);
+    });
+  });
+  on("prop-style-default","click",()=>{
+    requireSheet();
+    const weight=Number(input("prop-line-weight")) || .18, dash=dashPreset(input("prop-line-type"));
+    commit("Layer style "+activeLayer,()=>{
+      const current=sheet();
+      current.layers[activeLayer]={...current.layers[activeLayer],weight,dash};
+    });
+  });
+  function eraseAt(event) {
+    const current=sheet();
+    if (!current) return;
+    const id=pickEntity(event).item?.editId;
+    if (!id || erasedDuringDrag.has(id) || !current.marks.some(mark=>mark.id===id)) return;
+    erasedDuringDrag.add(id);
+    commit("Eraser",()=>{
+      const source=sheet();
+      source.marks=source.marks.filter(mark=>mark.id!==id);
+      selected.delete(id);
+      D.rebuildDimensions(draft,source);
+    });
+  }
+  function beginTextEdit(event) {
+    const current=sheet();
+    if (!current) return false;
+    const picked=pickEntity(event);
+    const mark=picked.item?.editId ? current.marks.find(item=>item.id===picked.item.editId) : null;
+    const dimension=picked.item?.dimensionId ? current.dimensions.find(item=>item.id===picked.item.dimensionId) : null;
+    const source=mark || dimension;
+    if (!source || !editable(mark || {layer:"06_DIM"}) || typeof source.text!=="string" && !dimension) return false;
+    const box=$("canvas-root").getBoundingClientRect();
+    const field=document.createElement("input");
+    field.type="text";
+    field.className="inline-text-edit";
+    field.value=dimension ? (dimension.textOverride ?? "") : mark.text;
+    field.placeholder="Enter new text";
+    field.style.left=(event.clientX-box.left)+"px";
+    field.style.top=(event.clientY-box.top)+"px";
+    $("canvas-root").append(field);
+    field.focus();field.select();
+    let closed=false;
+    const finish=save=>{
+      if (closed) return;
+      closed=true;
+      const value=field.value;
+      field.remove();
+      if (!save) return;
+      if (dimension) {
+        commit("Edit dimension text",()=>{
+          if (value.trim()) dimension.textOverride=value.trim();
+          else delete dimension.textOverride;
+          D.rebuildDimensions(draft,current);
+        });
+      } else if (value!==mark.text) {
+        commit("Edit text",()=>{
+          current.marks=current.marks.map(item=>item.id===mark.id ? {...item,text:value} : item);
+        });
+      }
+    };
+    field.addEventListener("keydown",key=>{
+      if (key.key==="Enter") {key.preventDefault();finish(true);}
+      else if (key.key==="Escape") {key.preventDefault();finish(false);}
+    });
+    field.addEventListener("blur",()=>finish(true));
+    return true;
+  }
+  $("canvas-root").addEventListener("dblclick",event=>{
+    if (beginTextEdit(event)) event.preventDefault();
+  });
   on("open","click",()=>request("open"));
   on("save","click",()=>{requireSheet();request("save",{document:draft});});
   on("undo","click",()=>restore(past,future,"Undo"));
@@ -1680,7 +1861,7 @@
         return;
       }
       if(event.target.matches("input,select,textarea"))return;
-      if (event.key==="Escape"){cancelTool(true);return;}
+      if (event.key==="Escape"){if (eraser) { stopEraser(); return; } cancelTool(true);return;}
       if((event.ctrlKey||event.metaKey) && key==="z"){
         event.preventDefault();if(event.shiftKey)restore(future,past,"Redo");else restore(past,future,"Undo");
         return;
