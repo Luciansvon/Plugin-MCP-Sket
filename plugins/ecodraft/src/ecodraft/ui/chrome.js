@@ -24,9 +24,22 @@
       }
     });
   }
+  let userToggledRibbon = false;
+  let userToggledInspector = false;
+  const syncAdaptiveChrome = () => {
+    if (!userToggledRibbon) {
+      $("ribbonWrapper")?.classList.toggle("collapsed", window.innerHeight < 620);
+    }
+    if (!userToggledInspector) {
+      workspace.classList.toggle("inspector-hidden", window.innerWidth < 960);
+    }
+  };
   $("btnCollapseRibbon")?.addEventListener("click", () => {
+    userToggledRibbon = true;
     $("ribbonWrapper").classList.toggle("collapsed");
   });
+  window.addEventListener("resize", syncAdaptiveChrome);
+  syncAdaptiveChrome();
 
   // Furniture block palette.
   const large = () => window.innerWidth > 1050;
@@ -38,8 +51,23 @@
   $("btnTogglePalette")?.addEventListener("click", togglePalette);
   $("btnClosePalette")?.addEventListener("click", () => setPalette(false));
 
-  // Rail shortcuts that are not drawing commands.
+  // Rail shortcuts & canvas nav-bar zoom controls.
   $("rail-zoom")?.addEventListener("click", () => click("zoom-home"));
+  $("nav-fit")?.addEventListener("click", () => click("zoom-home"));
+  const zoomCanvas = deltaY => {
+    const root = $("canvas-root");
+    if (!root) return;
+    const box = root.getBoundingClientRect();
+    root.dispatchEvent(new WheelEvent("wheel", {
+      deltaY,
+      clientX: box.left + box.width / 2,
+      clientY: box.top + box.height / 2,
+      bubbles: true,
+      cancelable: true
+    }));
+  };
+  $("nav-zoom-in")?.addEventListener("click", () => zoomCanvas(-120));
+  $("nav-zoom-out")?.addEventListener("click", () => zoomCanvas(120));
 
   // Ribbon actions that relay to existing controls.
   const actions = {
@@ -55,8 +83,9 @@
     ruler: event => {
       const hidden = document.body.classList.toggle("rulers-hidden");
       event.currentTarget.setAttribute("aria-pressed", String(!hidden));
+      window.EcoDraft?.repaint?.();
     },
-    inspector: () => workspace.classList.toggle("inspector-hidden")
+    inspector: () => { userToggledInspector = true; workspace.classList.toggle("inspector-hidden"); }
   };
   for (const button of document.querySelectorAll("[data-action]")) {
     button.addEventListener("click", event => actions[button.dataset.action]?.(event));

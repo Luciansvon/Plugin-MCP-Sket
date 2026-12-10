@@ -92,12 +92,12 @@
 
   function drawPaths(ctx, batches, zoom, lwt) {
     for (const { item, path, color, weight, dash, fill } of batches) {
-      // Lineweight is a paper millimetre value. Convert it to screen pixels
-      // (96 dpi) before dividing by the canvas zoom, so a heavier weight
-      // actually looks wider instead of only darker.
+      // Lineweight is a physical paper millimetre value. Because ctx is already
+      // in paper mm (scaled by zoom), use desired mm directly when LWT is ON
+      // (clamped only to a 0.6px hairline floor so thin lines stay visible),
+      // so lines never bloat when zooming out.
       const desired = weight ?? .18;
-      const screenPx = Math.max(desired * 3.78, .6);
-      const width = (lwt ? screenPx : 1) / zoom;
+      const width = lwt ? Math.max(desired, .6 / zoom) : (1 / zoom);
       if (item) drawMark(ctx, item, color, width, dash);
       else if (fill) {
         ctx.fillStyle = color;
@@ -217,7 +217,7 @@
     }
     recalculateFit() {
       if (!this.sheet) return;
-      this.fit = Math.max(.06,Math.min((this.w-70)/this.sheet.width,(this.h-76)/this.sheet.height));
+      this.fit = Math.max(.06,Math.min((this.w-28)/this.sheet.width,(this.h-32)/this.sheet.height));
     }
     data(doc, index, reset = false) {
       this.doc = doc;
@@ -305,7 +305,8 @@
     render() {
       const [x,y] = this.origin, zoom = this.zoom;
       const ids = [...this.selection, ...this.parts];
-      const state = JSON.stringify([x, y, zoom, this.grid, this.lwt, document.documentElement.dataset.theme, ids, this.focusPart]);
+      const rulersVisible = !document.body.classList.contains("rulers-hidden");
+      const state = JSON.stringify([x, y, zoom, this.grid, this.lwt, rulersVisible, document.documentElement.dataset.theme, ids, this.focusPart]);
       if (this.sceneState !== state) {
         this.drawSheet(x, y, zoom, ids);
         this.sceneState = state;
@@ -322,7 +323,8 @@
       if (this.preview.length || frames.length || this.previewViewport) {
         ctx.save();
         ctx.beginPath();
-        ctx.rect(22,22,this.w-22,this.h-22);
+        const pad = rulersVisible ? 22 : 0;
+        ctx.rect(pad, pad, this.w - pad, this.h - pad);
         ctx.clip();
         this.clipPaper(ctx,x,y,zoom);
         for (const frame of frames) drawMark(ctx,D.rectangle(padded(frame,4/zoom)),"#087cff",1.6/zoom);
@@ -458,7 +460,7 @@
         drawPaths(ctx,groupPaths(items, () => style),zoom,true);
       }
       ctx.restore();
-      this.rulers(ctx);
+      if (!document.body.classList.contains("rulers-hidden")) this.rulers(ctx);
     }
     drawGrid(ctx,sheet,zoom) {
       const grid=zoom<.8?20:zoom<2?10:5;

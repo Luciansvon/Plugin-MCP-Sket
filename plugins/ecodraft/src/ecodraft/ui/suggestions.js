@@ -15,13 +15,16 @@
     }
 
     update() {
-      const value = this.input.value.trim().toUpperCase();
-      if (this.input.dataset.literal==="true" || !/^[A-Z]+$/.test(value)) { this.hide(); return; }
+      const raw = this.input.value.trim();
+      if (this.input.dataset.literal === "true" || !raw.startsWith("/")) { this.hide(); return; }
+      const value = raw.slice(1).toUpperCase();
+      if (!/^[A-Z]*$/.test(value)) { this.hide(); return; }
       this.rows = this.commands
         .map(([code, [label]], order) => {
-          const alias = Object.keys(this.aliases).find(word => this.aliases[word] === code && word.startsWith(value));
+          const alias = value ? Object.keys(this.aliases).find(word => this.aliases[word] === code && word.startsWith(value)) : undefined;
           let score = 4;
-          if (code === value || alias === value) score = 0;
+          if (!value) score = 1;
+          else if (code === value || alias === value) score = 0;
           else if (code.startsWith(value)) score = 1;
           else if (alias) score = 2;
           else if (label.toUpperCase().startsWith(value)) score = 3;
@@ -36,7 +39,7 @@
         option.id = "command-option-" + index;
         option.role = "option";
         const code = document.createElement("strong");
-        code.textContent = row.code;
+        code.textContent = "/" + row.code;
         const info = document.createElement("span");
         info.textContent = row.label;
         option.append(code, info);
@@ -49,7 +52,7 @@
         option.addEventListener("pointerdown", event => {
           event.preventDefault();
           this.highlight(index);
-          this.input.value = this.rows[index].code;
+          this.input.value = "/" + this.rows[index].code;
           this.hide();
           this.input.focus();
           this.input.dispatchEvent(new KeyboardEvent("keydown", { key:"Enter", bubbles:true, cancelable:true }));
@@ -74,7 +77,7 @@
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         this.highlight(this.active + (event.key === "ArrowDown" ? 1 : -1));
       } else if (event.key === "Tab" || event.key === "Enter") {
-        this.input.value = this.rows[this.active].code;
+        this.input.value = "/" + this.rows[this.active].code;
         this.hide();
         if (event.key === "Enter") return false;
       } else if (event.key === "Escape") {

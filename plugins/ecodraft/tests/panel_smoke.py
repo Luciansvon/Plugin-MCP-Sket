@@ -39,6 +39,13 @@ def fallback_document():
     }
 
 
+def command_value(value):
+    """Old scripts pass bare codes; the patched command bar needs a / prefix."""
+    if value.startswith(("/", "@", "+", ".", "-", "(")) or value[:1].isdigit():
+        return value
+    return "/" + value
+
+
 def browser_path():
     for path in (
         Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
@@ -53,6 +60,7 @@ def browser_path():
 def exercise(page, scene, output, model_document=None, *, panel=ROOT / "src/ecodraft/ui/index.html"):
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
+    page.add_init_script("localStorage.setItem('ecodraft-lang', 'id');")
     page.add_init_script("window.fixture = " + json.dumps(scene))
     if model_document:
         page.add_init_script("window.modelDocument = " + json.dumps(model_document))
@@ -145,14 +153,14 @@ def exercise(page, scene, output, model_document=None, *, panel=ROOT / "src/ecod
     entry = page.locator("#command-input")
 
     def command(value):
-        entry.fill(value)
+        entry.fill(command_value(value))
         entry.press("Enter")
 
     for value in ("L", "40,50", "@100,0", "C 3P", "44,65", "64,65", "54,75",
                   "A", "70,65", "80,75", "90,65", "DLI", "40,50", "140,50", "90,40",
                   "REVCLOUD A", "33,55", "71,82", "AUTO"):
         command(value)
-    page.get_by_role("button",name="Save",exact=True).click()
+    page.keyboard.press("Control+s")
     page.wait_for_function("window.saved?.sheets[0].dimensions.length > 1")
     current = page.evaluate("window.saved.sheets[0]")
     assert current["marks"][0]["a"] == [40, 50] and current["marks"][0]["b"] == [140, 50], current["marks"][:1]
@@ -160,10 +168,10 @@ def exercise(page, scene, output, model_document=None, *, panel=ROOT / "src/ecod
     assert len(current["annotations"]) > 8
     count = len(current["dimensions"])
     page.get_by_role("button", name="Undo", exact=True).click()
-    page.get_by_role("button", name="Save", exact=True).click()
+    page.keyboard.press("Control+s")
     assert len(page.evaluate("window.saved.sheets[0].dimensions")) < count
     page.get_by_role("button", name="Redo", exact=True).click()
-    page.get_by_role("button", name="Save", exact=True).click()
+    page.keyboard.press("Control+s")
     assert len(page.evaluate("window.saved.sheets[0].dimensions")) == count
 
     page.locator("#open").click()
@@ -178,9 +186,9 @@ def exercise(page, scene, output, model_document=None, *, panel=ROOT / "src/ecod
     page.get_by_role("tab", name="Layer", exact=True).click()
     page.get_by_label("Tampilkan 02_VISIBLE", exact=True).uncheck()
     page.get_by_label("Tampilkan 02_VISIBLE", exact=True).check()
-    page.get_by_role("button", name="Export ↗").click()
+    page.locator("#export").click()
     page.get_by_label("Format", exact=True).select_option("dxf")
-    page.get_by_role("button", name="Choose export location").click()
+    page.get_by_role("button", name="Pilih lokasi ekspor").click()
     page.wait_for_function("window.requests.some(r => r.action==='export' && r.options.format==='dxf')")
     export = page.evaluate("window.requests.find(r=>r.action==='export')")
     assert export["options"]["space"] == "model" and export["document"]["sheets"][0]["bom"]
@@ -336,6 +344,9 @@ def exercise_inspector_scroll(page, output):
     for width, height in ((1535, 785), (690, 500)):
         page.set_viewport_size({"width": width, "height": height})
         page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+        if width < 960:
+            # Adaptive chrome hides the inspector here; reopen it via its button.
+            page.evaluate("document.getElementById('btnExpandInspector').click()")
         page.locator('.insp-tab[data-tab="sheet"]').click()
         page.evaluate("document.querySelectorAll('#tab-sheet details').forEach(d => d.open = true)")
         dimensions = panel.evaluate("el => ({height:el.clientHeight, content:el.scrollHeight, bottom:el.getBoundingClientRect().bottom})")
@@ -362,6 +373,7 @@ def exercise_usability(page, output):
     page.set_viewport_size({"width": 1280, "height": 800})
     page.evaluate("EcoDraft.receive({type:'document',document:structuredClone(fixture)})")
     page.locator("#zoom-home").click()
+    page.keyboard.press("/")
     page.keyboard.type("di")
     entry = page.locator("#command-input")
     suggestions = page.locator("#command-suggestions")
@@ -372,11 +384,11 @@ def exercise_usability(page, output):
     assert entry.get_attribute("aria-activedescendant")
     entry.press("ArrowUp")
     entry.press("Tab")
-    assert entry.input_value() == "DI"
+    assert entry.input_value() == "/DI"
     entry.press("Escape")
 
     def command(value):
-        entry.fill(value)
+        entry.fill(command_value(value))
         entry.press("Enter")
 
     def saved_sheet():
@@ -387,7 +399,7 @@ def exercise_usability(page, output):
 
     def paper(point):
         box = page.locator("#canvas-root").bounding_box()
-        zoom = min((box["width"] - 70) / 420, (box["height"] - 76) / 297)
+        zoom = min((box["width"] - 28) / 420, (box["height"] - 32) / 297)
         return (box["x"] + (box["width"] - 420 * zoom) / 2 + point[0] * zoom,
                 box["y"] + (box["height"] + 297 * zoom) / 2 - point[1] * zoom)
 
@@ -410,8 +422,8 @@ def exercise_usability(page, output):
     assert dim_tool.get_attribute("aria-pressed") == "true"
     page.keyboard.press("Escape")
 
-    entry.fill("mo")
-    suggestions.get_by_role("option", name="M Move / Geser MOVE").click()
+    entry.fill("/mo")
+    suggestions.get_by_role("option", name="/M Move / Geser MOVE").click()
     assert page.locator("#rtab-beranda [data-cmd=M]").get_attribute("aria-pressed") == "true"
     page.mouse.move(*paper((40, 180)))
     page.mouse.down()
@@ -515,6 +527,7 @@ def exercise_layout_adaptations(page, output, paper, saved_sheet, command):
         EcoDraft.receive({ type: "document", document: next });
       }
     """)
+    page.locator('[data-tab="properti"]').click()
     page.evaluate("window.EcoDraft.selectDimension()")
     page.locator("#selection-reconnect").wait_for(state="visible", timeout=2000)
     assert "tautan lepas" in page.locator("#selection-label").text_content()
@@ -556,6 +569,7 @@ def exercise_v030_fixes(page, output, paper, saved_sheet):
     page.mouse.down()
     page.mouse.move(x1, y1, steps=8)
     page.mouse.up()
+    page.locator('[data-tab=properti]').click()
     page.locator("#selection-actions").wait_for(state="visible", timeout=2000)
     assert page.locator("#selection-count").text_content().startswith("1 ")
     page.keyboard.press("Delete")
@@ -566,6 +580,7 @@ def exercise_v030_fixes(page, output, paper, saved_sheet):
     assert len(saved_sheet()["views"]) == 0
     page.keyboard.press("Control+z")
     assert len(saved_sheet()["views"]) == 1
+    page.locator("[data-tab=sheet]").click()
 
     # 2. Locked 1:10 viewport can change scale to 1:5 via scale-preset.
     cx, cy = paper(((frame[0] + frame[2]) / 2, (frame[1] + frame[3]) / 2))
@@ -663,7 +678,7 @@ def exercise_v031_fixes(page, output, paper, saved_sheet):
     page.keyboard.press("Escape")
 
     prevented = page.evaluate("""
-      () => [".top", "#tab-sheet", ".status", ".tools button"].map(sel => {
+      () => [".qat-header", "#tab-properti", ".cmd-dock", "#theme"].map(sel => {
         const el = document.querySelector(sel);
         const ev = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 });
         el.dispatchEvent(ev);
@@ -775,7 +790,7 @@ def exercise_context_menu(page, output, paper, saved_sheet, command):
     page.set_viewport_size({"width":690,"height":500})
     page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
     box = canvas.bounding_box()
-    page.mouse.click(min(680,box["x"]+box["width"]-10), min(490,box["y"]+box["height"]-10), button="right")
+    canvas.click(position={"x": box["width"] / 2, "y": box["height"] / 2}, button="right")
     bounds = menu.bounding_box(timeout=3000)
     assert bounds and bounds["x"] + bounds["width"] <= 690 and bounds["y"] + bounds["height"] <= 500, bounds
     menu.get_by_role("menuitem", name="Alat lain…").click()

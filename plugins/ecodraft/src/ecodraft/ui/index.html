@@ -63,32 +63,29 @@
     <symbol id="i-xline" viewBox="0 0 24 24"><path d="M2 12h20M12 2v20" stroke-dasharray="3 2"/></symbol>
     <symbol id="i-join" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
     <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
     <symbol id="i-block" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="1"/><path d="M4 10h16M10 4v16"/></symbol>
     <symbol id="i-eraser" viewBox="0 0 24 24"><path d="M4 15l8-8 7 7-6 6H8z"/><path d="M9 20h11"/></symbol>
   </defs></svg>
 
-  <div class="app-shell">
+  <div class="app-shell is-empty" id="app-shell">
     <!-- 1. Quick Access Toolbar -->
     <header class="qat-header">
       <div class="qat-group">
         <div class="brand">
           <span class="brand-emblem"><svg viewBox="0 0 24 24"><use href="#i-layers"/></svg></span>
           <span class="brand-name">EcoDraft</span>
-          <span class="brand-ver mono">0.3.2</span>
         </div>
         <span class="qat-sep"></span>
-        <button class="qat-btn" id="open" type="button" title="Buka berkas (Ctrl+O)"><svg viewBox="0 0 24 24"><use href="#i-open"/></svg></button>
-        <button class="qat-btn" type="button" id="qat-save" title="Simpan (Ctrl+S)" data-action="save"><svg viewBox="0 0 24 24"><use href="#i-save"/></svg></button>
-        <button class="qat-btn" type="button" id="qat-undo" title="Urungkan (Ctrl+Z)" data-action="undo"><svg viewBox="0 0 24 24"><use href="#i-undo"/></svg></button>
-        <button class="qat-btn" type="button" id="qat-redo" title="Ulangi (Ctrl+Y)" data-action="redo"><svg viewBox="0 0 24 24"><use href="#i-redo"/></svg></button>
-        <button class="qat-btn" type="button" id="qat-export" title="Ekspor PDF / DXF" data-action="export"><svg viewBox="0 0 24 24"><use href="#i-export"/></svg></button>
+        <button class="qat-btn" id="open" type="button" title="Buka berkas (Ctrl+O)" aria-label="Buka berkas"><svg viewBox="0 0 24 24"><use href="#i-open"/></svg></button>
+        <button class="qat-btn" type="button" id="qat-undo" title="Urungkan (Ctrl+Z)" aria-label="Urungkan" data-action="undo" disabled><svg viewBox="0 0 24 24"><use href="#i-undo"/></svg></button>
+        <button class="qat-btn" type="button" id="qat-redo" title="Ulangi (Ctrl+Y)" aria-label="Ulangi" data-action="redo" disabled><svg viewBox="0 0 24 24"><use href="#i-redo"/></svg></button>
       </div>
 
       <div class="qat-center">
         <span class="mono doc-name" id="project-name">Papan gambar SketchUp</span>
-        <span class="unsaved-dot" id="unsaved-dot" title="Belum disimpan"></span>
-        <span class="ws-badge">Drafting &amp; Anotasi</span>
+        <span class="unsaved-dot" id="unsaved-dot" title="Ada perubahan belum disimpan" hidden></span>
       </div>
 
       <div class="qat-group" id="top-actions">
@@ -122,12 +119,12 @@
         <div class="ribbon-pane active" id="rtab-beranda" role="tabpanel">
           <div class="r-group">
             <div class="r-controls">
-              <button class="r-btn-lg" type="button" data-cmd="L" data-group="line" title="Garis (L)"><svg viewBox="0 0 24 24"><use href="#i-line"/></svg><span>╱</span><small>Garis</small></button>
+              <button class="r-btn-lg" type="button" data-cmd="L" data-group="line" title="Garis (L) · Klik kanan: alat lain"><svg viewBox="0 0 24 24"><use href="#i-line"/></svg><span>╱</span><small>Garis</small></button>
               <button class="r-btn-lg" type="button" data-cmd="PL" title="Polyline (PL)"><svg viewBox="0 0 24 24"><use href="#i-polyline"/></svg><span>Polyline</span></button>
-              <button class="r-btn-lg" type="button" data-cmd="C" data-group="curve" title="Lingkaran (C)"><svg viewBox="0 0 24 24"><use href="#i-circle"/></svg><span>○</span><small>Lingkar</small></button>
+              <button class="r-btn-lg" type="button" data-cmd="C" data-group="curve" title="Lingkaran (C) · Klik kanan: alat lain"><svg viewBox="0 0 24 24"><use href="#i-circle"/></svg><span>○</span><small>Lingkar</small></button>
               <button class="r-btn-lg" type="button" data-cmd="A" title="Busur (A)"><svg viewBox="0 0 24 24"><use href="#i-arc"/></svg><span>Busur</span></button>
               <div class="r-stack-3">
-                <button class="r-btn-xs" type="button" data-cmd="REC" data-group="shape" title="Kotak (REC)"><svg viewBox="0 0 24 24"><use href="#i-rect"/></svg><span>□</span><small>Kotak</small></button>
+                <button class="r-btn-xs" type="button" data-cmd="REC" data-group="shape" title="Kotak (REC) · Klik kanan: alat lain"><svg viewBox="0 0 24 24"><use href="#i-rect"/></svg><span>□</span><small>Kotak</small></button>
                 <button class="r-btn-xs" type="button" data-cmd="POL" title="Poligon (POL)"><svg viewBox="0 0 24 24"><use href="#i-poly"/></svg><span>Poligon</span></button>
                 <button class="r-btn-xs" type="button" data-cmd="EL" title="Elips (EL)"><svg viewBox="0 0 24 24"><use href="#i-ellipse"/></svg><span>Elips</span></button>
                 <button class="r-btn-xs" type="button" data-cmd="H" title="Arsir (H)"><svg viewBox="0 0 24 24"><use href="#i-hatch"/></svg><span>Arsir</span></button>
@@ -139,10 +136,10 @@
 
           <div class="r-group">
             <div class="r-controls r-stack-3 wide">
-              <button class="r-btn-xs" type="button" data-cmd="M" data-group="transform" title="Pindah (M)"><span>✥</span><small>Pindah</small></button>
+              <button class="r-btn-xs" type="button" data-cmd="M" data-group="transform" title="Pindah (M) · Klik kanan: alat lain"><svg viewBox="0 0 24 24"><use href="#i-move"/></svg><span>✥</span><small>Pindah</small></button>
               <button class="r-btn-xs" type="button" data-cmd="CO" title="Salin (CO)"><svg viewBox="0 0 24 24"><use href="#i-copy"/></svg><span>Salin</span></button>
               <button class="r-btn-xs" type="button" data-cmd="RO" title="Putar (RO)"><svg viewBox="0 0 24 24"><use href="#i-rotate"/></svg><span>Putar</span></button>
-              <button class="r-btn-xs" type="button" data-cmd="TR" data-group="modify" title="Trim (TR)"><span>✂</span><small>Trim</small></button>
+              <button class="r-btn-xs" type="button" data-cmd="TR" data-group="modify" title="Trim (TR) · Klik kanan: alat lain"><svg viewBox="0 0 24 24"><use href="#i-trim"/></svg><span>✂</span><small>Trim</small></button>
               <button class="r-btn-xs" type="button" data-cmd="EX" title="Extend (EX)"><svg viewBox="0 0 24 24"><use href="#i-extend"/></svg><span>Extend</span></button>
               <button class="r-btn-xs" type="button" data-cmd="O" title="Offset (O)"><svg viewBox="0 0 24 24"><use href="#i-offset"/></svg><span>Offset</span></button>
               <button class="r-btn-xs" type="button" data-cmd="MI" title="Cermin (MI)"><svg viewBox="0 0 24 24"><use href="#i-mirror"/></svg><span>Cermin</span></button>
@@ -157,8 +154,8 @@
 
           <div class="r-group">
             <div class="r-controls">
-              <button class="r-btn-lg" type="button" data-cmd="MT" data-group="text" title="Teks (T / MT)"><svg viewBox="0 0 24 24"><use href="#i-text"/></svg><span>T</span><small>Teks</small></button>
-              <button class="r-btn-lg" type="button" data-cmd="DLI" data-group="dim" title="Dimensi linear (DLI)"><svg viewBox="0 0 24 24"><use href="#i-dim"/></svg><span>↔</span><small>Dimensi</small></button>
+              <button class="r-btn-lg" type="button" data-cmd="MT" data-group="text" title="Teks (T / MT) · Klik kanan: alat lain"><svg viewBox="0 0 24 24"><use href="#i-text"/></svg><span>T</span><small>Teks</small></button>
+              <button class="r-btn-lg" type="button" data-cmd="DLI" data-group="dim" title="Dimensi linear (DLI) · Klik kanan: alat lain"><svg viewBox="0 0 24 24"><use href="#i-dim"/></svg><span>↔</span><small>Dimensi</small></button>
               <div class="r-stack-3">
                 <button class="r-btn-xs" type="button" data-cmd="DAL"><span>Aligned</span></button>
                 <button class="r-btn-xs" type="button" data-cmd="DAN"><span>Sudut</span></button>
@@ -181,7 +178,7 @@
 
           <div class="r-group">
             <div class="r-controls">
-              <button class="r-btn-lg" type="button" data-cmd="DI" data-group="measure" title="Ukur jarak (DI)"><svg viewBox="0 0 24 24"><use href="#i-measure"/></svg><span>⌖</span><small>Ukur</small></button>
+              <button class="r-btn-lg" type="button" data-cmd="DI" data-group="measure" title="Ukur jarak (DI) · Klik kanan: alat lain"><svg viewBox="0 0 24 24"><use href="#i-measure"/></svg><span>⌖</span><small>Ukur</small></button>
               <div class="r-stack-2">
                 <button class="r-btn-sm" type="button" data-cmd="COPYEDGE">Salin ke 2D</button>
                 <button class="r-btn-sm" type="button" data-cmd="AA">Luas</button>
@@ -203,7 +200,6 @@
           </div>
           <div class="r-group">
             <div class="r-controls r-stack-2">
-              <button class="r-btn-sm" type="button" data-symbol="section">Tanda potongan</button>
               <button class="r-btn-sm" type="button" data-symbol="grain">Arah serat</button>
               <button class="r-btn-sm" type="button" data-cmd="SYMBOL">Simbol</button>
               <button class="r-btn-sm" type="button" data-cmd="BALLOON">Balon BOM</button>
@@ -266,14 +262,12 @@
                 <button class="r-pill" type="button" data-scale="1:5">1:5</button>
                 <button class="r-pill" type="button" data-scale="1:10">1:10</button>
                 <button class="r-pill" type="button" data-scale="1:20">1:20</button>
+                <input id="ribbon-scale-custom" class="r-input r-input-compact" type="text" value="1:20" aria-label="Skala kustom" title="Skala kustom, mis. 1:7.5">
               </div>
               <div class="r-pill-row">
                 <button class="r-pill" type="button" data-rmode="Vektor" aria-pressed="true">Vektor</button>
                 <button class="r-pill" type="button" data-rmode="Hybrid">Hybrid</button>
                 <button class="r-pill" type="button" data-rmode="Shaded">Shaded</button>
-              </div>
-              <div class="r-pill-row">
-                <input id="ribbon-scale-custom" class="r-input" type="text" value="1:20" aria-label="Skala kustom" title="Custom scale, e.g. 1:7.5">
               </div>
             </div>
             <div class="r-group-label">Skala &amp; render</div>
@@ -303,7 +297,7 @@
                 <button class="r-btn-sm" type="button" data-action="grid">Grid kertas</button>
                 <button class="r-btn-sm" type="button" data-action="palette">Palet simbol</button>
                 <button class="r-btn-sm" type="button" data-action="inspector">Panel properti</button>
-                <button class="r-btn-sm" type="button" data-action="ruler">Penggaris</button>
+                <button class="r-btn-sm" type="button" data-action="ruler" aria-pressed="true">Penggaris</button>
               </div>
             </div>
             <div class="r-group-label">Antarmuka &amp; navigasi</div>
@@ -313,18 +307,18 @@
     </section>
 
     <!-- 3. Workspace -->
-    <div class="workspace is-empty" id="workspace">
+    <div class="workspace is-empty palette-closed" id="workspace">
       <aside class="left-rail" aria-label="Alat cepat">
-        <button id="select-tool" class="rail-btn chosen" type="button" title="Pilih (Esc)"><svg viewBox="0 0 24 24"><use href="#i-select"/></svg></button>
-        <button id="eraser-tool" class="rail-btn" type="button" title="Eraser: click objects to delete" aria-label="Eraser"><svg viewBox="0 0 24 24"><use href="#i-eraser"/></svg></button>
-        <button class="rail-btn" type="button" data-cmd="PAN" title="Pan"><svg viewBox="0 0 24 24"><use href="#i-pan"/></svg></button>
-        <button class="rail-btn" type="button" id="rail-zoom" title="Zoom window (Z)"><svg viewBox="0 0 24 24"><use href="#i-zoom"/></svg></button>
+        <button id="select-tool" class="rail-btn chosen" type="button" title="Pilih (Esc)" aria-label="Pilih"><svg viewBox="0 0 24 24"><use href="#i-select"/></svg></button>
+        <button id="eraser-tool" class="rail-btn" type="button" title="Penghapus: klik objek untuk menghapus" aria-label="Penghapus"><svg viewBox="0 0 24 24"><use href="#i-eraser"/></svg></button>
+        <button class="rail-btn" type="button" data-cmd="PAN" title="Geser tampilan (Pan)" aria-label="Geser tampilan"><svg viewBox="0 0 24 24"><use href="#i-pan"/></svg></button>
+        <button class="rail-btn" type="button" id="rail-zoom" title="Paskan lembar (ZE)" aria-label="Paskan lembar"><svg viewBox="0 0 24 24"><use href="#i-zoom"/></svg></button>
         <span class="rail-sep"></span>
-        <button class="rail-btn" type="button" data-cmd="XL" title="Garis bantu (XL)"><svg viewBox="0 0 24 24"><use href="#i-xline"/></svg></button>
-        <button class="rail-btn" type="button" data-cmd="J" title="Join (J)"><svg viewBox="0 0 24 24"><use href="#i-join"/></svg></button>
+        <button class="rail-btn" type="button" data-cmd="XL" title="Garis bantu (XL)" aria-label="Garis bantu"><svg viewBox="0 0 24 24"><use href="#i-xline"/></svg></button>
+        <button class="rail-btn" type="button" data-cmd="J" title="Gabung garis (J)" aria-label="Gabung garis"><svg viewBox="0 0 24 24"><use href="#i-join"/></svg></button>
         <span class="rail-sep"></span>
-        <button class="rail-btn" type="button" id="btnTogglePalette" title="Buka / tutup palet blok"><svg viewBox="0 0 24 24"><use href="#i-palette"/></svg></button>
-        <button class="rail-btn" type="button" id="tool-list-button" title="Semua perintah gambar"><svg viewBox="0 0 24 24"><use href="#i-grid"/></svg></button>
+        <button class="rail-btn" type="button" id="btnTogglePalette" title="Buka / tutup palet simbol" aria-label="Palet simbol"><svg viewBox="0 0 24 24"><use href="#i-palette"/></svg></button>
+        <button class="rail-btn" type="button" id="tool-list-button" title="Semua perintah gambar" aria-label="Semua perintah gambar"><svg viewBox="0 0 24 24"><use href="#i-grid"/></svg></button>
       </aside>
 
       <aside class="tool-palette" id="toolPalette" aria-label="Palet simbol furnitur">
@@ -362,9 +356,11 @@
           <div id="canvas-root" class="canvas-area" tabindex="0" aria-label="Kanvas gambar 2D" aria-keyshortcuts="Shift+F10">
             <canvas id="paper-canvas"></canvas>
             <canvas id="interaction-canvas" aria-hidden="true"></canvas>
-            <div class="canvas-tool-badge mono" id="active-tool">Select</div>
-            <p id="placement-hint" class="placement-hint" role="status" hidden></p>
-            <output id="measurement-readout" class="placement-hint" aria-label="Hasil ukur" hidden></output>
+            <div class="canvas-hud">
+              <div class="canvas-tool-badge mono" id="active-tool">Select</div>
+              <p id="placement-hint" class="placement-hint" role="status" hidden></p>
+              <output id="measurement-readout" class="placement-hint" aria-label="Hasil ukur" hidden></output>
+            </div>
             <div id="empty" class="empty">
               <div class="empty-sheet" aria-hidden="true"><i></i><i></i><i></i><b></b></div>
               <h1>Belum ada lembar</h1>
@@ -372,19 +368,20 @@
               <button id="manual-start" type="button">Mulai manual</button>
             </div>
             <div class="canvas-caption"><span id="sheet-caption">A3 · mm</span><span id="zoom-caption">100%</span></div>
+            <button class="inspector-reopen" id="btnExpandInspector" type="button" data-action="inspector" title="Buka panel properti" aria-label="Buka panel properti">‹ Properti</button>
             <div class="nav-bar" aria-label="Navigasi kanvas">
-              <button class="nav-btn" type="button" data-cmd="PAN" title="Pan"><svg viewBox="0 0 24 24"><use href="#i-pan"/></svg></button>
-              <button class="nav-btn" type="button" id="nav-fit" title="Paskan lembar"><svg viewBox="0 0 24 24"><use href="#i-fit"/></svg></button>
-              <button class="nav-btn" type="button" id="nav-zoom-in" title="Zoom in"><svg viewBox="0 0 24 24"><use href="#i-plus"/></svg></button>
+              <button class="nav-btn" type="button" data-cmd="PAN" title="Geser kanvas (Pan)" aria-label="Geser kanvas"><svg viewBox="0 0 24 24"><use href="#i-pan"/></svg></button>
+              <button class="nav-btn" type="button" id="nav-fit" title="Paskan lembar" aria-label="Paskan lembar"><svg viewBox="0 0 24 24"><use href="#i-fit"/></svg></button>
+              <button class="nav-btn" type="button" id="nav-zoom-in" title="Perbesar" aria-label="Perbesar"><svg viewBox="0 0 24 24"><use href="#i-plus"/></svg></button>
               <span class="nav-zoom mono" id="nav-zoom-val">100%</span>
-              <button class="nav-btn" type="button" id="nav-zoom-out" title="Zoom out"><svg viewBox="0 0 24 24"><use href="#i-measure"/></svg></button>
+              <button class="nav-btn" type="button" id="nav-zoom-out" title="Perkecil" aria-label="Perkecil"><svg viewBox="0 0 24 24"><use href="#i-minus"/></svg></button>
             </div>
           </div>
         </div>
       </section>
 
       <aside class="inspector" id="inspectorPanel" aria-label="Inspektor">
-        <div class="insp-head inspector-heading"><span class="insp-title">Properti &amp; inspektor</span><span class="sel-badge mono" id="selection-count" aria-live="polite">0 dipilih</span><button class="icon-sm" id="btnCollapseInspector" type="button" data-action="inspector" title="Collapse panel" aria-label="Collapse panel">›</button></div>
+        <div class="insp-head inspector-heading"><span class="insp-title">Properti &amp; inspektor</span><span class="sel-badge mono" id="selection-count" aria-live="polite">0 dipilih</span><button class="icon-sm" id="btnCollapseInspector" type="button" data-action="inspector" title="Lipat panel" aria-label="Lipat panel">›</button></div>
         <div class="insp-tabs-wrap"><div class="insp-tabs" role="tablist" aria-label="Bagian inspektor">
           <button class="insp-tab active" type="button" data-tab="properti" role="tab" aria-selected="true" aria-controls="tab-properti">Properti</button>
           <button class="insp-tab" type="button" data-tab="sheet" role="tab" aria-selected="false" aria-controls="tab-sheet">Lembar</button>
@@ -405,15 +402,51 @@
                 <button id="selection-delete" type="button">Hapus</button>
               </div>
             </section>
-            <div class="sec-head">Symbol &amp; line</div>
-            <div class="f-row"><label class="f-lbl" for="prop-symbol-text">Symbol text</label><input id="prop-symbol-text" class="f-input" type="text" value="" placeholder="+1.20"></div>
-            <div class="f-row"><label class="f-lbl" for="prop-symbol-kind">Symbol type</label><select id="prop-symbol-kind" class="f-select"><option value="grain">Grain</option><option value="edge">Edge band</option><option value="hinge">Hinge</option><option value="section">Section</option><option value="elevation">Elevation</option><option value="grid">Axis</option><option value="north">North</option><option value="finish">Finish</option></select></div>
-            <div class="row"><button id="prop-symbol-apply" type="button">Update text</button><button id="prop-symbol-replace" type="button">Replace type</button></div>
-            <div class="f-grid-2">
-              <div><label class="f-lbl" for="prop-line-weight">Line weight</label><select id="prop-line-weight" class="f-select"><option value="0.08">0.08 mm</option><option value="0.10">0.10 mm</option><option value="0.13">0.13 mm</option><option value="0.18" selected>0.18 mm</option><option value="0.25">0.25 mm</option><option value="0.35">0.35 mm</option></select></div>
-              <div><label class="f-lbl" for="prop-line-type">Line type</label><select id="prop-line-type" class="f-select"><option value="solid">Solid</option><option value="dash">Dashed</option><option value="axis">Center</option></select></div>
+            <div class="prop-style-group">
+              <div class="sec-head">Gaya garis &amp; layer</div>
+              <div class="fields">
+                <div>
+                  <label for="prop-line-weight">Tebal garis</label>
+                  <div class="lw-pair">
+                    <select id="prop-line-weight" aria-label="Preset tebal garis">
+                      <option value="bylayer">ByLayer</option>
+                      <option value="0.05">0.05 mm</option>
+                      <option value="0.09">0.09 mm</option>
+                      <option value="0.13">0.13 mm</option>
+                      <option value="0.15">0.15 mm</option>
+                      <option value="0.18" selected>0.18 mm</option>
+                      <option value="0.20">0.20 mm</option>
+                      <option value="0.25">0.25 mm</option>
+                      <option value="0.30">0.30 mm</option>
+                      <option value="0.35">0.35 mm</option>
+                      <option value="0.40">0.40 mm</option>
+                      <option value="0.50">0.50 mm</option>
+                      <option value="0.60">0.60 mm</option>
+                      <option value="0.70">0.70 mm</option>
+                      <option value="0.80">0.80 mm</option>
+                      <option value="1.00">1.00 mm</option>
+                      <option value="1.20">1.20 mm</option>
+                      <option value="1.40">1.40 mm</option>
+                      <option value="2.00">2.00 mm</option>
+                      <option value="custom">Kustom…</option>
+                    </select>
+                    <div class="lw-custom-wrap" id="lw-custom-wrap">
+                      <input id="prop-line-weight-custom" type="number" min="0.01" max="5" step="0.01" value="0.18" aria-label="Tebal garis kustom (mm)" title="Ketik tebal garis kustom dalam mm (0.01 – 5.00)">
+                      <span class="lw-unit mono">mm</span>
+                    </div>
+                  </div>
+                  <div class="lw-preview" title="Pratinjau ketebalan garis"><i id="prop-line-weight-preview"></i></div>
+                </div>
+                <div><label for="prop-line-type">Jenis garis</label><select id="prop-line-type"><option value="solid">Penuh</option><option value="dash">Putus-putus</option><option value="axis">Sumbu</option></select></div>
+              </div>
+              <div class="row"><button id="prop-style-apply" type="button">Terapkan ke pilihan</button><button id="prop-style-default" type="button">Default layer</button></div>
             </div>
-            <div class="row"><button id="prop-style-apply" type="button">Apply to selection</button><button id="prop-style-default" type="button">Set layer default</button></div>
+            <details id="prop-symbol-section">
+              <summary>Edit simbol &amp; teks</summary>
+              <label for="prop-symbol-text">Teks simbol</label><input id="prop-symbol-text" type="text" value="" placeholder="+1.20">
+              <label for="prop-symbol-kind">Jenis simbol</label><select id="prop-symbol-kind"><option value="grain">Arah serat</option><option value="edge">Pelapis tepi</option><option value="hinge">Engsel</option><option value="section">Potongan</option><option value="elevation">Elevasi</option><option value="grid">Sumbu</option><option value="north">Utara</option><option value="finish">Finishing</option></select>
+              <div class="row"><button id="prop-symbol-apply" type="button">Perbarui teks</button><button id="prop-symbol-replace" type="button">Ganti jenis</button></div>
+            </details>
             <div class="prop-empty" id="prop-empty">
               <div class="sec-head">Objek aktif</div>
               <p>Pilih objek pada lembar untuk mengubah pandangan, skala, dan bingkai viewport.</p>
@@ -543,10 +576,10 @@
 
     <!-- 4. Command line -->
     <div class="cmd-dock">
-      <div class="cmd-history mono" id="cmdHistory">EcoDraft 0.3.2 siap. Ketik L, REC, C, DLI, M, TR, O atau ESC lalu Enter.</div>
+      <div class="cmd-history mono" id="cmdHistory">Siap. Shortcut: L, R, C, M, O, D, E, H, Z · Perintah: tekan / lalu ketik /L, /DLI, /REC.</div>
       <div class="cmd-prompt-row">
         <span class="cmd-prefix mono">&gt;_</span>
-        <input id="command-input" aria-label="Perintah gambar" role="combobox" aria-autocomplete="list" aria-controls="command-suggestions" aria-expanded="false" type="text" autocomplete="off" spellcheck="false" placeholder="Ketik L, DLI, atau perintah lain">
+        <input id="command-input" aria-label="Perintah gambar" role="combobox" aria-autocomplete="list" aria-controls="command-suggestions" aria-expanded="false" type="text" autocomplete="off" spellcheck="false" placeholder="Tekan / lalu ketik perintah (mis. /L, /DLI, /REC)">
         <div id="command-suggestions" role="listbox" aria-label="Rekomendasi perintah" hidden></div>
         <button id="command-continue" type="button" hidden>Lanjut</button>
         <button id="undo" type="button" aria-label="Undo" title="Undo (Ctrl+Z)" disabled>↶</button>

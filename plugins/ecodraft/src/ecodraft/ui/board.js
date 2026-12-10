@@ -70,6 +70,7 @@
     if (controls.parentElement !== destination) {
       destination.insertBefore(controls, hasSheet ? $("export") : $("empty-status"));
     }
+    $("app-shell")?.classList.toggle("is-empty", !hasSheet);
     $("workspace").classList.toggle("is-empty", !hasSheet);
     $("empty").hidden=hasSheet;
     if (hasSheet) title("empty-status", "");
@@ -94,6 +95,9 @@
     $("sheet-delete").disabled=!hasSheet || (draft?.sheets.length || 0) <= 1;
     $("undo").disabled=!past.length;
     $("redo").disabled=!future.length;
+    if ($("qat-undo")) $("qat-undo").disabled=!past.length;
+    if ($("qat-redo")) $("qat-redo").disabled=!future.length;
+    if ($("unsaved-dot")) $("unsaved-dot").hidden=!hasSheet || !past.length;
     renderTabs();
     renderViewport();
     renderInspector();
@@ -374,7 +378,7 @@
       quantity.textContent="×"+(part.count || 1);
       button.append(quantity);
       const spec=document.createElement("small");
-      spec.textContent=part.dimensions.map(n=>D.dimValue(n,{unit:"mm",decimals:1,comma:true})).join(" × ")+" mm · "+(part.material || "Material belum ditentukan");
+      spec.textContent=(part.dimensions||[0,0,0]).map(n=>D.dimValue(n,{unit:"mm",decimals:1,comma:true})).join(" × ")+" mm · "+(part.material || "Material belum ditentukan");
       const meta=document.createElement("small");
       meta.textContent=[part.grain && ("Serat "+part.grain),part.edging?.join(", "),part.joints?.length && (part.joints.length+" sambungan")].filter(Boolean).join(" · ");
       row.append(button,spec);
@@ -768,7 +772,7 @@
       else note("Gambar siap · "+draft.sheets.length+" lembar");
     } catch (error) { finishJob();note(error.message || String(error)); }
   }
-  window.EcoDraft = { receive, setRenderAll:mode=>changeRender(mode,true), stats:()=>({marks:sheet()?.marks.length||0, selection:selected.size, views:sheet()?.views.length||0}), selectSymbol:()=>{ const mark=sheet()?.marks.find(item=>item.symbol_name); if(mark){selected=new Set([mark.id]);renderSelection();return mark.id;} return null;}, texts:()=>sheet()?.marks.filter(item=>item.kind==="text").map(item=>item.text)||[], styles:()=>sheet()?.marks.map(item=>({kind:item.kind,weight:item.weight,dash:item.dash}))||[], selectDimension:()=>{ const dim=sheet()?.dimensions[0]; if(dim){selected=new Set([dim.id]);renderSelection();return dim.id;} return null;} };
+  window.EcoDraft = { receive, repaint:()=>{ board.sceneState = null; board.repaint(); }, setRenderAll:mode=>changeRender(mode,true), stats:()=>({marks:sheet()?.marks.length||0, selection:selected.size, views:sheet()?.views.length||0}), selectSymbol:()=>{ const mark=sheet()?.marks.find(item=>item.symbol_name); if(mark){selected=new Set([mark.id]);renderSelection();return mark.id;} return null;}, texts:()=>sheet()?.marks.filter(item=>item.kind==="text").map(item=>item.text)||[], styles:()=>sheet()?.marks.map(item=>({kind:item.kind,weight:item.weight,dash:item.dash}))||[], selectDimension:()=>{ const dim=sheet()?.dimensions[0]; if(dim){selected=new Set([dim.id]);renderSelection();return dim.id;} return null;} };
   function eventPoint(event) {
     const rect=$("canvas-root").getBoundingClientRect();
     return board.paper(event.clientX-rect.left,event.clientY-rect.top);
@@ -861,6 +865,10 @@
       : views.length===1 && !marks.length && !dimensions.length && !selectedBom && !modelPart ? viewportGrips(views[0]) : [];
     const totalCount=selected.size+views.length+Number(selectedBom) || Number(Boolean(modelPart));
     title("selection-count",totalCount+" dipilih");
+    $("selection-count")?.classList.toggle("has-selection", totalCount > 0);
+    const symSec = $("prop-symbol-section");
+    if (symSec) symSec.open = marks.some(m => m.kind === "text" || m.symbol_name);
+    if (marks.length && typeof syncLineWeightUI === "function") syncLineWeightUI(marks[0].weight);
     $("selection-actions").hidden=!hasSelection;
     const part=modelPart && draft.parts.find(item=>item.id===modelPart.part);
     const detachedDim=dimensions.length===1 && !marks.length && !views.length && !selectedBom && dimensions[0].refs.slice(0,-1).some(ref=>ref.status==="Detached" && !ref.manual)
@@ -1401,15 +1409,37 @@
     if (!textEntry && suggestions.choose(event)) return;
     if (event.key!=="Enter") return;
     event.preventDefault();
-    const text=event.target.value;
+    const rawText=event.target.value;
+    const trimmed=rawText.trim();
     requireSheet();
-    if (text.trim()) endPlacement(true);
+    if (!trimmed) {
+      commands.run("");
+      event.target.value="";
+      suggestions.hide();
+      return;
+    }
+    const isCoordOrNum = Boolean(commands.active && !textEntry && /^[@0-9.+\-(]/.test(trimmed));
+    let payload = rawText;
+    if (!textEntry && !isCoordOrNum) {
+      if (!trimmed.startsWith("/")) {
+        note("Gunakan awalan / untuk perintah, mis. /L atau /DLI");
+        return;
+      }
+      payload = trimmed.slice(1).trim();
+      if (!payload) {
+        event.target.value="";
+        suggestions.hide();
+        return;
+      }
+    }
+    endPlacement(true);
     updateCursor();
-    const cmdName=text.trim().split(/\s+/)[0].toUpperCase();
+    const cmdName=payload.trim().split(/\s+/)[0].toUpperCase();
     if (!textEntry && (ALIASES[cmdName]||cmdName)==="DELETE" && (selectedViewList().length || selectedBom)) deleteSelection();
-    else commands.run(text);
+    else commands.run(payload);
     event.target.value="";
     suggestions.hide();
+    if (!commands.waitsForText()) $("canvas-root")?.focus({preventScroll:true});
   });
   on("command-continue","click",()=>{
     commands.finish();
@@ -1477,7 +1507,7 @@
     });
   }
   document.addEventListener("contextmenu", event => {
-    if (event.target.closest("#canvas-root, .sheet-tab-wrap, .tool[data-group], #drawing-menu")) return;
+    if (event.target.closest("#canvas-root, .sheet-tab-wrap, [data-group], #drawing-menu")) return;
     event.preventDefault();
     const field = event.target.closest("input:not([type]), input[type='text'], input[type='search'], textarea");
     if (field && !field.readOnly && !field.disabled) {
@@ -1542,17 +1572,103 @@
   on("selection-reconnect","click",()=>{const dim=chooseDimensions()[0];if(dim)beginReconnect(dim);});
   on("selection-delete","click",()=>deleteSelection());
   const dashPreset = value => value==="dash" ? [3,1.5] : value==="axis" ? [6,1,1,1] : [];
-  const applyLineStyle = () => {
+  const parseCustomWeight = raw => {
+    const num = Number(String(raw ?? "").replace(",", ".").trim());
+    if (!Number.isFinite(num) || num <= 0) return null;
+    return Math.min(5, Math.max(0.01, Math.round(num * 100) / 100));
+  };
+  const currentLineWeight = (allowByLayer = true) => {
+    const preset = input("prop-line-weight");
+    if (preset === "bylayer") {
+      if (allowByLayer) return undefined;
+      return sheet()?.layers?.[activeLayer]?.weight || 0.18;
+    }
+    if (preset === "custom") {
+      return parseCustomWeight(input("prop-line-weight-custom")) ?? 0.18;
+    }
+    return parseCustomWeight(preset) ?? 0.18;
+  };
+  const updateLineWeightPreview = () => {
+    const bar = $("prop-line-weight-preview");
+    const customInput = $("prop-line-weight-custom");
+    const preset = input("prop-line-weight");
+    const effective = currentLineWeight(false);
+    if (customInput) {
+      if (preset === "bylayer") {
+        customInput.disabled = true;
+        customInput.value = Number(effective).toFixed(2);
+      } else {
+        customInput.disabled = false;
+        if (preset !== "custom") customInput.value = Number(effective).toFixed(2);
+      }
+    }
+    if (bar) {
+      // Scale visual preview bar proportionally (0.05mm -> 0.8px, 2.00mm -> 8px)
+      const px = Math.min(10, Math.max(0.8, effective * 4.5));
+      bar.style.height = px.toFixed(1) + "px";
+      bar.style.opacity = preset === "bylayer" ? "0.55" : "1";
+    }
+  };
+  function syncLineWeightUI(weight) {
+    const sel = $("prop-line-weight");
+    const customInput = $("prop-line-weight-custom");
+    if (!sel) return;
+    if (weight === null || weight === undefined) {
+      sel.value = "bylayer";
+    } else {
+      const formatted = Number(weight).toFixed(2);
+      const hasPreset = Array.from(sel.options).some(opt => opt.value === formatted);
+      sel.value = hasPreset ? formatted : "custom";
+      if (customInput) customInput.value = formatted;
+    }
+    updateLineWeightPreview();
+  }
+  const applyLineStyle = (notify = false) => {
+    updateLineWeightPreview();
     const ids=new Set(choose().map(mark=>mark.id));
-    if (!ids.size || !sheet()) return;
-    const weight=Number(input("prop-line-weight")) || .18, dash=dashPreset(input("prop-line-type"));
+    if (!ids.size || !sheet()) return false;
+    const weight=currentLineWeight(true), dash=dashPreset(input("prop-line-type"));
     commit("Line style",()=>{
       const current=sheet();
-      current.marks=current.marks.map(mark=>ids.has(mark.id) ? {...mark,weight,dash} : mark);
+      current.marks=current.marks.map(mark=>{
+        if (!ids.has(mark.id)) return mark;
+        const next = {...mark, dash};
+        if (weight === undefined) delete next.weight;
+        else next.weight = weight;
+        return next;
+      });
     });
+    if (notify) note(weight === undefined ? "Tebal garis: ByLayer" : "Tebal garis: " + weight.toFixed(2) + " mm");
+    return true;
   };
-  on("prop-line-weight","change",applyLineStyle);
+  on("prop-line-weight","change",()=>{
+    if (input("prop-line-weight") === "custom") {
+      updateLineWeightPreview();
+      $("prop-line-weight-custom")?.focus();
+      $("prop-line-weight-custom")?.select();
+    }
+    applyLineStyle(false);
+  });
+  on("prop-line-weight-custom","input",()=>{
+    const parsed = parseCustomWeight(input("prop-line-weight-custom"));
+    if (parsed === null) return;
+    const sel = $("prop-line-weight");
+    if (sel) {
+      const formatted = parsed.toFixed(2);
+      const hasPreset = Array.from(sel.options).some(opt => opt.value === formatted);
+      sel.value = hasPreset ? formatted : "custom";
+    }
+    updateLineWeightPreview();
+  });
+  on("prop-line-weight-custom","change",()=>{
+    const parsed = parseCustomWeight(input("prop-line-weight-custom"));
+    if (parsed !== null && $("prop-line-weight-custom")) {
+      $("prop-line-weight-custom").value = parsed.toFixed(2);
+    }
+    applyLineStyle(false);
+  });
   on("prop-line-type","change",applyLineStyle);
+  updateLineWeightPreview();
   on("prop-symbol-apply","click",()=>{
     requireSheet();
     const ids=new Set(choose().map(mark=>mark.id));
@@ -1577,21 +1693,16 @@
   });
   on("prop-style-apply","click",()=>{
     requireSheet();
-    const ids=new Set(choose().map(mark=>mark.id));
-    if (!ids.size) throw Error("Select a 2D object first.");
-    const weight=Number(input("prop-line-weight")) || .18, dash=dashPreset(input("prop-line-type"));
-    commit("Line style",()=>{
-      const current=sheet();
-      current.marks=current.marks.map(mark=>ids.has(mark.id) ? {...mark,weight,dash} : mark);
-    });
+    if (!applyLineStyle(true)) throw Error("Select a 2D object first.");
   });
   on("prop-style-default","click",()=>{
     requireSheet();
-    const weight=Number(input("prop-line-weight")) || .18, dash=dashPreset(input("prop-line-type"));
+    const weight=currentLineWeight(false), dash=dashPreset(input("prop-line-type"));
     commit("Layer style "+activeLayer,()=>{
       const current=sheet();
       current.layers[activeLayer]={...current.layers[activeLayer],weight,dash};
     });
+    note("Default layer " + activeLayer + ": " + weight.toFixed(2) + " mm");
   });
   function eraseAt(event) {
     const current=sheet();
@@ -1928,14 +2039,43 @@
         else commands.repeat();
         return;
       }
+      if (event.key === "/" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        event.preventDefault();
+        const command=$("command-input");
+        command.value="/";
+        command.focus();
+        suggestions.update();
+        return;
+      }
       const pointKey = commands.active && commands.active.count!==0 && /^[0-9@.+\-(]$/.test(event.key);
-      if ((/^[a-z]$/i.test(event.key) || pointKey) && !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat) {
+      if (pointKey && !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat) {
         event.preventDefault();
         const command=$("command-input");
         command.value=event.key;
         command.focus();
-        suggestions.update();
         return;
+      }
+      if (/^[a-z]$/i.test(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat && sheet()) {
+        const singleKeyMap = {
+          l: "L", p: "PL", c: "C", r: "REC", a: "A",
+          m: "M", o: "O", t: "T", d: "DLI", h: "PAN", s: "SC"
+        };
+        if (key === "e") {
+          event.preventDefault();
+          $("eraser-tool")?.click();
+          return;
+        }
+        if (key === "z") {
+          event.preventDefault();
+          $("zoom-home")?.click();
+          return;
+        }
+        if (key in singleKeyMap) {
+          event.preventDefault();
+          endPlacement(true);
+          commands.begin(singleKeyMap[key]);
+          return;
+        }
       }
       if (event.key==="Enter" && !event.target.closest("button")) {
         if (commands.active) commands.finish();
