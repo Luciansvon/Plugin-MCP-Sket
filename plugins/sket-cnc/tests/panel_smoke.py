@@ -1,6 +1,7 @@
 """Exercise Sket CNC panel tabs, Phase 1-4 controls, and error recovery in Chromium."""
 
 import argparse
+import copy
 import os
 import shutil
 from pathlib import Path
@@ -87,6 +88,46 @@ FIXTURE_CAM = {
     "gcode_files": [{"side": "top", "filename_hint": "sket_cnc.nc", "machine": "grbl", "line_count": 5, "content": "G21\nG90\nM3 S15000\nG1 X610.000 Y10.000 Z-18.000 F1400\nM2\n"}],
     "dxf_content": "0\r\nSECTION\r\n0\r\nEOF\r\n",
 }
+
+
+def cam_with_collision():
+    """Fixture with a real toolpath plus one injected backend collision report."""
+    cam = copy.deepcopy(FIXTURE_CAM)
+    cam["sim_reports"] = [{
+        "sheet_index": 0,
+        "side": "top",
+        "grid": copy.deepcopy(cam["simulation"]),
+        "collisions": [{
+            "kind": "spoilboard_hit",
+            "sheet_index": 0,
+            "side": "top",
+            "pass_id": "tp_1",
+            "seg_index": 1,
+            "position_mm": [300.0, 200.0, -18.5],
+            "severity": "error",
+            "message": "Pisau menyentuh spoilboard.",
+        }],
+    }]
+    return cam
+
+
+def canvas_signature(page):
+    """Sample #sim-canvas pixels; a blank canvas has one colour and a zero hash."""
+    return page.evaluate("""() => {
+      const c = document.getElementById('sim-canvas');
+      const tmp = document.createElement('canvas');
+      tmp.width = c.width; tmp.height = c.height;
+      const ctx = tmp.getContext('2d');
+      ctx.drawImage(c, 0, 0);
+      const data = ctx.getImageData(0, 0, tmp.width, tmp.height).data;
+      const colors = new Set();
+      let hash = 0;
+      for (let i = 0; i < data.length; i += 4 * 7) {
+        colors.add(data[i] + ',' + data[i + 1] + ',' + data[i + 2]);
+        hash = (hash + data[i] * 3 + data[i + 1] * 5 + data[i + 2] * 7) % 1000003;
+      }
+      return {unique: colors.size, hash: hash, w: c.width, h: c.height};
+    }""")
 
 
 def find_browser(explicit: Path | None) -> Path | None:
@@ -267,6 +308,73 @@ def exercise_features(browser, output: Path) -> None:
     page.close()
 
 
+def exercise_sim_integration(browser, output: Path) -> None:
+    """Load a real toolpath through SketSimPlayer.load() and verify the 3D viewport."""
+    page = browser.new_page(viewport={"width": 1040, "height": 720}, reduced_motion="reduce")
+    errors = []
+    console_errors = []
+    page.on("pageerror", lambda err: errors.append(str(err)))
+
+    def on_console(msg):
+        if msg.type == "error":
+            console_errors.append(msg.text)
+
+    page.on("console", on_console)
+    page.add_init_script(HOST_SCRIPT)
+    page.goto(PANEL.as_uri())
+
+    # CSP contract: strict self-only policy, no inline scripts, handlers or styles.
+    csp = page.evaluate("""() => {
+      const meta = document.querySelector('meta[http-equiv="Content-Security-Policy"]');
+      return {
+        meta: meta ? meta.content : null,
+        inline_scripts: document.querySelectorAll('script:not([src])').length,
+        inline_handlers: document.querySelectorAll('[onclick], [onerror], [onload], [onmouseover]').length,
+        inline_styles: document.querySelectorAll('[style]').length
+      };
+    }""")
+    assert csp["meta"] and "script-src 'self'" in csp["meta"], csp
+    assert csp["inline_scripts"] == 0 and csp["inline_handlers"] == 0 and csp["inline_styles"] == 0, csp
+
+    reply(page, result={"model_title": "Integrasi Simulasi", "library": {"tools": FIXTURE_TOOLS, "materials": [], "material": "softwood"}})
+    page.locator("#scan-selection-btn").click()
+    reply(page, result={"parts": FIXTURE_PARTS})
+    page.locator("#primary-action").click()  # nest
+    reply(page, result=FIXTURE_NEST)
+    page.locator("#primary-action").click()  # CAM with real toolpath segments
+    reply(page, result=FIXTURE_CAM)
+    expect(page.locator("#view-output")).to_be_visible()
+
+    page.locator("#mode-sim-btn").click()
+    expect(page.locator("#sim-viewport-wrap")).to_be_visible()
+    expect(page.locator("#sim-collision-btn")).to_be_disabled()
+    assert page.locator("#hud-engine").inner_text().strip(), "HUD engine is blank"
+    assert page.locator("#sim-speed").input_value() in {"1", "5", "10", "25"}, "sim speed out of sync"
+    assert page.locator("#sim-op-select option").count() >= 1, "operation list is empty"
+
+    before = canvas_signature(page)
+    assert before["w"] > 1 and before["h"] > 1, before
+    assert before["unique"] > 1, before
+    page.locator("#cam-top-btn").click()
+    after = canvas_signature(page)
+    assert after["hash"] != before["hash"], (before, after)
+    page.screenshot(path=output / "sim-integration-1040x720.png")
+
+    # Re-run CAM with an injected collision report: jump button must go live.
+    page.locator("#tab-advanced").click()
+    page.locator("#calc-all-btn").click()
+    reply(page, result=cam_with_collision())
+    expect(page.locator("#view-output")).to_be_visible()
+    button = page.locator("#sim-collision-btn")
+    expect(button).to_be_enabled()
+    count = int(button.inner_text().split("(")[1].split(")")[0])
+    assert count >= 1, button.inner_text()
+    button.click()
+    assert not errors, errors
+    assert not console_errors, console_errors
+    page.close()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--browser", type=Path)
@@ -282,6 +390,7 @@ def main() -> None:
             for w, h in ((1040, 720), (420, 520)):
                 exercise(browser, args.output, w, h)
             exercise_features(browser, args.output)
+            exercise_sim_integration(browser, args.output)
         finally:
             browser.close()
     print("SKET_CNC_PANEL_SMOKE_OK at 1040x720 and 420x520")

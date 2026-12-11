@@ -93,12 +93,28 @@ module BimaPlugin_sket_cnc
     end
 
     # Adds missing built-in bits to a saved library without touching custom entries.
+    # New defaults get a free tool number so they cannot duplicate old T4/T5/T6.
     def merge_missing_defaults(tools)
       return fallback_tools unless tools.is_a?(Array) && !tools.empty?
 
-      existing_ids = tools.map { |t| t['id'].to_s if t.is_a?(Hash) }.compact
+      existing_ids = tools.filter_map { |t| t['id'].to_s if t.is_a?(Hash) }
       missing = fallback_tools.reject { |t| existing_ids.include?(t['id']) }
-      tools + missing
+      return tools if missing.empty?
+
+      used = tools.filter_map { |t| t['number'].to_i if t.is_a?(Hash) && t['number'] }.uniq
+      additions = missing.map do |base|
+        tool = base.dup
+        number = tool['number'].to_i
+        if used.include?(number)
+          number = (used.max || 0) + 1
+          number = 1 if number > 99
+          number += 1 while used.include?(number) && number <= 99
+          tool['number'] = number
+        end
+        used << number
+        tool
+      end
+      tools + additions
     end
 
     def load(model)
@@ -140,17 +156,27 @@ module BimaPlugin_sket_cnc
       raise
     end
 
+    def finite_number(value, label)
+      number = value.to_f
+      raise ArgumentError, "#{label} harus angka finite." unless number.finite?
+
+      number
+    end
+
     def validate_tools!(tools)
       raise ArgumentError, 'Daftar mata pisau harus berupa array.' unless tools.is_a?(Array) && !tools.empty?
 
       tools.each_with_index.map do |t, idx|
         raise ArgumentError, 'Format mata pisau tidak valid.' unless t.is_a?(Hash)
 
-        dia = t.fetch('diameter_mm', 6.0).to_f
-        pass_d = t.fetch('pass_depth_mm', 3.0).to_f
-        feed = t.fetch('feed_rate_mm_min', 1200.0).to_f
-        plunge = t.fetch('plunge_rate_mm_min', 400.0).to_f
-        raise ArgumentError, 'Diameter dan kecepatan pisau harus lebih dari 0.' if dia <= 0.0 || pass_d <= 0.0 || feed <= 0.0 || plunge <= 0.0
+        dia = finite_number(t.fetch('diameter_mm', 6.0), 'Diameter pisau')
+        pass_d = finite_number(t.fetch('pass_depth_mm', 3.0), 'Kedalaman potong')
+        feed = finite_number(t.fetch('feed_rate_mm_min', 1200.0), 'Kecepatan makan')
+        plunge = finite_number(t.fetch('plunge_rate_mm_min', 400.0), 'Kecepatan plonge')
+        shank = finite_number(t.fetch('shank_diameter_mm', [dia, 6.0].max), 'Diameter batang')
+        flute = finite_number(t.fetch('flute_length_mm', (dia * 3.5).clamp(12.0, 45.0)), 'Panjang flute')
+        raise ArgumentError, 'Diameter, batang, dan flute harus lebih dari 0.' if dia <= 0.0 || shank <= 0.0 || flute <= 0.0
+        raise ArgumentError, 'Kedalaman dan kecepatan pisau harus lebih dari 0.' if pass_d <= 0.0 || feed <= 0.0 || plunge <= 0.0
 
         {
           'id' => t['id'].to_s.empty? ? "tool_#{idx + 1}" : t['id'].to_s,
@@ -165,8 +191,8 @@ module BimaPlugin_sket_cnc
           'feed_rate_mm_min' => feed,
           'plunge_rate_mm_min' => plunge,
           'spindle_rpm' => t.fetch('spindle_rpm', 15000).to_i.clamp(1000, 30000),
-          'shank_diameter_mm' => t.fetch('shank_diameter_mm', [dia, 6.0].max).to_f,
-          'flute_length_mm' => t.fetch('flute_length_mm', (dia * 3.5).clamp(12.0, 45.0)).to_f,
+          'shank_diameter_mm' => shank,
+          'flute_length_mm' => flute,
           'cut_direction' => %w[upcut downcut compression straight].include?(t['cut_direction'].to_s) ? t['cut_direction'].to_s : 'upcut',
           'tip_radius_mm' => [t.fetch('tip_radius_mm', 0.0).to_f, 0.0].max
         }

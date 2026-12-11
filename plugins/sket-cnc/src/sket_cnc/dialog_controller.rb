@@ -145,7 +145,7 @@ module BimaPlugin_sket_cnc
           'parts' => data.fetch('parts', []),
           'sheet' => data.fetch('sheet', {}),
           'corner_relief' => data.fetch('corner_relief', {}),
-          'tools' => data.fetch('tools', []),
+          'tools' => validated_tools(data['tools']),
           'material' => data.fetch('material', 'softwood'),
           'ops_25d' => data.fetch('ops_25d', {}),
           'v_carve' => data['v_carve'],
@@ -165,27 +165,65 @@ module BimaPlugin_sket_cnc
           ViewportPreview.show(model, passes, manage_operation: true)
         end
       when 'export_dxf'
-        dxf = data['dxf_content'] || @last_nest&.dig('dxf_content') || @last_cam&.dig('dxf_content')
-        path = data['path']
-        if path.to_s.strip.empty? && defined?(UI) && UI.respond_to?(:savepanel)
-          path = UI.savepanel('Simpan Berkas DXF CNC', '', 'sket_cnc_lembaran.dxf')
-        end
-        return { 'cancelled' => true } if path.to_s.strip.empty?
+        # Path dan konten dari HtmlDialog tidak dipercaya: pakai hasil hitungan.
+        dxf = @last_nest&.dig('dxf_content') || @last_cam&.dig('dxf_content')
+        raise ArgumentError, 'Tata papan terlebih dahulu sebelum menyimpan DXF.' if dxf.to_s.strip.empty?
+
+        path = savepanel_path('Simpan Berkas DXF CNC', 'sket_cnc_lembaran.dxf')
+        return { 'cancelled' => true } unless path
 
         Exporter.export_dxf(path: path, dxf_content: dxf)
       when 'export_gcode'
-        files = data['gcode_files'] || @last_cam&.dig('gcode_files')
-        first_hint = files.is_a?(Array) && files[0] ? files[0]['filename_hint'].to_s : 'sket_cnc.nc'
-        path = data['path']
-        if path.to_s.strip.empty? && defined?(UI) && UI.respond_to?(:savepanel)
-          path = UI.savepanel('Simpan Kode Mesin CNC', '', first_hint)
-        end
-        return { 'cancelled' => true } if path.to_s.strip.empty?
+        reject_unsafe_cam!(@last_cam)
+        files = @last_cam&.dig('gcode_files')
+        raise ArgumentError, 'Belum ada kode mesin CNC yang dihitung.' unless files.is_a?(Array) && !files.empty?
+
+        first_hint = files[0].is_a?(Hash) ? files[0]['filename_hint'].to_s : ''
+        first_hint = 'sket_cnc.nc' if first_hint.strip.empty? || File.extname(first_hint).empty?
+        path = savepanel_path('Simpan Kode Mesin CNC', first_hint)
+        return { 'cancelled' => true } unless path
 
         Exporter.export_gcode(base_path: path, gcode_files: files)
       else
         raise ArgumentError, "Aksi tidak dikenal: #{action}"
       end
+    end
+
+    def last_nest
+      @last_nest
+    end
+
+    def last_cam
+      @last_cam
+    end
+
+    def validated_tools(value)
+      return [] unless value.is_a?(Array) && !value.empty?
+
+      ToolLibrary.validate_tools!(value)
+    end
+
+    def safety_errors(cam)
+      checks = cam.is_a?(Hash) ? cam['safety_checks'] : nil
+      return [] unless checks.is_a?(Array)
+
+      checks.select { |item| item.is_a?(Hash) && item['level'].to_s == 'error' }
+    end
+
+    def reject_unsafe_cam!(cam)
+      blockers = safety_errors(cam)
+      return if blockers.empty?
+
+      detail = blockers.filter_map { |item| item['message'].to_s }.reject(&:empty?).uniq.first(3).join('; ')
+      suffix = detail.empty? ? '' : " (#{detail})"
+      raise ArgumentError, "Ekspor kode mesin ditolak: pemeriksaan keamanan CAM berlevel error#{suffix}. Perbaiki model/setelan lalu hitung ulang CAM."
+    end
+
+    def savepanel_path(title, default_name)
+      return nil unless defined?(UI) && UI.respond_to?(:savepanel)
+
+      chosen = UI.savepanel(title, '', default_name)
+      chosen.is_a?(String) && !chosen.strip.empty? ? chosen : nil
     end
 
     def reply(payload)

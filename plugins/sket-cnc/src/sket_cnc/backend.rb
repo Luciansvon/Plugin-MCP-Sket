@@ -68,6 +68,7 @@ module BimaPlugin_sket_cnc
           rescue SystemCallError
             nil
           end
+          reap(pid)
           raise Error.new('timed_out', 'Penghitungan CNC melebihi batas waktu.')
         end
         sleep(0.01)
@@ -199,6 +200,7 @@ module BimaPlugin_sket_cnc
       @job.stop_reason = reason
       @job.state = 'cancelling'
       Process.kill('KILL', @job.pid)
+      reap(@job.pid)
     rescue Errno::ESRCH
       nil
     rescue SystemCallError
@@ -254,6 +256,13 @@ module BimaPlugin_sket_cnc
 
       UI.stop_timer(@timer)
       @timer = nil
+    end
+
+    # Kumpulkan child yang baru saja dikill supaya worker.exe tidak bocor/zombie.
+    def reap(pid)
+      Process.waitpid(pid)
+    rescue SystemCallError
+      nil
     end
 
     def now

@@ -673,3 +673,24 @@ git commit -m "feat(sket-cnc): wire 3D cutting simulation and live 2D/3D tool pr
 - **Rencana revisi 2 (menggantikan bagian F):** `2026_12_11_cnc_cutting_simulation_plan_2.md` — menambah Task 0 (17 pisau furnitur + preset `plywood_hpl` + field fisik `ToolSpec`) dan Task 7 (overhaul UI WCAG AA / CSP / keyboard-first), selain Task 1–6 dari bagian F.
 - **Prototipe interaktif:** `sket_cnc_simulasi_3d_solid_pratinjau_pisau_3d.html` — satu file HTML mandiri berisi CSS (baris 7–279), markup (280–748), kernel pengikisan heightfield nyata, renderer WebGL1 solid, dan pratinjau pisau Canvas2D. Dipakai sebagai referensi visual/teknis, bukan disalin mentah-mentah ke plugin.
 - **Status (selesai di sesi ini):** user memberi aba-aba implementasi. Task 0–7 dikerjakan: 17 pisau + `plywood_hpl`, `sim_engine.rs` + `sim_reports` IPC, `sim_kernel.js`, `sim_player.js`, `sim_renderer_webgl.js`, `tool_preview.js`, integrasi UI/CSP/WCAG. Verifikasi: `cargo test` 23/23, `ruby test_sket_cnc.rb` 7 runs/58 asersi, `panel_smoke.py` OK di 1040×720 & 420×520 + skenario modul/XSS/tema, RBZ 21 member SHA-256 `25c2cd85…dfafc5e`. Bug Pass-1/Pass-2 (bagian A–E) **masih terbuka**, kecuali yang tersentuh Task 7 (CSP/XSS/parsing angka).
+
+---
+
+## H. Audit handoff `ef8ba41` — 10 temuan baru (lampiran user, dicatat dulu)
+
+Lampiran: `audit_handoff_full_ef8ba41_2026_12_11.md` (20.186 byte), baseline commit `ef8ba41` vs `20cacd3`, cakupan 29/29 file, Audit ID `AUD-SKET-CNC-EF8BA41-2026-12-11`. **Status: dicatat, perbaikan menyusul.**
+
+- AUD-01 P0 — kontrak `createRenderer({canvas})` / `setKernel` vs `setData` → simulasi blank.
+- AUD-02 P0 — toolpath 0 garis, mesh beku, dinding bolong, sisi bawah ter-discard, kamera mati.
+- AUD-03 P0 — payload `tools`, `activeTool`, `currentSegIndex`, `cam.sim_reports` putus.
+- AUD-04 P0 — false-positive `rapid_collision` pada retract vertikal pisau non-datar.
+- AUD-05 P0 — `G0 X Y Z` gabungan, ganti pisau tanpa retract, GRBL tanpa `M0`. **Sedang dikerjakan di sesi ini di `post_processor.rs`.**
+- AUD-06 P0 — arbitrary file write / extension bypass / symlink di exporter.
+- AUD-07 P0 — `safety_checks` error tidak memblokir ekspor.
+- AUD-08 P0 — `model_scanner.rb` pocket buntu/sisi bawah/dinding/transform + pin registrasi.
+- AUD-09 P1 — skala `depthScale`, fokus part, rumus tool, preview lipat, duplikasi T4–T6.
+- AUD-10 P1 — kebocoran WebGL/RAF, overlay blokir drag, MaxRects gap 0 mm, tab Edge 0, OOM input, worker tak di-reap. **Gap MaxRects sedang dikerjakan di sesi ini di `phase1_prep.rs`.**
+
+Urutan perbaikan menurut lampiran: Batch 1 simulasi/preview → Batch 2 keamanan ekspor/host Ruby → Batch 3 fisika CAM/post-processor → Batch 4 code standards/packaging.
+
+**Status lanjutan (selesai):** user meminta seluruh temuan diperbaiki lalu di-push ke `main`. Perbaikan dijalankan paralel: Rust (AUD-04/07/08-pin/10-tab), Ruby (AUD-06/07/08-scanner/09-10), modul JS (AUD-01/02/04/09/10), UI + smoke (AUD-03/07/09/10). Gate hijau: `cargo test` 36/36, `ruby tests/test_sket_cnc.rb` 17 runs/108 asersi, `panel_smoke.py` OK, harness JS 31/31. RBZ 21 member SHA-256 `c56c1eb1…b1c9`. AUD-09 rumus tool `drill` (59°), `tapered_ball` (5,26°), `roundover`, floor tebal, dan preview 2D/3D pisau sudah ikut diperbaiki. Yang masih belum: validasi di SketchUp Desktop aktif dan uji mesin fisik.

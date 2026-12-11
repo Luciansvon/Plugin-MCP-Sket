@@ -4,15 +4,19 @@ use std::fmt::Write as _;
 // GRBL and many senders close a comment at the first ')', so labels may not
 // contain parentheses or non-ASCII bytes.
 fn gcode_comment(text: &str) -> String {
-    text.chars()
+    let safe: String = text
+        .chars()
         .map(|c| match c {
             '(' => '[',
             ')' => ']',
             'Ø' | 'ø' => 'D',
+            '?' | '!' | '~' => '_', // GRBL realtime command bytes
             c if c.is_ascii() && !c.is_control() => c,
             _ => '_',
         })
-        .collect()
+        .collect();
+    // 1 '(' + 76 + 1 ')' stays under GRBL's 80-byte line buffer.
+    safe.chars().take(76).collect()
 }
 
 fn emit_rapid(out: &mut String, to: [f64; 3], current_z: Option<f64>) {
@@ -34,6 +38,7 @@ pub fn generate_gcode_outputs(
     toolpaths: &[ToolpathPass],
     summary: &CamSummary,
     double_sided: bool,
+    safe_z_mm: f64,
 ) -> Vec<GcodeOutput> {
     let mut sides = vec!["top"];
     if double_sided || toolpaths.iter().any(|p| p.side == "bottom") {
@@ -57,7 +62,7 @@ pub fn generate_gcode_outputs(
             if side_passes.is_empty() {
                 return None;
             }
-            let content = render_side(machine, &base_name, side, &side_passes, summary);
+            let content = render_side(machine, &base_name, side, &side_passes, summary, safe_z_mm);
             let ext = match machine {
                 "mach3" => "tap",
                 "linuxcnc" => "ngc",
@@ -86,7 +91,18 @@ fn render_side(
     side: &str,
     passes: &[&ToolpathPass],
     summary: &CamSummary,
+    safe_z_mm: f64,
 ) -> String {
+    let park_z = if safe_z_mm.is_finite() && safe_z_mm > 0.0 {
+        safe_z_mm.max(15.0)
+    } else {
+        15.0
+    };
+    let tool_change_z = if safe_z_mm.is_finite() && safe_z_mm > 0.0 {
+        safe_z_mm
+    } else {
+        15.0
+    };
     let mut out = String::with_capacity(8192);
     let side_label = if side == "bottom" { "Sisi Bawah" } else { "Sisi Atas" };
     let _ = writeln!(out, "({})", gcode_comment(&format!("Proyek: {project} - {side_label}")));
@@ -100,21 +116,19 @@ fn render_side(
         ))
     );
 
+    let _ = writeln!(out, "G21 G90 G17 G94 G54");
     match machine {
         "mach3" => {
-            let _ = writeln!(out, "G21 G90 G17 G40 G49 G80");
+            let _ = writeln!(out, "G40 G49 G80");
         }
         "linuxcnc" => {
-            let _ = writeln!(out, "G21 G90 G17 G64 P0.05");
+            let _ = writeln!(out, "G40 G49 G80 G64 P0.05");
         }
         _ => {
-            // GRBL
-            let _ = writeln!(out, "G21");
-            let _ = writeln!(out, "G90");
-            let _ = writeln!(out, "G17");
-            let _ = writeln!(out, "G94");
+            // GRBL: G20/G95/G55 left over from a previous job are now cleared.
         }
     }
+    let _ = writeln!(out, "G0 Z{:.3}", tool_change_z);
 
     let mut current_tool: Option<u32> = None;
     let mut current_rpm: u32 = 0;
@@ -127,6 +141,7 @@ fn render_side(
             gcode_comment(&format!("{} - {}", pass.label, pass.tool_name))
         );
         if current_tool != Some(pass.tool_number) {
+            let _ = writeln!(out, "G0 Z{:.3}", tool_change_z);
             let _ = writeln!(out, "M5");
             match machine {
                 "mach3" => {
@@ -141,6 +156,8 @@ fn render_side(
                         "({})",
                         gcode_comment(&format!("Ganti Mata Pisau T{}: {}", pass.tool_number, pass.tool_name))
                     );
+                    // GRBL has no M6; pause so the operator can change the bit.
+                    let _ = writeln!(out, "M0");
                 }
             }
             // M5 stopped the spindle, so the next pass must issue M3 again even
@@ -178,14 +195,10 @@ fn render_side(
         }
     }
 
-    let _ = writeln!(out, "G0 Z15.000");
+    let _ = writeln!(out, "G0 Z{:.3}", park_z);
     let _ = writeln!(out, "M5");
     let _ = writeln!(out, "G0 X0.000 Y0.000");
-    if machine == "mach3" {
-        let _ = writeln!(out, "M30");
-    } else {
-        let _ = writeln!(out, "M2");
-    }
+    let _ = writeln!(out, "M30");
     out
 }
 
@@ -236,7 +249,7 @@ mod tests {
             [10.0, 20.0, 5.0],
             [11.0, 21.0, -9.0],
         );
-        let out = generate_gcode_outputs("grbl", "produk-TA", &[pass], &summary(), false);
+        let out = generate_gcode_outputs("grbl", "produk-TA", &[pass], &summary(), false, 5.0);
         let g = &out[0].content;
         assert!(g.contains("Keruk Kantong rangka bawah 18mm [9.0mm] - Pisau Rata D6"));
         assert!(!g.contains("(9.0mm)"));
@@ -258,15 +271,42 @@ mod tests {
             [544.170, 675.808, 5.0],
             [544.170, 675.808, 0.5],
         );
-        let out = generate_gcode_outputs("grbl", "produk-TA", &[pass], &summary(), false);
+        let out = generate_gcode_outputs("grbl", "produk-TA", &[pass], &summary(), false, 5.0);
         let motion: Vec<&str> = out[0]
             .content
             .lines()
             .filter(|l| l.starts_with("G0 ") || l.starts_with("G1 "))
             .collect();
         assert_eq!(motion[0], "G0 Z5.000");
-        assert!(motion[1].starts_with("G0 X"));
-        assert!(!motion[1].contains('Z'));
+        let first_xy = motion.iter().position(|l| l.contains(" X")).unwrap();
+        assert!(motion[..first_xy].iter().all(|l| !l.contains(" X") && !l.contains(" Y")));
+        assert!(!motion[first_xy].contains('Z'));
+    }
+
+    #[test]
+    fn preamble_and_footer_are_machine_safe() {
+        let pass = pass("A", "Pisau 6", 2, 15000, [0.0, 0.0, 5.0], [1.0, 0.0, -18.0]);
+        for machine in ["grbl", "mach3", "linuxcnc"] {
+            let out = generate_gcode_outputs(machine, "produk-TA", &[pass.clone()], &summary(), false, 25.0);
+            let g = &out[0].content;
+            assert!(g.contains("G21 G90 G17 G94 G54"), "{machine}: {g}");
+            assert!(g.lines().all(|l| l.len() <= 80), "{machine}: line too long");
+            assert!(g.lines().any(|l| l == "G0 Z25.000"), "{machine}: safe Z ignored");
+            assert!(g.trim_end().ends_with("M30"), "{machine}: wrong program end");
+        }
+    }
+
+    #[test]
+    fn grbl_tool_change_pauses_and_retracts() {
+        let passes = vec![
+            pass("A", "Pisau 6", 2, 15000, [0.0, 0.0, 5.0], [1.0, 0.0, -1.0]),
+            pass("B", "Pisau V", 4, 15000, [2.0, 0.0, 5.0], [3.0, 0.0, -1.0]),
+        ];
+        let out = generate_gcode_outputs("grbl", "produk-TA", &passes, &summary(), false, 10.0);
+        let g = &out[0].content;
+        assert!(g.contains("G0 Z10.000\nM5"), "no retract before tool change");
+        assert!(g.contains("M0"), "GRBL tool change must pause");
+        assert_eq!(g.matches("M3 S15000").count(), 2);
     }
 
     #[test]
@@ -275,7 +315,7 @@ mod tests {
             pass("A", "Pisau 6", 2, 15000, [0.0, 0.0, 5.0], [1.0, 0.0, -1.0]),
             pass("B", "Pisau 6", 4, 15000, [2.0, 0.0, 5.0], [3.0, 0.0, -1.0]),
         ];
-        let out = generate_gcode_outputs("grbl", "produk-TA", &passes, &summary(), false);
+        let out = generate_gcode_outputs("grbl", "produk-TA", &passes, &summary(), false, 5.0);
         let g = &out[0].content;
         assert_eq!(g.matches("M3 S15000").count(), 2);
         assert!(g.matches("M5").count() >= 2);

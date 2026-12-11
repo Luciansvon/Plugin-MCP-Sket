@@ -358,7 +358,15 @@ fn translate_instance(inst: &NormalizedInstance, sheet_index: usize, x: f64, y: 
     }
 }
 
-fn split_free_rect(free_rects: &mut Vec<FreeRect>, used: FreeRect) {
+fn split_free_rect(free_rects: &mut Vec<FreeRect>, used: FreeRect, gap_mm: f64) {
+    // Reserve the gap on all four sides. Padding only +X/+Y let a part placed
+    // in a left/bottom split touch the previous part (d = 0 mm in produk-TA.nc).
+    let used = FreeRect {
+        x: used.x - gap_mm,
+        y: used.y - gap_mm,
+        w: used.w + 2.0 * gap_mm,
+        h: used.h + 2.0 * gap_mm,
+    };
     let mut next_rects = Vec::with_capacity(free_rects.len() + 4);
     for r in free_rects.drain(..) {
         if used.x >= r.x + r.w
@@ -515,10 +523,10 @@ pub fn nest_parts(
                 let used = FreeRect {
                     x: best_rect.x,
                     y: best_rect.y,
-                    w: chosen.w + sheet.gap_mm,
-                    h: chosen.h + sheet.gap_mm,
+                    w: chosen.w,
+                    h: chosen.h,
                 };
-                split_free_rect(&mut bin.free_rects, used);
+                split_free_rect(&mut bin.free_rects, used, sheet.gap_mm);
                 placed_done = true;
                 break;
             }
@@ -548,10 +556,10 @@ pub fn nest_parts(
             let used = FreeRect {
                 x: best_rect.x,
                 y: best_rect.y,
-                w: chosen.w + sheet.gap_mm,
-                h: chosen.h + sheet.gap_mm,
+                w: chosen.w,
+                h: chosen.h,
             };
-            split_free_rect(&mut free_rects, used);
+            split_free_rect(&mut free_rects, used, sheet.gap_mm);
             bins.push(SheetBin {
                 free_rects,
                 placed: vec![placed],

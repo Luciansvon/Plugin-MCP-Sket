@@ -1,7 +1,7 @@
-use crate::geom2d::{ensure_ccw, offset_polygon, signed_area};
+use crate::geom2d::{bbox_2d, ensure_ccw, offset_polygon, signed_area};
 use crate::model::{
-    ChamferConfig, DoubleSidedConfig, RegistrationPin, SheetPlacement, ToolSpec, ToolpathPass,
-    ToolpathSegment, VCarveConfig,
+    ChamferConfig, DoubleSidedConfig, RegistrationPin, SafetyCheck, SheetPlacement, ToolSpec,
+    ToolpathPass, ToolpathSegment, VCarveConfig,
 };
 use crate::phase2_cam25d::{build_drill_segments, effective_tool, z_passes};
 use std::f64::consts::PI;
@@ -36,7 +36,9 @@ pub fn generate_vcarve_for_sheet(
             }
             let mut segs = Vec::new();
             let mut offset = step * 0.5;
-            while offset <= max_offset + 1e-4 {
+            let mut rings = 0usize;
+            while offset <= max_offset + 1e-4 && rings < 4096 {
+                rings += 1;
                 let Some(ring) = offset_polygon(&ccw, -offset) else {
                     break;
                 };
@@ -196,85 +198,311 @@ pub fn mirror_sheet_for_bottom(sheet: &SheetPlacement, flip_axis: &str) -> Sheet
     mirrored
 }
 
-/// Create 3 asymmetric registration pin holes near sheet margins so the workpiece cannot be flipped wrong.
+/// Place 3 registration pins ON the configured mirror axis so flipping the stock
+/// maps every pin onto itself. They are deliberately asymmetric under a 180°
+/// rotation, so the board cannot be registered the wrong way round. The pins are
+/// drilled once, on the top side only — no duplicate bottom pin G-code.
 pub fn build_registration_pins(
     sheet: &SheetPlacement,
     cfg: &DoubleSidedConfig,
     tools: &[ToolSpec],
     material: &str,
     safe_z: f64,
-) -> (Vec<RegistrationPin>, ToolpathPass, ToolpathPass) {
-    let m = 5.0;
-    let raw_top = [
-        [m, m],
-        [sheet.width_mm - m, m * 2.5], // asymmetric Y offset on right side
-        [m * 2.0, sheet.length_mm - m],
-    ];
-    let pins: Vec<RegistrationPin> = raw_top
+) -> Result<(Vec<RegistrationPin>, ToolpathPass), SafetyCheck> {
+    let dia = cfg.pin_diameter_mm;
+    if !dia.is_finite() || dia <= 0.0 || !cfg.pin_depth_mm.is_finite() || cfg.pin_depth_mm <= 0.0 {
+        return Err(SafetyCheck {
+            level: "error".to_string(),
+            code: "invalid_pin_dimensions".to_string(),
+            message: "Diameter dan kedalaman pasak penentu posisi harus positif dan finite.".to_string(),
+        });
+    }
+    let rad = dia * 0.5;
+    let edge_clear = rad + 2.0;
+    let part_clear = rad + 3.0;
+    let width = sheet.width_mm;
+    let length = sheet.length_mm;
+    let axis_is_y = cfg.flip_axis == "y";
+    let fixed = if axis_is_y { length * 0.5 } else { width * 0.5 };
+    let span = if axis_is_y { width } else { length };
+    let fixed_limit = if axis_is_y { length } else { width };
+    if !span.is_finite() || !fixed.is_finite() || span <= 2.0 * edge_clear
+        || fixed < edge_clear || fixed > fixed_limit - edge_clear
+    {
+        return Err(SafetyCheck {
+            level: "error".to_string(),
+            code: "pin_outside_sheet".to_string(),
+            message: "Tidak ada ruang aman di sumbu balik untuk pasak penentu posisi.".to_string(),
+        });
+    }
+
+    // Sample the free axis and reject positions that clash with a placed part
+    // (expanded by the pin radius plus clearance) or the sheet edge.
+    let samples = 48usize;
+    let mut free = Vec::new();
+    for i in 0..=samples {
+        let v = edge_clear + (span - 2.0 * edge_clear) * (i as f64) / (samples as f64);
+        let (x, y) = if axis_is_y { (v, fixed) } else { (fixed, v) };
+        let blocked = sheet.pieces.iter().any(|piece| {
+            let (lo, hi) = bbox_2d(&piece.outline);
+            x >= lo[0] - part_clear
+                && x <= hi[0] + part_clear
+                && y >= lo[1] - part_clear
+                && y <= hi[1] + part_clear
+        });
+        if !blocked {
+            free.push(v);
+        }
+    }
+    if free.len() < 3 {
+        return Err(SafetyCheck {
+            level: "error".to_string(),
+            code: "no_room_for_pins".to_string(),
+            message: "Tidak ditemukan tiga posisi pasak yang bebas dari papan dan tepi lembaran.".to_string(),
+        });
+    }
+
+    // Pick positions beyond the centre so their 180° mirrors cannot coincide
+    // with another pin. Fall back to any free positions if the upper half is full.
+    let upper: Vec<f64> = free.iter().copied().filter(|&v| v > span * 0.52).collect();
+    let pool = if upper.len() >= 3 { upper } else { free.clone() };
+    let separation = dia + 4.0;
+    let mut chosen: Vec<f64> = Vec::new();
+    for &v in pool.iter().rev() {
+        if chosen.iter().all(|&c| (c - v).abs() >= separation) {
+            chosen.push(v);
+        }
+        if chosen.len() == 3 {
+            break;
+        }
+    }
+    if chosen.len() < 3 {
+        return Err(SafetyCheck {
+            level: "error".to_string(),
+            code: "no_room_for_pins".to_string(),
+            message: "Posisi pasak terlalu rapat untuk diameter yang diminta.".to_string(),
+        });
+    }
+    let symmetric = chosen
+        .iter()
+        .all(|&v| chosen.iter().any(|&c| (c - (span - v)).abs() < 1e-3));
+    if symmetric {
+        let alt = free.iter().copied().find(|&v| {
+            chosen.iter().all(|&c| (c - v).abs() >= separation)
+                && chosen.iter().all(|&c| (c - (span - v)).abs() > 1e-3)
+        });
+        match alt {
+            Some(v) => chosen[2] = v,
+            None => {
+                return Err(SafetyCheck {
+                    level: "error".to_string(),
+                    code: "pins_not_flip_invariant".to_string(),
+                    message: "Pola pasak tidak dapat dibedakan arah baliknya.".to_string(),
+                });
+            }
+        }
+    }
+    chosen.sort_by(|a, b| b.total_cmp(a));
+
+    let pins: Vec<RegistrationPin> = chosen
         .iter()
         .enumerate()
-        .map(|(idx, &top_xy)| RegistrationPin {
-            index: idx + 1,
-            top_xy_mm: top_xy,
-            bottom_xy_mm: mirror_xy(top_xy, sheet.width_mm, sheet.length_mm, &cfg.flip_axis),
-            diameter_mm: cfg.pin_diameter_mm,
-            depth_mm: cfg.pin_depth_mm,
+        .map(|(idx, &v)| {
+            let top = if axis_is_y { [v, fixed] } else { [fixed, v] };
+            RegistrationPin {
+                index: idx + 1,
+                top_xy_mm: top,
+                bottom_xy_mm: mirror_xy(top, width, length, &cfg.flip_axis),
+                diameter_mm: dia,
+                depth_mm: cfg.pin_depth_mm,
+            }
         })
         .collect();
 
-    let tool = tools
+    // Prefer an exact-size drill. Otherwise use the largest endmill that is at
+    // least 0.6 mm smaller and cut the hole helically — never silently drill a
+    // 5 mm hole for a 6 mm pin.
+    let exact = tools
         .iter()
-        .find(|t| t.tool_type == "drill")
-        .map(|t| effective_tool(tools, &t.id, material))
-        .unwrap_or_else(|| effective_tool(tools, "endmill_6", material));
+        .filter(|t| t.tool_type == "drill" && (t.diameter_mm - dia).abs() <= 0.05)
+        .min_by(|a, b| a.diameter_mm.total_cmp(&b.diameter_mm));
+    let (tool, mode) = if let Some(t) = exact {
+        (effective_tool(tools, &t.id, material), "peck")
+    } else {
+        let smaller = tools
+            .iter()
+            .filter(|t| {
+                matches!(t.tool_type.as_str(), "end_mill" | "compression" | "down_cut")
+                    && t.diameter_mm.is_finite()
+                    && t.diameter_mm + 0.6 <= dia
+            })
+            .max_by(|a, b| a.diameter_mm.total_cmp(&b.diameter_mm));
+        match smaller {
+            Some(t) => (effective_tool(tools, &t.id, material), "helical"),
+            None => {
+                return Err(SafetyCheck {
+                    level: "error".to_string(),
+                    code: "pin_tool_unavailable".to_string(),
+                    message: format!(
+                        "Tidak ada mata bor {} mm dan tidak ada endmill yang lebih kecil untuk lubang pasak Ø{:.2} mm.",
+                        cfg.pin_diameter_mm.round(), dia
+                    ),
+                });
+            }
+        }
+    };
 
     let mut top_segs = Vec::new();
-    let mut bot_segs = Vec::new();
     for pin in &pins {
         top_segs.extend(build_drill_segments(
             pin.top_xy_mm,
-            pin.diameter_mm,
+            dia,
             pin.depth_mm,
             &tool,
-            "peck",
-            3.0,
-            safe_z,
-        ));
-        bot_segs.extend(build_drill_segments(
-            pin.bottom_xy_mm,
-            pin.diameter_mm,
-            pin.depth_mm,
-            &tool,
-            "peck",
+            mode,
             3.0,
             safe_z,
         ));
     }
 
-    let top_pass = ToolpathPass {
-        id: format!("pins_top_s{}", sheet.sheet_index),
-        sheet_index: sheet.sheet_index,
-        side: "top".to_string(),
-        operation: "registration_pin".to_string(),
-        label: "Pasak Penentu Posisi (Sisi Atas)".to_string(),
-        tool_id: tool.id.clone(),
-        tool_number: tool.number,
-        tool_name: tool.name.clone(),
-        spindle_rpm: tool.spindle_rpm,
-        segments: top_segs,
-    };
-    let bot_pass = ToolpathPass {
-        id: format!("pins_bot_s{}", sheet.sheet_index),
-        sheet_index: sheet.sheet_index,
-        side: "bottom".to_string(),
-        operation: "registration_pin".to_string(),
-        label: "Pasak Penentu Posisi (Sisi Bawah)".to_string(),
-        tool_id: tool.id.clone(),
-        tool_number: tool.number,
-        tool_name: tool.name.clone(),
-        spindle_rpm: tool.spindle_rpm,
-        segments: bot_segs,
-    };
+    Ok((
+        pins,
+        ToolpathPass {
+            id: format!("pins_top_s{}", sheet.sheet_index),
+            sheet_index: sheet.sheet_index,
+            side: "top".to_string(),
+            operation: "registration_pin".to_string(),
+            label: "Pasak Penentu Posisi (Sisi Atas)".to_string(),
+            tool_id: tool.id.clone(),
+            tool_number: tool.number,
+            tool_name: tool.name.clone(),
+            spindle_rpm: tool.spindle_rpm,
+            segments: top_segs,
+        },
+    ))
+}
 
-    (pins, top_pass, bot_pass)
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::PlacedPart;
+    use crate::phase2_cam25d::default_tools;
+
+    fn test_sheet(pieces: Vec<PlacedPart>) -> SheetPlacement {
+        SheetPlacement {
+            sheet_index: 0,
+            width_mm: 1220.0,
+            length_mm: 2440.0,
+            efficiency_pct: 0.0,
+            waste_pct: 0.0,
+            pieces,
+        }
+    }
+
+    fn pin_cfg(axis: &str, dia: f64) -> DoubleSidedConfig {
+        DoubleSidedConfig {
+            enabled: true,
+            flip_axis: axis.to_string(),
+            pin_diameter_mm: dia,
+            pin_depth_mm: 10.0,
+        }
+    }
+
+    fn part() -> PlacedPart {
+        PlacedPart {
+            part_id: "p1".to_string(),
+            instance_index: 0,
+            name: "p1".to_string(),
+            sheet_index: 0,
+            x_mm: 10.0,
+            y_mm: 10.0,
+            width_mm: 600.0,
+            height_mm: 400.0,
+            rotated: false,
+            thickness_mm: 18.0,
+            side: "top".to_string(),
+            outline: vec![[10.0, 10.0], [610.0, 10.0], [610.0, 410.0], [10.0, 410.0]],
+            through_holes: vec![],
+            pockets: vec![],
+            drills: vec![],
+            v_carve_contours: vec![],
+            circle_outlines: vec![],
+        }
+    }
+
+    #[test]
+    fn pins_are_flip_invariant_and_asymmetric_under_180_degrees() {
+        for axis in ["x", "y"] {
+            let sh = test_sheet(vec![]);
+            let (pins, _) = build_registration_pins(
+                &sh, &pin_cfg(axis, 6.0), &default_tools(), "mdf", 5.0,
+            )
+            .unwrap();
+            assert_eq!(pins.len(), 3);
+            for pin in &pins {
+                let m = mirror_xy(pin.top_xy_mm, sh.width_mm, sh.length_mm, axis);
+                assert!(
+                    (m[0] - pin.top_xy_mm[0]).abs() < 1e-6
+                        && (m[1] - pin.top_xy_mm[1]).abs() < 1e-6,
+                    "{axis}: pin {} is not on the mirror axis: {m:?} vs {:?}",
+                    pin.index, pin.top_xy_mm
+                );
+                assert!(
+                    (pin.bottom_xy_mm[0] - pin.top_xy_mm[0]).abs() < 1e-6
+                        && (pin.bottom_xy_mm[1] - pin.top_xy_mm[1]).abs() < 1e-6,
+                    "{axis}: bottom pin must coincide with top pin"
+                );
+                let rot = [
+                    sh.width_mm - pin.top_xy_mm[0],
+                    sh.length_mm - pin.top_xy_mm[1],
+                ];
+                assert!(
+                    pins.iter().all(|q| (q.top_xy_mm[0] - rot[0]).abs() > 1e-6
+                        || (q.top_xy_mm[1] - rot[1]).abs() > 1e-6),
+                    "{axis}: 180-degree flip must not reproduce the pin pattern"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pins_keep_margin_from_edges_and_parts_and_use_a_6mm_capable_tool() {
+        let sh = test_sheet(vec![part()]);
+        let (pins, pass) = build_registration_pins(
+            &sh, &pin_cfg("x", 6.0), &default_tools(), "mdf", 5.0,
+        )
+        .unwrap();
+        let clear = 3.0 + 3.0; // pin radius + 3 mm part clearance
+        for pin in &pins {
+            let (x, y) = (pin.top_xy_mm[0], pin.top_xy_mm[1]);
+            assert!(x >= 3.0 + 2.0 && x <= sh.width_mm - 3.0 - 2.0);
+            assert!(y >= 3.0 + 2.0 && y <= sh.length_mm - 3.0 - 2.0);
+            assert!(
+                x < 10.0 - clear || x > 610.0 + clear || y < 10.0 - clear || y > 410.0 + clear,
+                "pin {:?} intrudes into the part", pin.top_xy_mm
+            );
+        }
+        assert_eq!(pass.tool_id, "endmill_3", "a 5 mm drill cannot cut a 6 mm pin");
+        assert!(
+            pass.segments.iter().any(|s| s.move_kind == "cut"
+                && (s.from[0] - s.to[0]).abs() > 0.01),
+            "6 mm pin must be cut helically with the smaller endmill"
+        );
+    }
+
+    #[test]
+    fn exact_drill_is_used_and_missing_tool_is_an_error() {
+        let sh = test_sheet(vec![]);
+        let (_, pass) = build_registration_pins(
+            &sh, &pin_cfg("x", 5.0), &default_tools(), "mdf", 5.0,
+        )
+        .unwrap();
+        assert_eq!(pass.tool_id, "drill_5");
+
+        let only_big = vec![default_tools()[7].clone()]; // drill_8
+        let err = build_registration_pins(&sh, &pin_cfg("x", 6.0), &only_big, "mdf", 5.0)
+            .unwrap_err();
+        assert_eq!(err.level, "error");
+        assert_eq!(err.code, "pin_tool_unavailable");
+    }
 }

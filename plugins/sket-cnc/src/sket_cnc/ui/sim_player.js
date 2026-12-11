@@ -17,6 +17,7 @@
     var n = typeof v === 'number' ? v : parseFloat(v);
     return isFinite(n) ? n : fallback;
   }
+  function describe(err) { return err && err.message ? String(err.message) : String(err); }
   function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
   function isBottom(v) { return String(v || 'top').toLowerCase().indexOf('bot') >= 0; }
   function nowMs() {
@@ -42,16 +43,64 @@
     var raf = typeof global.requestAnimationFrame === 'function'
       ? global.requestAnimationFrame.bind(global)
       : function (fn) { return setTimeout(function () { fn(nowMs()); }, 16); };
+    var cancelRaf = typeof global.cancelAnimationFrame === 'function'
+      ? global.cancelAnimationFrame.bind(global)
+      : function (id) { clearTimeout(id); };
 
-    var kernel = null, renderer = null;
+    var kernel = null, renderer = null, initError = '';
+    var rafId = null, disposed = false, docListeners = [];
     var cam = null, sheetIndex = 0, side = 'top', focusPartId = null, combined = false;
-    var sheet = {}, simulation = {}, tools = [], selectedToolpaths = [];
+    var sheet = {}, simulation = {}, tools = [], selectedToolpaths = [], material = 'plywood_hpl';
     var widthMm = 1220, lengthMm = 2440, thicknessMm = 18, originX = 0, originY = 0;
     var total = 0, index = 0, frac = 0, progress = 0;
     var speed = 1, playing = false, lastResult = null;
     var layers = { stock: true, spoilboard: true, toolpath: true, cutter: true, collisions: true };
     var camera = { preset: 'iso', yaw: PRESETS.iso.yaw, pitch: PRESETS.iso.pitch, zoom: 1 };
     var lastTs = 0, lastHudAt = 0, needsRender = true, kernelToken = 0;
+
+    // app.js normalizes collisions; expose both spellings so either key works.
+    function normalizeCollisions(list) {
+      return (Array.isArray(list) ? list : []).map(function (c) {
+        var o = c && typeof c === 'object' ? c : {};
+        var pos = o.position_mm !== undefined ? o.position_mm : (o.position !== undefined ? o.position : o.pos);
+        var seg = o.seg_index !== undefined ? o.seg_index : o.segIndex;
+        var copy = Object.assign({}, o);
+        copy.position = pos; copy.position_mm = pos;
+        copy.segIndex = seg; copy.seg_index = seg;
+        return copy;
+      });
+    }
+
+    function resolveActiveTool() {
+      var seg = lastResult && lastResult.activeSegment;
+      var segTool = seg && seg.tool && typeof seg.tool === 'object' ? seg.tool : null;
+      var id = seg && (seg.tool_id || seg.toolId) || (segTool && segTool.id);
+      var num = seg && (seg.tool_number || seg.toolNumber) || (segTool && segTool.number);
+      for (var i = 0; i < tools.length; i++) {
+        var t = tools[i];
+        if (!t || typeof t !== 'object') continue;
+        if (id != null && (String(t.id) === String(id) || String(t.tool_id) === String(id))) return t;
+        if (num != null && String(t.number) === String(num)) return t;
+      }
+      if (segTool) return segTool;
+      return tools.length ? tools[0] : null;
+    }
+
+    function canvasHidden() {
+      if (disposed) return true;
+      if (global.document && global.document.hidden) return true;
+      if (!canvas) return false;
+      if (canvas.hidden || (canvas.style && canvas.style.display === 'none')) return true;
+      if (canvas.isConnected === false) return true;
+      return false;
+    }
+    function cancelLoop() {
+      if (rafId !== null) { try { cancelRaf(rafId); } catch (e) {} rafId = null; }
+    }
+    function schedule() {
+      if (disposed || rafId !== null || canvasHidden()) return;
+      rafId = raf(tick);
+    }
 
     function buildHud() {
       return {
@@ -61,11 +110,16 @@
         percent: progress * 100,
         progress: progress,
         currentIndex: index,
+        currentSegIndex: index,
+        activeTool: resolveActiveTool(),
         totalSegments: total,
         pos: lastResult ? lastResult.pos : [0, 0, 0],
         activeSegment: lastResult ? lastResult.activeSegment : null,
         collisionsUpToNow: lastResult ? lastResult.collisionsUpToNow : 0,
-        collisions: kernel ? kernel.collisions : [],
+        collisions: normalizeCollisions(kernel ? kernel.collisions : []),
+        simReports: cam ? cam.sim_reports : [],
+        initError: initError,
+        material: material,
         sheetIndex: sheetIndex,
         side: side,
         focusPartId: focusPartId,
@@ -111,11 +165,15 @@
         isThrough: kernel ? kernel.isThrough : null,
         pos: lastResult ? lastResult.pos : [0, 0, 0],
         activeSegment: lastResult ? lastResult.activeSegment : null,
-        activeIndex: index, segmentIndex: index, fraction: frac,
+        activeIndex: index, currentSegIndex: index, segmentIndex: index, fraction: frac,
+        activeTool: resolveActiveTool(),
         progress: progress, percent: progress * 100, speed: speed, playing: playing,
         totalSegments: total,
-        collisions: kernel ? kernel.collisions : [],
+        collisions: normalizeCollisions(kernel ? kernel.collisions : []),
         collisionsUpToNow: lastResult ? lastResult.collisionsUpToNow : 0,
+        simReports: cam ? cam.sim_reports : [],
+        initError: initError,
+        material: material,
         layers: Object.assign({}, layers),
         camera: Object.assign({}, camera),
         presets: PRESETS
@@ -128,17 +186,34 @@
       needsRender = false;
     }
 
+    function applyCameraToRenderer() {
+      if (!renderer) return;
+      if (PRESETS[camera.preset]) callAny(renderer, ['setCameraPreset'], [camera.preset]);
+      else callAny(renderer, ['setCameraPreset'], [{ preset: camera.preset, yaw: camera.yaw, pitch: camera.pitch, zoom: camera.zoom }]);
+    }
+
     function initRenderer() {
       var R = global.SketSimRenderer;
-      if (!R) { renderer = null; return; }
+      initError = '';
+      if (renderer && typeof renderer.dispose === 'function') {
+        try { renderer.dispose(); } catch (e) { initError = 'Renderer dispose failed: ' + describe(e); }
+      }
+      renderer = null;
+      if (!R) { initError = initError || 'SketSimRenderer unavailable'; return; }
       try {
-        if (typeof R.createRenderer === 'function') renderer = R.createRenderer({ canvas: canvas });
-        else if (typeof R.Renderer === 'function') renderer = new R.Renderer({ canvas: canvas });
-        else if (typeof R === 'function') renderer = new R({ canvas: canvas });
-        else if (typeof R.init === 'function') renderer = R.init({ canvas: canvas }) || R;
+        if (typeof R.createRenderer === 'function') renderer = R.createRenderer(canvas);
+        else if (typeof R.Renderer === 'function') renderer = new R.Renderer(canvas);
+        else if (typeof R === 'function') renderer = new R(canvas);
+        else if (typeof R.init === 'function') renderer = R.init(canvas) || R;
         else renderer = R;
-      } catch (e) { renderer = null; }
-      callAny(renderer, ['setKernel'], [kernel]);
+      } catch (e) { initError = 'Renderer init failed: ' + describe(e); renderer = null; }
+      if (!renderer) return;
+      if (renderer.initError) initError = initError || String(renderer.initError);
+      try {
+        if (typeof renderer.setData === 'function') renderer.setData(kernel, kernel ? kernel.collisions : []);
+        else callAny(renderer, ['setKernel'], [kernel]);
+      } catch (e) { initError = 'Renderer setData failed: ' + describe(e); }
+      applyCameraToRenderer();
     }
 
     function setPositionFromProgress(p) {
@@ -164,6 +239,8 @@
     }
 
     function tick(ts) {
+      rafId = null;
+      if (canvasHidden()) return; // paused while hidden; visibilitychange resumes it
       var dt = lastTs ? Math.min(0.05, (ts - lastTs) / 1000) : 0.016;
       lastTs = ts;
       if (playing && kernel && total > 0) {
@@ -176,7 +253,7 @@
         renderFrame();
       }
       emitHud(false);
-      raf(tick);
+      schedule();
     }
 
     function pause() { playing = false; emitHud(true); }
@@ -275,7 +352,7 @@
         camera.yaw = finite(preset.yaw, camera.yaw);
         camera.pitch = finite(preset.pitch, camera.pitch);
         camera.zoom = finite(preset.zoom, camera.zoom);
-        camera.preset = 'custom';
+        camera.preset = PRESETS[preset.preset] ? String(preset.preset) : 'custom';
       } else {
         var key = String(preset || 'iso');
         var p = PRESETS[key] || PRESETS.iso;
@@ -283,7 +360,7 @@
         camera.pitch = p.pitch;
         camera.preset = PRESETS[key] ? key : 'iso';
       }
-      callAny(renderer, ['setCamera', 'setCameraPreset'], [camera]);
+      applyCameraToRenderer();
       needsRender = true;
       renderFrame();
       emitHud(true);
@@ -291,6 +368,10 @@
 
     function clear() {
       pause();
+      initError = '';
+      if (renderer && typeof renderer.dispose === 'function') {
+        try { renderer.dispose(); } catch (e) { initError = 'Renderer dispose failed: ' + describe(e); }
+      }
       cam = null; kernel = null; renderer = null; lastResult = null;
       selectedToolpaths = []; tools = [];
       total = 0; index = 0; frac = 0; progress = 0;
@@ -321,9 +402,11 @@
       originY = 0;
 
       var lib = global.SketToolLibrary && global.SketToolLibrary.tools;
-      tools = (cam && Array.isArray(cam.tools) && cam.tools.length) ? cam.tools
+      tools = (Array.isArray(opt.tools) && opt.tools.length) ? opt.tools
+        : (cam && Array.isArray(cam.tools) && cam.tools.length) ? cam.tools
         : (Array.isArray(global.SKET_TOOLS) ? global.SKET_TOOLS
         : (Array.isArray(lib) ? lib : []));
+      material = String(opt.material || (cam && cam.material) || 'plywood_hpl');
 
       selectedToolpaths = (cam && Array.isArray(cam.toolpaths) ? cam.toolpaths : []).filter(function (tp) {
         if (!tp || typeof tp !== 'object') return false;
@@ -353,11 +436,12 @@
       if (K && typeof K.createKernel === 'function') {
         kernel = K.createKernel({
           widthMm: widthMm, lengthMm: lengthMm, thicknessMm: thicknessMm,
-          originX: originX, originY: originY,
+          originX: originX, originY: originY, material: material,
           toolpaths: selectedToolpaths, tools: tools,
           doubleSided: combined, focusPiece: focusPiece
         });
       }
+      if (kernel) { originX = kernel.originX; originY = kernel.originY; }
       kernelToken++;
       total = kernel ? kernel.totalSegments : 0;
       playing = false;
@@ -368,18 +452,41 @@
       return player;
     }
 
+    function dispose() {
+      if (disposed) return;
+      disposed = true;
+      cancelLoop();
+      docListeners.forEach(function (l) {
+        try { if (global.document) global.document.removeEventListener(l[0], l[1]); } catch (e) {}
+      });
+      docListeners = [];
+      if (renderer && typeof renderer.dispose === 'function') {
+        try { renderer.dispose(); } catch (e) {}
+      }
+      renderer = null; kernel = null; cam = null;
+    }
+
     var player = {
       load: load,
       play: play, pause: pause, togglePlay: togglePlay, setSpeed: setSpeed,
       seekPercent: seekPercent, stepNext: stepNext, stepPrev: stepPrev,
       jumpToOperation: jumpToOperation, jumpToNextCollision: jumpToNextCollision,
       setLayer: setLayer, setCameraPreset: setCameraPreset, clear: clear,
+      dispose: dispose,
       getKernel: function () { return kernel; },
       getState: buildHud
     };
 
+    if (global.document && typeof global.document.addEventListener === 'function') {
+      var onVisibility = function () {
+        if (global.document.hidden) cancelLoop(); else schedule();
+      };
+      global.document.addEventListener('visibilitychange', onVisibility);
+      docListeners.push(['visibilitychange', onVisibility]);
+    }
+
     needsRender = true;
-    raf(tick);
+    schedule();
     return player;
   }
 

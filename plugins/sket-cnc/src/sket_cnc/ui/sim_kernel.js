@@ -17,35 +17,64 @@
   }
   function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
-  // Mirrors Rust sim_engine::tool_z_offset: end_mill 0, ball_nose R-sqrt(R^2-r^2),
-  // v_bit r/tan(angle/2), drill r/tan(59deg). Degenerate input returns 0, never NaN.
+  // Mirrors Rust sim_engine::tool_z_offset with every profile used by the UI.
+  // Degenerate diameter / v_angle always return a finite number (usually 0).
+  function quarterRound(outerR, edge, r) {
+    var e = clamp(edge, 0, outerR);
+    var x = clamp(r - (outerR - e), 0, e);
+    return e - Math.sqrt(Math.max(0, e * e - x * x));
+  }
   function toolZOffset(tool, radialDistMm) {
     var t = tool && typeof tool === 'object' ? tool : {};
     var r = Math.max(0, finite(radialDistMm, 0));
     var dia = finite(t.diameter_mm, finite(t.diameter, finite(t.dia, 0)));
-    if (!(dia > 0)) return 0;
+    if (!(dia > 0) || !isFinite(dia)) return 0;
     var radius = dia * 0.5;
     var type = String(t.tool_type || t.type || t.kind || 'end_mill').toLowerCase();
+    var vAngle = finite(t.v_angle_deg, finite(t.v_angle, 90));
+    if (!(vAngle > 0 && vAngle < 180)) vAngle = 90; // guard 0/180 and NaN
+    var tipR = clamp(finite(t.tip_radius_mm, finite(t.tip_radius, radius * 0.25)), 0, radius);
     var out = 0;
     if (type === 'v_bit' || type === 'vbit' || type === 'v' || type === 'vcarve' || type === 'v-carve') {
-      var angle = clamp(finite(t.v_angle_deg, finite(t.v_angle, 90)), 15, 150);
-      var tan = Math.tan(angle * 0.5 * Math.PI / 180);
-      tan = isFinite(tan) && tan > 0 ? Math.max(0.1, tan) : 0.1;
-      out = r / tan;
+      var tan = Math.tan(vAngle * 0.5 * Math.PI / 180);
+      out = isFinite(tan) && tan > 0 ? r / Math.max(0.01, tan) : 0;
     } else if (type === 'drill') {
-      out = r / Math.tan(59 * Math.PI / 180);
+      var dtan = Math.tan(59 * Math.PI / 180);
+      out = isFinite(dtan) && dtan > 0 ? r / dtan : 0;
     } else if (type === 'ball_nose' || type === 'ball' || type === 'ballnose') {
       out = r >= radius ? radius : radius - Math.sqrt(Math.max(0, radius * radius - r * r));
+    } else if (type === 'tapered_ball' || type === 'taperedball') {
+      if (r <= tipR) out = quarterRound(tipR, tipR, r);
+      else {
+        var ttan = Math.tan(clamp(vAngle, 5, 175) * 0.5 * Math.PI / 180);
+        out = isFinite(ttan) && ttan > 0 ? Math.min(radius, (r - tipR) / ttan) : 0;
+      }
+    } else if (type === 'roundover') {
+      out = quarterRound(radius, Math.min(radius, Math.max(0.3, radius * 0.45)), r);
+    } else if (type === 'forstner') {
+      out = quarterRound(radius, Math.min(0.4, radius * 0.15), r);
+    } else if (type === 'compression' || type === 'down_cut' || type === 'downcut') {
+      out = quarterRound(radius, Math.min(0.5, radius * 0.2), r);
+    } else if (type === 'keyhole' || type === 'surfacing' || type === 'end_mill') {
+      out = 0;
     }
-    return isFinite(out) ? out : 0;
+    return isFinite(out) ? Math.max(0, out) : 0;
+  }
+
+  function point3(v) {
+    if (Array.isArray(v)) return [finite(v[0], 0), finite(v[1], 0), finite(v[2], 0)];
+    var o = v && typeof v === 'object' ? v : {};
+    return [finite(o.x, finite(o[0], 0)), finite(o.y, finite(o[1], 0)), finite(o.z, finite(o[2], 0))];
   }
 
   function normalizeTool(raw) {
     var o = raw && typeof raw === 'object' ? raw : {};
     var type = String(o.tool_type || o.type || o.kind || '').toLowerCase();
-    if (type === 'flat' || type === 'endmill' || type === 'end' || type === 'surfacing') type = 'end_mill';
+    if (type === 'flat' || type === 'endmill' || type === 'end') type = 'end_mill';
     else if (type === 'vbit' || type === 'v' || type === 'vcarve' || type === 'v-carve') type = 'v_bit';
     else if (type === 'ball' || type === 'ballnose') type = 'ball_nose';
+    else if (type === 'taperedball') type = 'tapered_ball';
+    else if (type === 'downcut') type = 'down_cut';
     if (!type) type = 'end_mill';
     var dia = finite(o.diameter_mm, finite(o.diameter, finite(o.dia, 6)));
     if (!(dia > 0)) dia = 6; // degenerate tool: safe substitute, no NaN
@@ -54,13 +83,15 @@
       tool_type: type,
       diameter_mm: Math.min(200, dia),
       v_angle_deg: finite(o.v_angle_deg, finite(o.v_angle, 90)),
+      tip_radius_mm: Math.max(0, finite(o.tip_radius_mm, finite(o.tip_radius, 0))),
       flute_length_mm: Math.max(0, finite(o.flute_length_mm, 20))
     };
   }
 
   function lookupTool(tools, id, number) {
-    for (var i = 0; i < tools.length; i++) {
-      var t = tools[i];
+    var list = Array.isArray(tools) ? tools : [];
+    for (var i = 0; i < list.length; i++) {
+      var t = list[i];
       if (!t || typeof t !== 'object') continue;
       if (id != null && (String(t.id) === String(id) || String(t.tool_id) === String(id))) return t;
       if (number != null && String(t.number) === String(number)) return t;
@@ -88,14 +119,28 @@
     return normalizeTool(raw);
   }
 
-  function vec3(v) {
-    var a = Array.isArray(v) ? v : [];
-    return [finite(a[0], 0), finite(a[1], 0), finite(a[2], 0)];
+  function vec3(v) { return point3(v); }
+
+  // A flat toolpath is an array of {from, to, moveKind} records, not an array of passes.
+  function isFlatSegmentList(arr) {
+    for (var i = 0; i < arr.length; i++) {
+      var x = arr[i];
+      if (x && typeof x === 'object' && !Array.isArray(x) &&
+          (x.from !== undefined || x.to !== undefined || x.moveKind !== undefined || x.move_kind !== undefined)) return true;
+    }
+    return false;
   }
 
-  function flatten(toolpaths, tools) {
-    var segments = [], passes = [];
-    (Array.isArray(toolpaths) ? toolpaths : []).forEach(function (pass, pi) {
+  function flatten(toolpaths, tools, flatSegments) {
+    var segments = [], passes = [], passList = [];
+    if (Array.isArray(toolpaths)) {
+      if (isFlatSegmentList(toolpaths)) passList.push({ id: 'pass_0', segments: toolpaths });
+      else passList = toolpaths;
+    }
+    if (Array.isArray(flatSegments) && flatSegments.length) {
+      passList = passList.concat([{ id: 'pass_segments', segments: flatSegments }]);
+    }
+    passList.forEach(function (pass, pi) {
       if (!pass || typeof pass !== 'object') return;
       var segs = Array.isArray(pass.segments) ? pass.segments : [];
       var passId = pass.id == null ? 'pass_' + pi : String(pass.id);
@@ -103,7 +148,7 @@
       var start = segments.length;
       segs.forEach(function (seg, si) {
         if (!seg || typeof seg !== 'object') return;
-        var kind = String(seg.move_kind || seg.kind || 'cut').toLowerCase();
+        var kind = String(seg.move_kind || seg.moveKind || seg.kind || 'cut').toLowerCase();
         var segSide = String(seg.side || side).toLowerCase().indexOf('bot') >= 0 ? 'bottom' : 'top';
         segments.push({
           index: segments.length,
@@ -178,9 +223,10 @@
     var bottomDepths = doubleSided ? new Uint16Array(gridW * gridH) : null;
     var maxUnits = Math.min(MAX_DEPTH_UNITS, Math.round((thickness + 2) * DEPTH_SCALE));
 
-    var built = flatten(o.toolpaths, o.tools);
+    var built = flatten(o.toolpaths, o.tools, o.segments);
     var segments = built.segments;
     var total = segments.length;
+    var version = 0, lastTarget = -1, lastFrac = -1, gridChanged = false, lastSeekResult = null;
     var interval = Math.max(60, Math.floor(total / 20));
     var keyframes = [];
     var collisions = [];
@@ -222,7 +268,7 @@
           if (!(units > 0)) continue;
           if (units > maxUnits) units = maxUnits;
           var idx = gy * gridW + gx;
-          if (units > arr[idx]) { arr[idx] = units; markDirty(gx, gy); }
+          if (units > arr[idx]) { arr[idx] = units; markDirty(gx, gy); gridChanged = true; }
         }
       }
     }
@@ -234,17 +280,24 @@
       var steps = clamp(Math.ceil(len / Math.max(cellW, cellH)), 1, 32);
       var arr = seg.side === 'bottom' && bottomDepths ? bottomDepths : topDepths;
       var kind = null, severity = 'error', message = '', hit = null;
+      // A pure vertical retract is not a rapid through stock (AUD-04).
+      var fullXY = Math.sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1]));
+      var verticalRetract = b[2] > a[2] && fullXY < 1e-4;
       for (var s = 0; s <= steps; s++) {
         var u = s / steps;
         var px = a[0] + dx * u, py = a[1] + dy * u, pz = a[2] + dz * u;
         if (pz < -(thickness + 0.5)) {
           kind = 'spoilboard_hit'; message = 'Spindle cut below spoilboard at Z' + pz.toFixed(2); hit = [px, py, pz]; break;
         }
-        if (seg.moveKind === 'rapid' || seg.moveKind === 'g0') {
+        if ((seg.moveKind === 'rapid' || seg.moveKind === 'g0') && !verticalRetract) {
           var gx = Math.floor((px - originX) / cellW), gy = Math.floor((py - originY) / cellH);
           if (gx >= 0 && gy >= 0 && gx < gridW && gy < gridH) {
             var surfaceZ = -arr[gy * gridW + gx] / DEPTH_SCALE;
-            if (pz < surfaceZ - 0.05) {
+            // Compare the tool flank at this cell, not just its centre tip.
+            var cx = originX + (gx + 0.5) * cellW, cy = originY + (gy + 0.5) * cellH;
+            var dist = Math.sqrt((px - cx) * (px - cx) + (py - cy) * (py - cy));
+            var off = dist <= seg.tool.diameter_mm * 0.5 ? toolZOffset(seg.tool, dist) : 0;
+            if (pz + off < surfaceZ - 0.05) {
               kind = 'rapid_collision'; message = 'Rapid moved through carved material at Z' + pz.toFixed(2);
               hit = [px, py, pz]; break;
             }
@@ -262,8 +315,11 @@
       }
       if (kind) {
         collisions.push({
-          kind: kind, severity: severity, segIndex: seg.index, passId: seg.passId,
-          side: seg.side, position: hit, message: message, fraction: tEnd
+          kind: kind, severity: severity,
+          segIndex: seg.index, seg_index: seg.index,
+          passId: seg.passId, side: seg.side,
+          position: hit, position_mm: hit,
+          message: message, fraction: tEnd
         });
         collisionCount++;
       }
@@ -294,6 +350,8 @@
     function seekToSegment(targetIndex, frac) {
       var target = clamp(Math.round(finite(targetIndex, 0)), 0, Math.max(0, total - 1));
       var f = clamp(finite(frac, 1), 0, 1);
+      if (target === lastTarget && f === lastFrac && lastSeekResult) return lastSeekResult;
+      gridChanged = false;
       var start = 0, kf = null, k;
       for (k = keyframes.length - 1; k >= 0; k--) {
         if (keyframes[k].nextIndex <= target) { kf = keyframes[k]; break; }
@@ -331,12 +389,16 @@
           if (keyframes.length > 32) keyframes.shift();
         }
       }
-      return {
+      // Any stamping, clearing or move to a different seek point invalidates the mesh.
+      if (gridChanged || target !== lastTarget || f !== lastFrac) version++;
+      lastTarget = target; lastFrac = f;
+      lastSeekResult = {
         pos: pos.slice(),
         activeSegment: activeSegment,
         collisionsUpToNow: collisionCount,
         dirtyRect: dirtyCopy()
       };
+      return lastSeekResult;
     }
 
     function isThrough(gx, gy) {
@@ -347,16 +409,20 @@
       return top + bottom >= thickness - 0.05;
     }
 
-    return {
+    var api = {
+      version: 0,
+      depthScale: DEPTH_SCALE,
       widthMm: widthMm, lengthMm: lengthMm, thicknessMm: thickness,
       gridW: gridW, gridH: gridH, cellW: cellW, cellH: cellH,
       originX: originX, originY: originY,
       topDepths: topDepths, bottomDepths: bottomDepths,
       dirtyRect: dirty, segments: segments, passes: built.passes,
       collisions: collisions, totalSegments: total,
-      doubleSided: doubleSided, focusPiece: focus,
+      doubleSided: doubleSided, focusPiece: focus, material: String(o.material || 'plywood_hpl'),
       seekToSegment: seekToSegment, toolZOffset: toolZOffset, isThrough: isThrough
     };
+    Object.defineProperty(api, 'version', { get: function () { return version; } });
+    return api;
   }
 
   global.SketSimKernel = { createKernel: createKernel, toolZOffset: toolZOffset };

@@ -42,6 +42,29 @@ module Geom
     def to_a
       @arr
     end
+
+    # Column-major 4x4 composition: parent * child.
+    def *(other)
+      a = to_a
+      b = other.to_a
+      out = Array.new(16, 0.0)
+      4.times do |row|
+        4.times do |col|
+          sum = 0.0
+          4.times { |k| sum += a[row + 4 * k] * b[k + 4 * col] }
+          out[row + 4 * col] = sum
+        end
+      end
+      Transformation.new(out)
+    end
+
+    # SketchUp homogeneous scaling: t[15] is the reciprocal of the scale.
+    def self.scaling(factor)
+      new([1.0, 0.0, 0.0, 0.0,
+           0.0, 1.0, 0.0, 0.0,
+           0.0, 0.0, 1.0, 0.0,
+           0.0, 0.0, 0.0, 1.0 / factor.to_f])
+    end
   end
 end
 
@@ -271,6 +294,16 @@ module UI
 
   def self.menu(_name); Menu.new; end
   def self.messagebox(_msg); end
+
+  class << self
+    attr_accessor :savepanel_result
+    attr_reader :savepanel_last_name
+
+    def savepanel(_title, _directory, default_name = '')
+      @savepanel_last_name = default_name
+      savepanel_result
+    end
+  end
 end
 
 class SketchupExtension
@@ -289,6 +322,53 @@ require File.join(SRC_DIR, 'sket_cnc.rb')
 require File.join(SRC_DIR, 'sket_cnc', 'main.rb')
 
 class SketCncTest < Minitest::Test
+  def setup
+    UI.savepanel_result = nil
+    BimaPlugin_sket_cnc::DialogController.instance_variable_set(:@last_nest, nil)
+    BimaPlugin_sket_cnc::DialogController.instance_variable_set(:@last_cam, nil)
+  end
+
+  def build_box_model(inner_ring: false, floor_z: nil, floor_normal: [0, 0, 1], scale: nil)
+    model = Sketchup::Model.new(title: 'Kotak Uji')
+    leaf = model.entities.add_group
+    leaf.name = 'Papan_Uji'
+
+    w = 100.0 / 25.4
+    h = 80.0 / 25.4
+    t = 18.0 / 25.4
+    ring = [[20.0 / 25.4, 20.0 / 25.4], [60.0 / 25.4, 20.0 / 25.4],
+            [60.0 / 25.4, 50.0 / 25.4], [20.0 / 25.4, 50.0 / 25.4]]
+
+    leaf.entities.add(Sketchup::Face.new(
+      normal: [0, 0, 1],
+      outer_pts: [[0, 0, t], [w, 0, t], [w, h, t], [0, h, t]],
+      inner_loops: inner_ring ? [ring.map { |x, y| [x, y, t] }] : []
+    ))
+    leaf.entities.add(Sketchup::Face.new(
+      normal: [0, 0, -1],
+      outer_pts: [[0, 0, 0], [w, 0, 0], [w, h, 0], [0, h, 0]]
+    ))
+    # Empat dinding vertikal: nz = 0, harus diabaikan sebagai permukaan 3D.
+    leaf.entities.add(Sketchup::Face.new(normal: [1, 0, 0], outer_pts: [[w, 0, 0], [w, h, 0], [w, h, t], [w, 0, t]]))
+    leaf.entities.add(Sketchup::Face.new(normal: [-1, 0, 0], outer_pts: [[0, 0, 0], [0, 0, t], [0, h, t], [0, h, 0]]))
+    leaf.entities.add(Sketchup::Face.new(normal: [0, 1, 0], outer_pts: [[0, h, 0], [w, h, 0], [w, h, t], [0, h, t]]))
+    leaf.entities.add(Sketchup::Face.new(normal: [0, -1, 0], outer_pts: [[0, 0, 0], [0, 0, t], [w, 0, t], [w, 0, 0]]))
+    if floor_z
+      z = floor_z / 25.4
+      leaf.entities.add(Sketchup::Face.new(normal: floor_normal, outer_pts: ring.map { |x, y| [x, y, z] }))
+    end
+
+    if scale
+      parent = model.entities.add_group
+      parent.transformation = Geom::Transformation.scaling(scale)
+      parent.entities.add(leaf)
+      model.selection = Sketchup::Selection.new([parent])
+    else
+      model.selection = Sketchup::Selection.new([leaf])
+    end
+    model
+  end
+
   def build_sample_model
     model = Sketchup::Model.new(title: 'Lemari Uji')
     panel = model.entities.add_group
@@ -465,6 +545,204 @@ class SketCncTest < Minitest::Test
       assert File.file?(File.join(dir, 'meja_sisi_atas.nc'))
       assert File.file?(File.join(dir, 'meja_sisi_bawah.nc'))
     end
+  end
+
+  def test_exporter_rejects_arbitrary_extensions_and_empty_content
+    Dir.mktmpdir('sket-cnc-security-') do |dir|
+      assert_raises(ArgumentError) do
+        BimaPlugin_sket_cnc::Exporter.export_gcode(
+          base_path: File.join(dir, 'evil.rb'),
+          gcode_files: [{ 'side' => 'top', 'content' => "G21\n" }]
+        )
+      end
+      assert_raises(ArgumentError) do
+        BimaPlugin_sket_cnc::Exporter.export_dxf(
+          path: File.join(dir, 'evil.bat'), dxf_content: "0\nEOF\n"
+        )
+      end
+      assert_raises(ArgumentError) do
+        BimaPlugin_sket_cnc::Exporter.export_gcode(
+          base_path: File.join(dir, 'empty.nc'),
+          gcode_files: [{ 'side' => 'top', 'content' => '' }]
+        )
+      end
+      assert_raises(ArgumentError) do
+        BimaPlugin_sket_cnc::Exporter.export_gcode(
+          base_path: File.join(dir, '..', 'evil.nc'),
+          gcode_files: [{ 'side' => 'top', 'content' => "G21\n" }]
+        )
+      end
+      assert_raises(ArgumentError) do
+        BimaPlugin_sket_cnc::Exporter.export_dxf(
+          path: File.join(dir, "bad\0name.dxf"), dxf_content: "0\nEOF\n"
+        )
+      end
+    end
+  end
+
+  def test_exporter_rejects_symlink_target_and_parent
+    Dir.mktmpdir('sket-cnc-symlink-') do |dir|
+      link = File.join(dir, 'link.nc')
+      File.stub(:symlink?, ->(path) { path == link }) do
+        assert_raises(ArgumentError) do
+          BimaPlugin_sket_cnc::Exporter.export_gcode(
+            base_path: link,
+            gcode_files: [{ 'side' => 'top', 'content' => "G21\n" }]
+          )
+        end
+      end
+
+      parent_link = File.join(dir, 'linked_dir')
+      File.stub(:symlink?, ->(path) { path == parent_link }) do
+        assert_raises(ArgumentError) do
+          BimaPlugin_sket_cnc::Exporter.export_dxf(
+            path: File.join(parent_link, 'sheet.dxf'), dxf_content: "0\nEOF\n"
+          )
+        end
+      end
+
+      # Uji nyata bila sistem mengizinkan pembuatan symlink.
+      real = File.join(dir, 'real.nc')
+      File.binwrite(real, "G21\n")
+      begin
+        File.symlink(real, link)
+      rescue NotImplementedError, SystemCallError
+        return
+      end
+      assert_raises(ArgumentError) do
+        BimaPlugin_sket_cnc::Exporter.export_gcode(
+          base_path: link,
+          gcode_files: [{ 'side' => 'top', 'content' => "G21\n" }]
+        )
+      end
+    end
+  end
+
+  def test_dialog_export_ignores_html_input_and_honors_safety_gate
+    Dir.mktmpdir('sket-cnc-dialog-') do |dir|
+      chosen = File.join(dir, 'from_dialog.nc')
+      UI.savepanel_result = chosen
+      cam = {
+        'gcode_files' => [{ 'side' => 'top', 'filename_hint' => 'from_dialog.nc',
+                            'line_count' => 1, 'content' => "G21\nM30\n" }],
+        'safety_checks' => [{ 'level' => 'warning', 'message' => 'ok' }]
+      }
+      BimaPlugin_sket_cnc::DialogController.instance_variable_set(:@last_cam, cam)
+
+      result = BimaPlugin_sket_cnc::DialogController.dispatch(nil, 'export_gcode', {
+        'path' => File.join(dir, 'evil.rb'),
+        'gcode_files' => [{ 'side' => 'top', 'content' => 'MALICIOUS' }]
+      })
+      assert File.file?(chosen)
+      assert_includes File.binread(chosen), 'G21'
+      refute_includes File.binread(chosen), 'MALICIOUS'
+      assert_equal chosen, result['files'].first['path']
+
+      cam['safety_checks'] << { 'level' => 'error', 'message' => 'parts_exceed_sheet' }
+      blocked = File.join(dir, 'blocked.nc')
+      error = assert_raises(ArgumentError) do
+        BimaPlugin_sket_cnc::DialogController.dispatch(nil, 'export_gcode', { 'path' => blocked })
+      end
+      assert_match(/keamanan/, error.message)
+      assert_match(/parts_exceed_sheet/, error.message)
+      refute File.exist?(blocked)
+
+      # DXF: path dan konten dari HtmlDialog juga diabaikan.
+      nest = { 'dxf_content' => "0\nREAL_DXF\n" }
+      BimaPlugin_sket_cnc::DialogController.instance_variable_set(:@last_nest, nest)
+      UI.savepanel_result = File.join(dir, 'from_dialog.dxf')
+      BimaPlugin_sket_cnc::DialogController.dispatch(nil, 'export_dxf', {
+        'path' => File.join(dir, 'evil.dxf'), 'dxf_content' => 'FAKE_DXF'
+      })
+      assert_includes File.binread(File.join(dir, 'from_dialog.dxf')), 'REAL_DXF'
+    end
+  end
+
+  def test_ecosystem_bridge_export_ignores_args_and_honors_safety_gate
+    Dir.mktmpdir('sket-cnc-bridge-') do |dir|
+      chosen = File.join(dir, 'bridge.nc')
+      UI.savepanel_result = chosen
+      cam = {
+        'gcode_files' => [{ 'side' => 'top', 'filename_hint' => 'bridge.nc', 'content' => "G21\n" }],
+        'safety_checks' => []
+      }
+      BimaPlugin_sket_cnc::DialogController.instance_variable_set(:@last_cam, cam)
+      BimaPlugin_sket_cnc::EcosystemBridge.export_files({
+        'kind' => 'gcode', 'path' => File.join(dir, 'evil.rb'),
+        'gcode_files' => [{ 'content' => 'MALICIOUS' }]
+      })
+      assert File.file?(chosen)
+      assert_includes File.binread(chosen), 'G21'
+      refute_includes File.binread(chosen), 'MALICIOUS'
+
+      cam['safety_checks'] = [{ 'level' => 'error', 'message' => 'collision' }]
+      assert_raises(ArgumentError) do
+        BimaPlugin_sket_cnc::EcosystemBridge.export_files({ 'kind' => 'gcode' })
+      end
+    end
+  end
+
+  def test_scanner_blind_pocket_is_not_through_cut_and_walls_are_flat
+    model = build_box_model(inner_ring: true, floor_z: 10.0, floor_normal: [0, 0, 1])
+    part = BimaPlugin_sket_cnc::ModelScanner.scan(model, scope: 'auto').fetch('parts').first
+
+    refute part['has_3d_surface']
+    assert_empty part['surface_triangles']
+    assert_empty part['through_holes']
+    assert_empty part['drills']
+    assert_equal 1, part['pockets'].length
+    assert_equal 'top', part['pockets'].first['side']
+    assert_in_delta 8.0, part['pockets'].first['depth_mm'], 0.05
+  end
+
+  def test_scanner_bottom_pocket_side_and_depth
+    model = build_box_model(floor_z: 8.0, floor_normal: [0, 0, -1])
+    part = BimaPlugin_sket_cnc::ModelScanner.scan(model, scope: 'auto').fetch('parts').first
+
+    assert_equal 1, part['pockets'].length
+    assert_equal 'bottom', part['pockets'].first['side']
+    assert_in_delta 8.0, part['pockets'].first['depth_mm'], 0.05
+  end
+
+  def test_scanner_accumulates_parent_scaling
+    model = build_box_model(scale: 2.0)
+    part = BimaPlugin_sket_cnc::ModelScanner.scan(model, scope: 'auto').fetch('parts').first
+
+    assert_in_delta 200.0, part['width_mm'], 0.1
+    assert_in_delta 160.0, part['height_mm'], 0.1
+    assert_in_delta 36.0, part['thickness_mm'], 0.1
+  end
+
+  def test_merge_missing_defaults_assigns_unique_numbers
+    custom = (1..6).map do |i|
+      { 'id' => "custom_#{i}", 'number' => i, 'name' => "Custom #{i}", 'tool_type' => 'end_mill',
+        'diameter_mm' => 6.0, 'pass_depth_mm' => 2.0, 'feed_rate_mm_min' => 1000.0,
+        'plunge_rate_mm_min' => 300.0, 'spindle_rpm' => 15000 }
+    end
+    merged = BimaPlugin_sket_cnc::ToolLibrary.merge_missing_defaults(custom)
+
+    assert_equal 23, merged.length
+    assert_equal 23, merged.map { |t| t['number'] }.uniq.length
+    assert_equal (1..6).to_a, merged.first(6).map { |t| t['number'] }
+  end
+
+  def test_validate_tools_rejects_non_finite_dimensions
+    base = { 'id' => 'bad', 'diameter_mm' => 6.0, 'pass_depth_mm' => 2.0,
+             'feed_rate_mm_min' => 1000.0, 'plunge_rate_mm_min' => 300.0 }
+    [['diameter_mm', Float::NAN], ['shank_diameter_mm', Float::INFINITY],
+     ['flute_length_mm', -1.0]].each do |key, value|
+      assert_raises(ArgumentError, key) do
+        BimaPlugin_sket_cnc::ToolLibrary.validate_tools!([base.merge(key => value)])
+      end
+    end
+  end
+
+  def test_backend_reaps_killed_worker
+    waited = []
+    Process.stub(:waitpid, ->(pid) { waited << pid; pid }) do
+      BimaPlugin_sket_cnc::Backend.reap(4242)
+    end
+    assert_equal [4242], waited
   end
 
   def test_live_backend_roundtrip_when_binary_built

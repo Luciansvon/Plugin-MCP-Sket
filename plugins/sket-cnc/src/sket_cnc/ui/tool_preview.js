@@ -79,7 +79,7 @@
 
   // Right half of the cutting profile, from the top of the flute down to the tip: [radius, y].
   function cuttingOutline(s, rCut, y0, y1) {
-    var len = Math.max(1, y1 - y0), tip = clamp(s.tipR / s.dia * rCut, 0, rCut), out = [], i, a;
+    var len = Math.max(1, y1 - y0), tip = clamp(s.tipR / Math.max(s.dia / 2, 0.01) * rCut, 0, rCut), out = [], i, a;
     if (s.type === 'v_bit') {
       var coneH = clamp(rCut / Math.tan(s.vAngle * Math.PI / 360), 0.5, len);
       out = [[rCut, y0], [rCut * 0.65, y0 + coneH * 0.65], [0.15, y0 + coneH], [0.15, y1]];
@@ -88,9 +88,9 @@
       for (i = 0; i <= 8; i++) { a = Math.PI / 2 * i / 8; out.push([Math.max(0.1, Math.sin(a) * br), y1 - br + Math.cos(a) * br]); }
       out.splice(0, 0, [rCut, y0]);
     } else if (s.type === 'tapered_ball') {
-      var tr = Math.max(0.2, tip), cone = Math.max(0.5, len - tr);
-      for (i = 0; i <= 8; i++) { a = Math.PI / 2 * i / 8; out.push([Math.max(0.1, Math.sin(a) * tr), y1 - tr + Math.cos(a) * tr]); }
-      out.push([rCut, y0 + len - cone], [rCut, y0]);
+      var tr = Math.max(0.2, Math.min(tip, len * 0.45));
+      out.push([rCut, y0], [tr, y1 - tr]);
+      for (i = 1; i <= 8; i++) { a = Math.PI / 2 * i / 8; out.push([Math.max(0.05, Math.cos(a) * tr), y1 - tr + Math.sin(a) * tr]); }
     } else if (s.type === 'drill') {
       var ch = Math.min(len * 0.6, rCut * 1.1);
       out = [[rCut, y0], [rCut, y1 - ch], [rCut * 0.35, y1 - ch * 0.25], [0.15, y1]];
@@ -107,11 +107,12 @@
       out = [[rCut, y0], [rCut, y1 - Math.min(2, len * 0.1)], [rCut * 0.94, y1]];
     }
     return out.filter(function (pt) { return isFinite(pt[0]) && isFinite(pt[1]); })
-      .map(function (pt) { return [clamp(pt[0], 0, 1e5), clamp(pt[1], y0, y1)]; });
+      .map(function (pt) { return [clamp(pt[0], 0, 1e5), clamp(pt[1], y0, y1)]; })
+      .sort(function (a, b) { return a[1] - b[1]; }); // keep the 2D profile monotonic from shank to tip
   }
 
   function ringsFor3D(s) {
-    var r = clamp(s.dia / 2, 0.1, 60), fl = s.flute, tip = clamp(s.tipR / Math.max(s.dia, 0.01) * r, 0, r), rings = [], i, a;
+    var r = clamp(s.dia / 2, 0.1, 60), fl = s.flute, tip = clamp(s.tipR / Math.max(s.dia / 2, 0.01) * r, 0, r), rings = [], i, a;
     if (s.type === 'v_bit') {
       var h = clamp(r / Math.tan(s.vAngle * Math.PI / 360), 0.3, fl);
       rings = [{ z: 0, r: 0.05 }, { z: h, r: r }, { z: fl, r: r }];
@@ -180,7 +181,7 @@
     var scale = 72 / Math.max(20, zCollet + 18);
     var parts = [
       { rings: ringsFor3D(s), color: [0.78, 0.88, 0.96], segs: 24, stripes: true, z: 0 },
-      { rings: [{ z: 0, r: Math.min(shank, r * 1.05) }, { z: zCollet - zShank, r: Math.min(shank, r * 1.05) }], color: [0.60, 0.66, 0.74], segs: 18, stripes: false, z: zShank },
+      { rings: [{ z: 0, r: shank }, { z: zCollet - zShank, r: shank }], color: [0.60, 0.66, 0.74], segs: 18, stripes: false, z: zShank },
       { rings: [{ z: 0, r: Math.max(shank * 1.5, r * 1.1) }, { z: 18, r: Math.max(shank * 1.35, r) }], color: [0.26, 0.30, 0.38], segs: 16, stripes: false, z: zCollet }
     ];
     var p = [], n = [], c = [], i;

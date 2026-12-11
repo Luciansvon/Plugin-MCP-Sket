@@ -67,7 +67,68 @@ fn measure_bounds(points_mm: &[[f64; 3]]) -> Result<Bounds, JobError> {
     })
 }
 
+fn validate_generate_command(cmd: &Command) -> Result<(), JobError> {
+    let Command::GenerateCam {
+        parts,
+        sheet,
+        tools,
+        ops_25d,
+        ..
+    } = cmd
+    else {
+        return Ok(());
+    };
+    let invalid = |code: &'static str, message: &'static str| JobError { code, message };
+    if !sheet.width_mm.is_finite()
+        || !sheet.length_mm.is_finite()
+        || sheet.width_mm <= 0.0
+        || sheet.length_mm <= 0.0
+    {
+        return Err(invalid("invalid_parameter", "Ukuran lembaran tidak valid."));
+    }
+    if !sheet.gap_mm.is_finite() || sheet.gap_mm < 0.0 || sheet.gap_mm > 100.0 {
+        return Err(invalid("invalid_parameter", "Jarak antar papan tidak valid."));
+    }
+    if !sheet.border_margin_mm.is_finite() || sheet.border_margin_mm < 0.0 {
+        return Err(invalid("invalid_parameter", "Margin tepi tidak valid."));
+    }
+    if !ops_25d.safe_z_mm.is_finite() || ops_25d.safe_z_mm <= 0.5 || ops_25d.safe_z_mm > 1000.0 {
+        return Err(invalid("invalid_parameter", "Tinggi angkat aman Z harus antara 0.5 dan 1000 mm."));
+    }
+    if !ops_25d.overcut_mm.is_finite() || ops_25d.overcut_mm < 0.0 || ops_25d.overcut_mm > 10.0 {
+        return Err(invalid("invalid_parameter", "Overcut harus antara 0 dan 10 mm."));
+    }
+    if ops_25d.tab_count > 200 {
+        return Err(invalid("invalid_parameter", "Jumlah jembatan penahan terlalu banyak."));
+    }
+    for tool in tools {
+        if !tool.diameter_mm.is_finite() || tool.diameter_mm <= 0.0 || tool.diameter_mm > 500.0 {
+            return Err(invalid("invalid_parameter", "Diameter mata pisau tidak valid."));
+        }
+        if tool.spindle_rpm == 0 || tool.spindle_rpm > 60000 {
+            return Err(invalid("invalid_parameter", "Putaran spindle tidak valid."));
+        }
+    }
+    for part in parts {
+        if !part.thickness_mm.is_finite() || part.thickness_mm <= 0.0 || part.thickness_mm > 500.0 {
+            return Err(invalid("invalid_parameter", "Ketebalan papan tidak valid."));
+        }
+        if part.qty > 500 {
+            return Err(invalid("invalid_parameter", "Jumlah part terlalu banyak."));
+        }
+        let finite2 = |p: &[f64; 2]| p.iter().all(|v| v.is_finite() && v.abs() <= 1e5);
+        if !part.outline.iter().all(finite2)
+            || !part.pockets.iter().all(|p| p.points.iter().all(finite2))
+            || !part.drills.iter().all(|d| finite2(&d.center))
+        {
+            return Err(invalid("invalid_parameter", "Koordinat geometri tidak valid."));
+        }
+    }
+    Ok(())
+}
+
 fn generate_cam(request_cmd: &Command) -> Result<GenerateCamResult, JobError> {
+    validate_generate_command(request_cmd)?;
     let Command::GenerateCam {
         parts,
         sheet,
@@ -105,12 +166,17 @@ fn generate_cam(request_cmd: &Command) -> Result<GenerateCamResult, JobError> {
     for sh in &sheets {
         let mut sheet_top_passes = Vec::new();
         if let Some(ds_cfg) = double_sided.as_ref().filter(|d| d.enabled) {
-            let (pins, top_pin_pass, bot_pin_pass) =
-                build_registration_pins(sh, ds_cfg, &tool_list, material, ops_25d.safe_z_mm);
-            if sh.sheet_index == 0 {
-                reg_pins = pins;
+            match build_registration_pins(sh, ds_cfg, &tool_list, material, ops_25d.safe_z_mm) {
+                Ok((pins, top_pin_pass)) => {
+                    if sh.sheet_index == 0 {
+                        reg_pins = pins;
+                    }
+                    // Pins sit on the mirror axis, so the same holes register
+                    // both sides. Never drill them again in the bottom G-code.
+                    sheet_top_passes.push(top_pin_pass);
+                }
+                Err(check) => safety_checks.push(check),
             }
-            sheet_top_passes.push(top_pin_pass);
 
             // Top 2.5D
             sheet_top_passes.extend(generate_25d_for_sheet(
@@ -155,7 +221,7 @@ fn generate_cam(request_cmd: &Command) -> Result<GenerateCamResult, JobError> {
 
             // Bottom mirrored passes
             let mirrored = mirror_sheet_for_bottom(sh, &ds_cfg.flip_axis);
-            let mut sheet_bot_passes = vec![bot_pin_pass];
+            let mut sheet_bot_passes = Vec::new();
             sheet_bot_passes.extend(generate_25d_for_sheet(
                 &mirrored,
                 "bottom",
@@ -312,8 +378,21 @@ fn generate_cam(request_cmd: &Command) -> Result<GenerateCamResult, JobError> {
         }
     }
 
+    // A safety error means the job must not leave a machinable .nc file. Keep
+    // the toolpaths and diagnostics for the UI, but withhold every G-code output.
     let proj = project_name.as_deref().unwrap_or("sket_cnc");
-    let gcode_files = generate_gcode_outputs(machine, proj, &all_passes, &summary, ds_enabled);
+    let gcode_files = if safety_checks.iter().any(|c| c.level == "error") {
+        Vec::new()
+    } else {
+        generate_gcode_outputs(
+            machine,
+            proj,
+            &all_passes,
+            &summary,
+            ds_enabled,
+            ops_25d.safe_z_mm,
+        )
+    };
 
     Ok(GenerateCamResult {
         sheets,
@@ -763,10 +842,144 @@ mod tests {
         assert!(res.safety_checks.iter().any(|c| c.code == "hole_smaller_than_bit"));
     }
 
+    fn cam_cmd(part: PartSpec, ops: Ops25dConfig) -> Command {
+        Command::GenerateCam {
+            parts: vec![part],
+            sheet: SheetConfig::default(),
+            corner_relief: CornerReliefConfig::default(),
+            tools: default_tools(),
+            material: "softwood".to_string(),
+            ops_25d: ops,
+            v_carve: None,
+            chamfer: None,
+            double_sided: None,
+            surface_3d: None,
+            machine: "grbl".to_string(),
+            project_name: None,
+        }
+    }
+
+    #[test]
+    fn error_safety_checks_block_all_gcode_outputs() {
+        // Part does not fit the sheet.
+        let mut big = sample_panel_part();
+        big.qty = 1;
+        big.outline = vec![[0.0, 0.0], [2000.0, 0.0], [2000.0, 400.0], [0.0, 400.0]];
+        let res = generate_cam(&cam_cmd(big, Ops25dConfig::default())).unwrap();
+        assert!(res.safety_checks.iter().any(|c| c.level == "error"
+            && c.code == "parts_exceed_sheet"));
+        assert!(res.gcode_files.is_empty(), "oversized part must not export .nc");
+
+        // Hole smaller than the cutting tool.
+        let mut tiny_part = sample_panel_part();
+        tiny_part.qty = 1;
+        let tiny_circle: Vec<[f64; 2]> = (0..16)
+            .map(|i| {
+                let a = std::f64::consts::TAU * (i as f64) / 16.0;
+                [100.0 + 1.5 * a.cos(), 100.0 + 1.5 * a.sin()]
+            })
+            .collect();
+        tiny_part.through_holes = vec![tiny_circle];
+        let res = generate_cam(&cam_cmd(tiny_part, Ops25dConfig::default())).unwrap();
+        assert!(res.safety_checks.iter().any(|c| c.level == "error"
+            && c.code == "hole_smaller_than_bit"));
+        assert!(res.gcode_files.is_empty(), "undersized hole must not export .nc");
+
+        // Simulation error: overcut drives the cutter into the spoilboard.
+        let mut part = sample_panel_part();
+        part.qty = 1;
+        let mut ops = Ops25dConfig::default();
+        ops.overcut_mm = 8.0;
+        let res = generate_cam(&cam_cmd(part, ops)).unwrap();
+        assert!(
+            res.safety_checks
+                .iter()
+                .any(|c| c.level == "error" && c.code.starts_with("sim_")),
+            "expected a simulation error, got {:?}",
+            res.safety_checks
+        );
+        assert!(res.gcode_files.is_empty(), "sim collision must not export .nc");
+    }
+
     #[test]
     fn returns_default_tool_library() {
         let lib = default_library_result();
         assert_eq!(lib.tools.len(), 17);
         assert_eq!(lib.materials.len(), 5);
+    }
+
+    #[test]
+    fn rejects_unsafe_generate_inputs() {
+        let mut ops = Ops25dConfig::default();
+        ops.safe_z_mm = -5.0;
+        let cmd = Command::GenerateCam {
+            parts: vec![sample_panel_part()],
+            sheet: SheetConfig::default(),
+            corner_relief: CornerReliefConfig::default(),
+            tools: default_tools(),
+            material: "hardwood".to_string(),
+            ops_25d: ops,
+            v_carve: None,
+            chamfer: None,
+            double_sided: None,
+            surface_3d: None,
+            machine: "grbl".to_string(),
+            project_name: None,
+        };
+        assert_eq!(generate_cam(&cmd).unwrap_err().code, "invalid_parameter");
+    }
+
+    #[test]
+    fn nesting_reserves_gap_on_all_four_sides() {
+        let mk = |name: &str, w: f64, h: f64| PartSpec {
+            id: name.to_string(),
+            name: name.to_string(),
+            qty: 1,
+            thickness_mm: 18.0,
+            grain: "x".to_string(),
+            side: "top".to_string(),
+            outline: vec![[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]],
+            through_holes: vec![],
+            pockets: vec![],
+            drills: vec![],
+            v_carve_contours: vec![],
+            surface_triangles: vec![],
+        };
+        let gap = 10.0;
+        let res = run_nest_and_dxf(
+            &[mk("A", 500.0, 400.0), mk("B", 400.0, 490.0), mk("C", 510.0, 100.0)],
+            &SheetConfig {
+                width_mm: 1000.0,
+                length_mm: 1000.0,
+                gap_mm: gap,
+                border_margin_mm: 0.0,
+            },
+            &CornerReliefConfig::default(),
+        )
+        .unwrap();
+        let pieces: Vec<_> = res.sheets.iter().flat_map(|s| s.pieces.iter()).collect();
+        for (i, a) in pieces.iter().enumerate() {
+            for b in pieces.iter().skip(i + 1) {
+                let sep_x = if a.x_mm + a.width_mm <= b.x_mm {
+                    b.x_mm - (a.x_mm + a.width_mm)
+                } else if b.x_mm + b.width_mm <= a.x_mm {
+                    a.x_mm - (b.x_mm + b.width_mm)
+                } else {
+                    -1.0
+                };
+                let sep_y = if a.y_mm + a.height_mm <= b.y_mm {
+                    b.y_mm - (a.y_mm + a.height_mm)
+                } else if b.y_mm + b.height_mm <= a.y_mm {
+                    a.y_mm - (b.y_mm + b.height_mm)
+                } else {
+                    -1.0
+                };
+                assert!(
+                    sep_x >= gap - 1e-4 || sep_y >= gap - 1e-4,
+                    "{} and {} collide: sep_x={sep_x} sep_y={sep_y}",
+                    a.name, b.name
+                );
+            }
+        }
     }
 }

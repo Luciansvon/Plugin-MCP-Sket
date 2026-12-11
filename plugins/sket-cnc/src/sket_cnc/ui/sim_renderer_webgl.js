@@ -183,48 +183,54 @@
   }
 
   function toolRings(tool, rCut, fluteLen) {
-    var type = String(tool && tool.tool_type || 'end_mill');
-    var tip = clamp(finite(tool && tool.tip_radius_mm, rCut * 0.28), 0, rCut);
-    var vAngle = finite(tool && tool.v_angle_deg, 90);
+    var t = tool && typeof tool === 'object' ? tool : {};
+    var type = String(t.tool_type || 'end_mill');
+    rCut = clamp(finite(rCut, 3), 0.05, 200);
+    fluteLen = clamp(finite(fluteLen, 20), 0.5, 200);
+    var tip = clamp(finite(t.tip_radius_mm, rCut * 0.28), 0, rCut);
+    var vAngle = finite(t.v_angle_deg, 90);
     if (!isFinite(vAngle) || vAngle <= 0 || vAngle >= 180) vAngle = 90;
-    var rings = [];
+    var rings = [], i, a, th;
     if (type === 'v_bit') {
-      var h = clamp(rCut / Math.tan(vAngle * Math.PI / 360), 0.6, fluteLen);
+      var h = clamp(rCut / Math.tan(vAngle * Math.PI / 360), 0.05, fluteLen);
       rings = [{ dz: 0, r: 0.12 }, { dz: h, r: rCut }, { dz: fluteLen, r: rCut }];
     } else if (type === 'ball_nose') {
       var br = Math.min(rCut, fluteLen * 0.5);
-      for (var i = 0; i <= 5; i++) {
-        var a = Math.PI / 2 * (1 - i / 5);
+      for (i = 0; i <= 5; i++) {
+        a = Math.PI / 2 * (i / 5); // 0 at tip -> pi/2 at full radius: dz increases
         rings.push({ dz: br - Math.cos(a) * br, r: Math.max(0.1, Math.sin(a) * br) });
       }
       rings.push({ dz: fluteLen, r: rCut });
     } else if (type === 'tapered_ball') {
-      var tr = clamp(tip, 0.2, rCut * 0.95);
-      var coneH = Math.max(1, fluteLen - tr);
-      for (var j = 0; j <= 4; j++) {
-        var ang = Math.PI / 2 * (1 - j / 4);
-        rings.push({ dz: tr - Math.cos(ang) * tr, r: Math.max(0.1, Math.sin(ang) * tr) });
+      var tr = clamp(tip, 0.05, Math.min(rCut * 0.95, fluteLen * 0.6));
+      for (i = 0; i <= 4; i++) {
+        a = Math.PI / 2 * (i / 4);
+        rings.push({ dz: tr - Math.cos(a) * tr, r: Math.max(0.1, Math.sin(a) * tr) });
       }
-      rings.push({ dz: tr + coneH, r: rCut }, { dz: fluteLen, r: rCut });
+      rings.push({ dz: tr + (fluteLen - tr), r: rCut }, { dz: fluteLen, r: rCut });
     } else if (type === 'drill') {
       var ch = Math.min(fluteLen * 0.6, rCut * 1.1);
       rings = [{ dz: 0, r: 0.1 }, { dz: ch, r: rCut }, { dz: fluteLen, r: rCut }];
     } else if (type === 'roundover') {
       var rr = Math.max(0.3, rCut * 0.45), rh = Math.min(fluteLen, rr);
-      for (var q = 0; q <= 5; q++) {
-        var th = Math.PI / 2 * q / 5;
+      for (i = 0; i <= 5; i++) {
+        th = Math.PI / 2 * (i / 5);
         rings.push({ dz: rh - Math.cos(th) * rh, r: rr + (rCut - rr) * Math.sin(th) });
       }
       rings.push({ dz: fluteLen, r: rCut });
     } else if (type === 'keyhole') {
       var neck = Math.max(0.3, rCut * 0.45), headH = Math.min(fluteLen * 0.4, rCut * 0.9);
-      rings = [{ dz: 0, r: rCut * 0.9 }, { dz: headH, r: rCut }, { dz: headH + 0.2, r: neck }, { dz: fluteLen, r: neck }];
-    } else if (type === 'forstner' || type === 'surfacing') {
-      rings = [{ dz: 0, r: rCut * 0.96 }, { dz: 0.25, r: rCut }, { dz: fluteLen, r: rCut }];
+      rings = [{ dz: 0, r: rCut * 0.9 }, { dz: headH, r: rCut },
+        { dz: Math.min(fluteLen, headH + 0.2), r: neck }, { dz: fluteLen, r: neck }];
+    } else if (type === 'forstner' || type === 'surfacing' || type === 'compression' || type === 'down_cut' || type === 'downcut') {
+      rings = [{ dz: 0, r: rCut * 0.96 }, { dz: Math.min(0.25, fluteLen), r: rCut }, { dz: fluteLen, r: rCut }];
     } else {
-      rings = [{ dz: 0, r: rCut * 0.98 }, { dz: 0.2, r: rCut }, { dz: fluteLen, r: rCut }];
+      rings = [{ dz: 0, r: rCut * 0.98 }, { dz: Math.min(0.2, fluteLen), r: rCut }, { dz: fluteLen, r: rCut }];
     }
-    return rings.filter(function (r) { return isFinite(r.dz) && isFinite(r.r) && r.r >= 0; });
+    rings = rings.filter(function (r) { return isFinite(r.dz) && isFinite(r.r) && r.r >= 0; });
+    rings.forEach(function (r) { r.dz = clamp(r.dz, 0, fluteLen); });
+    rings.sort(function (a, b) { return a.dz - b.dz; }); // dz never decreases for any profile
+    return rings;
   }
 
   function gridDims(kernel) {
@@ -242,39 +248,75 @@
     return { gw: gw, gh: gh };
   }
 
+  // Depths are quantized Uint16 0.01 mm units when the kernel says so; never guess from maxD.
+  function depthUnit(k, top, bottom) {
+    var ds = finite(k && k.depthScale, 0);
+    if (ds > 0 && isFinite(ds)) return 1 / ds;
+    return (top instanceof Uint16Array) || (bottom instanceof Uint16Array) ? 0.01 : 1;
+  }
+
   function collectSegments(kernel) {
-    var out = [], src = [], i, j;
-    if (kernel && Array.isArray(kernel.toolpaths)) src = kernel.toolpaths;
-    else if (kernel && Array.isArray(kernel.segments)) src = kernel.segments;
-    else if (kernel && Array.isArray(kernel.paths)) src = kernel.paths;
-    for (i = 0; i < src.length && out.length < 6000; i++) {
-      var path = src[i], list = path && (path.segments || path.points || path) || [];
-      if (!Array.isArray(list)) continue;
-      for (j = 0; j < list.length - 1 && out.length < 6000; j++) {
-        var a = list[j], b = list[j + 1];
-        var from = Array.isArray(a) ? a : (a && a.from || a);
-        var to = Array.isArray(b) ? b : (b && b.to || b);
-        var f = Array.isArray(from) ? from : [from && from.x, from && from.y, from && from.z];
-        var t = Array.isArray(to) ? to : [to && to.x, to && to.y, to && to.z];
-        if (!isFinite(Number(f[0])) || !isFinite(Number(f[1])) || !isFinite(Number(t[0])) || !isFinite(Number(t[1]))) continue;
-        out.push({
-          from: [finite(f[0], 0), finite(f[1], 0), finite(f[2], 0)],
-          to: [finite(t[0], 0), finite(t[1], 0), finite(t[2], 0)],
-          kind: String(a && (a.kind || a.type) || path && path.kind || 'cut')
-        });
+    var out = [], i, j;
+    if (!kernel) return out;
+    // Focus mode: kernel cells start at (0,0), toolpath data stays in sheet coordinates.
+    var ox = finite(kernel.originX, 0), oy = finite(kernel.originY, 0);
+    function pt(v) {
+      if (Array.isArray(v)) return [finite(v[0], 0), finite(v[1], 0), finite(v[2], 0)];
+      var o = v && typeof v === 'object' ? v : {};
+      return [finite(o.x, finite(o[0], 0)), finite(o.y, finite(o[1], 0)), finite(o.z, finite(o[2], 0))];
+    }
+    function kindOf(s, hint) {
+      return String(s && (s.moveKind || s.move_kind || s.kind || s.type) || hint || 'cut').toLowerCase();
+    }
+    function add(from, to, kind) {
+      if (out.length >= 6000) return;
+      var a = pt(from), b = pt(to);
+      if (!isFinite(a[0]) || !isFinite(a[1]) || !isFinite(b[0]) || !isFinite(b[1])) return;
+      out.push({
+        from: [a[0] - ox, a[1] - oy, a[2]],
+        to: [b[0] - ox, b[1] - oy, b[2]],
+        kind: kind
+      });
+    }
+    function addList(list, hint) {
+      if (!Array.isArray(list)) return;
+      var flat = false;
+      for (i = 0; i < list.length; i++) {
+        var x = list[i];
+        if (x && typeof x === 'object' && !Array.isArray(x) && (x.from !== undefined || x.to !== undefined)) { flat = true; break; }
       }
+      if (flat) {
+        for (i = 0; i < list.length && out.length < 6000; i++) {
+          var s = list[i];
+          if (s && typeof s === 'object') add(s.from, s.to, kindOf(s, hint));
+        }
+      } else {
+        for (j = 0; j < list.length - 1 && out.length < 6000; j++) {
+          add(list[j], list[j + 1], kindOf(list[j], hint));
+        }
+      }
+    }
+    if (Array.isArray(kernel.segments) && kernel.segments.length) addList(kernel.segments, 'cut');
+    else if (Array.isArray(kernel.toolpaths)) {
+      kernel.toolpaths.forEach(function (p) {
+        addList(p && (p.segments || p.points), String(p && (p.kind || p.operation) || 'cut'));
+      });
+    } else if (Array.isArray(kernel.paths)) {
+      kernel.paths.forEach(function (p) { addList(p && (p.segments || p.points || p), ''); });
     }
     return out;
   }
 
-  function createRenderer(canvas) {
+  function createRenderer(input) {
+    // Accept either a bare canvas or { canvas } without throwing on init failure.
+    var canvas = input && input.canvas ? input.canvas : input;
     var state = {
       kernel: null, collisions: [], segments: [], frame: {}, mode: 'webgl',
       yaw: PRESETS.iso[0], pitch: PRESETS.iso[1], zoom: 1, panX: 0, panY: 0,
       dragging: false, panning: false, lastX: 0, lastY: 0, disposed: false
     };
     var gl = null, solidProg = null, lineProg = null, glUsed = false;
-    var ctx2 = null, overlay = null, signature = '';
+    var ctx2 = null, overlay = null, signature = '', initError = '';
     var listeners = [];
 
     function listen(target, name, fn, opts) {
@@ -294,6 +336,7 @@
       overlay.style.left = (canvas.offsetLeft || 0) + 'px';
       overlay.style.top = (canvas.offsetTop || 0) + 'px';
       overlay.style.zIndex = '5';
+      overlay.style.pointerEvents = 'none'; // never block pointer drags on the canvas
       var parent = canvas.parentNode;
       if (parent) {
         if (parent.nodeType === 1 && global.getComputedStyle && getComputedStyle(parent).position === 'static') parent.style.position = 'relative';
@@ -313,19 +356,27 @@
 
     try {
       var opts = { antialias: true, preserveDrawingBuffer: true };
+      if (!canvas || typeof canvas.getContext !== 'function') throw new Error('No canvas supplied to renderer');
       gl = canvas.getContext('webgl', opts) || canvas.getContext('experimental-webgl', opts) || null;
       if (gl) {
         glUsed = true;
         solidProg = makeProgram(gl, VS_SOLID, FS_SOLID);
         lineProg = makeProgram(gl, VS_LINE, FS_LINE);
-        if (!solidProg || !lineProg) { gl = null; useFallback(); }
-        else {
-          listen(canvas, 'webglcontextlost', function (e) { if (e && e.preventDefault) e.preventDefault(); gl = null; useFallback(); });
+        if (!solidProg || !lineProg) {
+          initError = 'WebGL shader compilation failed';
+          gl = null; useFallback();
+        } else {
+          listen(canvas, 'webglcontextlost', function (e) { if (e && e.preventDefault) e.preventDefault(); gl = null; initError = 'WebGL context lost'; useFallback(); });
         }
       } else {
+        initError = 'WebGL context unavailable; using Canvas2D fallback';
         useFallback();
       }
-    } catch (err) { gl = null; useFallback(); }
+    } catch (err) {
+      gl = null;
+      initError = 'Renderer init failed: ' + (err && err.message ? err.message : String(err));
+      useFallback();
+    }
 
     function camera() {
       var k = state.kernel || {};
@@ -356,9 +407,7 @@
       var bl = clamp(finite(k && k.lengthMm, 320), 0.1, 100000);
       var th = clamp(finite(k && k.thicknessMm, 18), 0.1, 10000);
       var top = k && k.topDepths, bottom = k && k.bottomDepths;
-      var maxD = 0, i;
-      if (top) for (i = 0; i < top.length; i += Math.max(1, Math.floor(top.length / 256))) maxD = Math.max(maxD, finite(top[i], 0));
-      var unit = maxD > th * 1.2 ? 0.01 : 1; // Uint16 quantized 0.01 mm, or already in mm.
+      var unit = depthUnit(k, top, bottom); // Uint16 / depthScale, never a maxD guess
       function dep(arr, gx, gy) {
         if (!arr || !arr.length) return 0;
         var x = clamp(Math.round(gx), 0, gw - 1), y = clamp(Math.round(gy), 0, gh - 1);
@@ -406,8 +455,8 @@
       }
       function wall(a, b, d, e, nn) {
         var s = nv;
-        [a, b, d, a, d, e].forEach(function (pt) { vertex(pt, nn, mat.wall); });
-        idx.push(s, s + 1, s + 2, s, s + 2, s + 3);
+        [a, b, d, e].forEach(function (pt) { vertex(pt, nn, mat.wall); });
+        idx.push(s, s + 1, s + 2, s, s + 2, s + 3); // (a,b,d) and (a,d,e), both non-degenerate
       }
       wall([0, 0, 0], [bw, 0, 0], [bw, 0, -th], [0, 0, -th], [0, -1, 0]);
       wall([bw, 0, 0], [bw, bl, 0], [bw, bl, -th], [bw, 0, -th], [1, 0, 0]);
@@ -420,6 +469,7 @@
       var k = state.kernel, mat = MATERIALS[String(k && k.material || 'plywood_hpl')] || MATERIALS.plywood_hpl;
       var th = clamp(finite(k && k.thicknessMm, 18), 0.1, 10000);
       var bw = clamp(finite(k && k.widthMm, 450), 0.1, 100000), bl = clamp(finite(k && k.lengthMm, 320), 0.1, 100000);
+      var ox = finite(k && k.originX, 0), oy = finite(k && k.originY, 0);
       var layers = frame.layers || {};
       var mvp = camera();
       gl.viewport(0, 0, canvas.width, canvas.height);
@@ -447,7 +497,7 @@
         drawLines(gl, lineProg, mvp, gp, gc, gl.LINES);
       }
       if (layers.stock !== false && state.mesh) {
-        drawIndexed(gl, solidProg, mvp, state.mesh, mat.grain, -th + 0.1);
+        drawIndexed(gl, solidProg, mvp, state.mesh, mat.grain, 1); // keep bottom + side walls (uDiscardZ disabled)
       }
       var segs = state.segments;
       if ((layers.toolpath !== false || layers.rapids !== false) && segs.length) {
@@ -464,15 +514,15 @@
         drawLines(gl, lineProg, mvp, lp, lc, gl.LINES);
         var cols = state.collisions.concat(frame.collisions || []);
         for (var j = 0; j < cols.length; j++) {
-          var o = cols[j], at = o && (o.pos || o.position || o);
+          var o = cols[j], at = o && (o.pos || o.position || o.position_mm || o);
           var cx = finite(at && (at.x !== undefined ? at.x : at[0]), NaN), cy = finite(at && (at.y !== undefined ? at.y : at[1]), NaN), cz = finite(at && (at.z !== undefined ? at.z : at[2]), NaN);
-          if (isFinite(cx) && isFinite(cy) && isFinite(cz)) { cp.push(cx, cy, cz + 2); cc.push(0.96, 0.20, 0.20); }
+          if (isFinite(cx) && isFinite(cy) && isFinite(cz)) { cp.push(cx - ox, cy - oy, cz + 2); cc.push(0.96, 0.20, 0.20); }
         }
         if (layers.collisions !== false && cp.length) drawLines(gl, lineProg, mvp, cp, cc, gl.POINTS);
       }
       if (layers.cutter !== false) {
         var pos = frame.pos || [bw / 2, bl / 2, 0];
-        var x = clamp(finite(pos[0], bw / 2), -1e5, 1e5), y = clamp(finite(pos[1], bl / 2), -1e5, 1e5), z = clamp(finite(pos[2], 0), -1e5, 1e5);
+        var x = clamp(finite(pos[0], bw / 2) - ox, -1e5, 1e5), y = clamp(finite(pos[1], bl / 2) - oy, -1e5, 1e5), z = clamp(finite(pos[2], 0), -1e5, 1e5);
         var tool = frame.activeTool || {}, rCut = clamp(finite(tool.diameter_mm, 6) / 2, 0.3, 40);
         var flute = clamp(finite(tool.flute_length_mm, 20), 1, 200), shankR = clamp(finite(tool.shank_diameter_mm, rCut * 1.4) / 2, 0.3, 40);
         var tp = [], tn = [], tc = [];
@@ -494,10 +544,9 @@
       ctx.fillStyle = '#0b0f17'; ctx.fillRect(0, 0, w, h);
       var k = state.kernel || {}, th = clamp(finite(k.thicknessMm, 18), 0.1, 10000);
       var bw = clamp(finite(k.widthMm, 450), 0.1, 1e5), bl = clamp(finite(k.lengthMm, 320), 0.1, 1e5);
+      var ox = finite(k.originX, 0), oy = finite(k.originY, 0);
       var d = gridDims(k), gw = d.gw, gh = d.gh, top = k.topDepths, bot = k.bottomDepths;
-      var maxD = 0, i;
-      if (top) for (i = 0; i < top.length; i += Math.max(1, Math.floor(top.length / 128))) maxD = Math.max(maxD, finite(top[i], 0));
-      var unit = maxD > th * 1.2 ? 0.01 : 1;
+      var unit = depthUnit(k, top, bot); // Uint16 / depthScale, never a maxD guess
       function dep(arr, fx, fy) {
         if (!arr || !arr.length) return 0;
         return Math.max(0, finite(arr[clamp(Math.round(fy), 0, gh - 1) * gw + clamp(Math.round(fx), 0, gw - 1)], 0) * unit);
@@ -531,7 +580,7 @@
       octx.putImageData(img, 0, 0);
       ctx.drawImage(off, 0, 0, w, h);
       var layers = frame.layers || {};
-      function project(pt) { return [finite(pt[0], 0) / bw * w, finite(pt[1], 0) / bl * h]; }
+      function project(pt) { return [(finite(pt[0], 0) - ox) / bw * w, (finite(pt[1], 0) - oy) / bl * h]; }
       if ((layers.toolpath !== false || layers.rapids !== false) && state.segments.length) {
         for (var s = 0; s < state.segments.length; s++) {
           var seg = state.segments[s], rapid = seg.kind === 'rapid';
@@ -545,10 +594,10 @@
       }
       var cols = (layers.collisions !== false) ? state.collisions.concat(frame.collisions || []) : [];
       for (var c = 0; c < cols.length; c++) {
-        var obj = cols[c], p = obj && (obj.pos || obj.position || obj);
+        var obj = cols[c], p = obj && (obj.pos || obj.position || obj.position_mm || obj);
         var cx = finite(p && (p.x !== undefined ? p.x : p[0]), NaN), cy = finite(p && (p.y !== undefined ? p.y : p[1]), NaN);
         if (!isFinite(cx) || !isFinite(cy)) continue;
-        ctx.fillStyle = '#f87171'; ctx.beginPath(); ctx.arc(cx / bw * w, cy / bl * h, 5, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#f87171'; ctx.beginPath(); ctx.arc((cx - ox) / bw * w, (cy - oy) / bl * h, 5, 0, Math.PI * 2); ctx.fill();
       }
       if (layers.cutter !== false) {
         var pos = frame.pos || [bw / 2, bl / 2, 0], cx2 = project(pos);
@@ -581,11 +630,17 @@
       state.mesh = null;
       renderFrame(state.frame);
     }
-    function setCameraPreset(name) {
+    function setCameraPreset(input) {
+      // Accept a preset name or { preset, yaw, pitch, zoom }.
+      var name = typeof input === 'string' ? input : (input && typeof input === 'object' ? input.preset : '');
       var p = PRESETS[name];
-      if (!p) return;
-      state.yaw = p[0]; state.pitch = p[1];
-      renderFrame(state.frame);
+      if (p) { state.yaw = p[0]; state.pitch = p[1]; }
+      if (input && typeof input === 'object') {
+        state.yaw = finite(input.yaw, state.yaw);
+        state.pitch = finite(input.pitch, state.pitch);
+        state.zoom = finite(input.zoom, state.zoom);
+      }
+      renderFrame(state.frame); // presets must actually redraw the viewport
     }
     function resetView() {
       state.yaw = PRESETS.iso[0]; state.pitch = PRESETS.iso[1];
@@ -637,12 +692,14 @@
 
     var api = {
       setData: setData,
+      setKernel: function (k) { setData(k, k && k.collisions || []); },
       renderFrame: renderFrame,
       setCameraPreset: setCameraPreset,
       resetView: resetView,
       dispose: dispose
     };
     Object.defineProperty(api, 'mode', { get: function () { return state.mode; } });
+    Object.defineProperty(api, 'initError', { get: function () { return initError; } });
     return api;
   }
 

@@ -12,8 +12,9 @@ module BimaPlugin_sket_cnc
 
       candidates = collect_candidates(model, scope)
       parts = []
-      candidates.each_with_index do |entity, idx|
-        part = extract_part(entity, idx + 1)
+      candidates.each_with_index do |entry, idx|
+        entity, parent_tr = entry
+        part = extract_part(entity, idx + 1, parent_tr)
         parts << part if part
       end
 
@@ -48,9 +49,9 @@ module BimaPlugin_sket_cnc
         next unless component_or_group?(ent)
         next if ent.respond_to?(:name) && ent.name == PREVIEW_GROUP_NAME
 
-        nested = nested_leaf_parts(ent)
+        nested = nested_leaf_parts(ent, nil)
         if nested.empty?
-          parts << ent
+          parts << [ent, nil]
         else
           parts.concat(nested)
         end
@@ -58,21 +59,23 @@ module BimaPlugin_sket_cnc
       parts
     end
 
-    def nested_leaf_parts(container)
+    # Kembalikan pasangan [leaf, parent_world_tr] agar skala/rotasi induk tidak hilang.
+    def nested_leaf_parts(container, parent_tr)
       ents = definition_entities(container)
       return [] unless ents
 
       has_faces = ents.any? { |e| e.is_a?(Sketchup::Face) }
       return [] if has_faces
 
+      world_tr = compose(parent_tr, transformation_of(container))
       leaves = []
       ents.each do |child|
         next unless component_or_group?(child)
         next if child.respond_to?(:name) && child.name == PREVIEW_GROUP_NAME
 
-        sub = nested_leaf_parts(child)
+        sub = nested_leaf_parts(child, world_tr)
         if sub.empty?
-          leaves << child
+          leaves << [child, world_tr]
         else
           leaves.concat(sub)
         end
@@ -91,25 +94,46 @@ module BimaPlugin_sket_cnc
       nil
     end
 
-    def extract_part(entity, index)
+    def transformation_of(entity)
+      entity.respond_to?(:transformation) ? entity.transformation : nil
+    end
+
+    def compose(parent, local)
+      return local if parent.nil?
+      return parent if local.nil?
+
+      parent * local
+    end
+
+    # Terapkan matriks 4x4 lengkap; pembagian oleh t[15] menangani skala homogen.
+    def transform_point(matrix, point)
+      x = point[0].to_f
+      y = point[1].to_f
+      z = point[2].to_f
+      w = matrix[3] * x + matrix[7] * y + matrix[11] * z + matrix[15]
+      w = 1.0 if w.abs < 1e-12
+      [
+        (matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12]) / w,
+        (matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13]) / w,
+        (matrix[2] * x + matrix[6] * y + matrix[10] * z + matrix[14]) / w
+      ].map { |value| value * MM_PER_INCH }
+    end
+
+    def extract_part(entity, index, parent_tr = nil)
       ents = definition_entities(entity)
       return nil unless ents
 
       faces = ents.grep(Sketchup::Face)
       return nil if faces.empty?
 
-      t = entity.transformation.to_a
-      scales = [
-        Math.sqrt(t[0]**2 + t[1]**2 + t[2]**2) * MM_PER_INCH,
-        Math.sqrt(t[4]**2 + t[5]**2 + t[6]**2) * MM_PER_INCH,
-        Math.sqrt(t[8]**2 + t[9]**2 + t[10]**2) * MM_PER_INCH
-      ]
+      world = compose(parent_tr, transformation_of(entity))
+      matrix = world.respond_to?(:to_a) ? world.to_a : nil
+      return nil unless matrix.is_a?(Array) && matrix.length >= 16
 
       pts_mm = []
       faces.each do |face|
         face.vertices.each do |v|
-          p = v.position.to_a
-          pts_mm << [p[0] * scales[0], p[1] * scales[1], p[2] * scales[2]]
+          pts_mm << transform_point(matrix, v.position.to_a)
         end
       end
       return nil if pts_mm.empty?
@@ -119,7 +143,7 @@ module BimaPlugin_sket_cnc
       dims = [maxs[0] - mins[0], maxs[1] - mins[1], maxs[2] - mins[2]]
       return nil if dims.any? { |d| d <= 0.1 }
 
-      # Thinest axis is thickness (local Z for CNC)
+      # Axis paling tipis adalah ketebalan (lokal Z untuk CNC).
       thick_axis = (0..2).min_by { |ax| dims[ax] }
       u_axis = (thick_axis + 1) % 3
       v_axis = (thick_axis + 2) % 3
@@ -130,48 +154,72 @@ module BimaPlugin_sket_cnc
       top_val = maxs[thick_axis]
       bot_val = mins[thick_axis]
 
-      # Find largest parallel face near top or bottom for outer contour & through holes
-      outline = nil
-      through_holes = []
-      pockets = []
-      drills = []
-      surface_triangles = []
-
-      flat_faces = []
-      sloped_faces = []
-      faces.each do |face|
-        norm = face.normal.to_a
-        if norm[thick_axis].abs > 0.96
-          flat_faces << face
-        else
-          sloped_faces << face
-        end
+      proj = lambda do |pt3|
+        p = transform_point(matrix, pt3)
+        [p[0] - mins[0], p[1] - mins[1], p[2] - mins[2]]
       end
-
-      proj = ->(pt3) { [(pt3[0] * scales[0]) - mins[0], (pt3[1] * scales[1]) - mins[1], (pt3[2] * scales[2]) - mins[2]] }
       proj2 = lambda do |pt3|
         p = proj.call(pt3)
         [p[u_axis].round(4), p[v_axis].round(4)]
       end
 
-      # Pick largest outer loop among flat faces near top or bottom
-      boundary_faces = flat_faces.select do |face|
-        z_local = face.vertices.first.position.to_a[thick_axis] * scales[thick_axis]
-        (z_local - top_val).abs < 0.25 || (z_local - bot_val).abs < 0.25
+      # Dinding vertikal (|nz| <= 0.05) bukan flat dan bukan bidang 3D.
+      flat_faces = []
+      sloped_faces = []
+      faces.each do |face|
+        nz = face.normal.to_a[thick_axis].abs
+        if nz >= 0.92
+          flat_faces << face
+        elsif nz > 0.05
+          sloped_faces << face
+        end
       end
-      if boundary_faces.any?
-        primary_face = boundary_faces.max_by { |f| polygon_area(f.outer_loop.vertices.map { |v| proj2.call(v.position.to_a) }).abs }
+
+      # Lantai di antara atas/bawah menandakan kantong buta, bukan lubang tembus.
+      intermediate = []
+      flat_faces.each do |face|
+        z = transform_point(matrix, face.vertices.first.position.to_a)[thick_axis]
+        depth_from_top = top_val - z
+        depth_from_bottom = z - bot_val
+        next unless depth_from_top > 0.2 && depth_from_bottom > 0.2
+
+        ring = face.outer_loop.vertices.map { |v| proj2.call(v.position.to_a) }
+        next if polygon_area(ring).abs < 2.0
+
+        side = face.normal.to_a[thick_axis] >= 0 ? 'top' : 'bottom'
+        depth = side == 'top' ? depth_from_top : depth_from_bottom
+        intermediate << { ring: ring, side: side, depth: depth.round(3) }
+      end
+
+      outline = nil
+      through_holes = []
+      pockets = []
+      drills = []
+      surface_triangles = []
+      primary_side = 'top'
+
+      boundary_faces = flat_faces.select do |face|
+        z = transform_point(matrix, face.vertices.first.position.to_a)[thick_axis]
+        (z - top_val).abs < 0.25 || (z - bot_val).abs < 0.25
+      end
+      primary_face = boundary_faces.max_by do |face|
+        polygon_area(face.outer_loop.vertices.map { |v| proj2.call(v.position.to_a) }).abs
+      end
+      if primary_face
+        primary_side = primary_face.normal.to_a[thick_axis] >= 0 ? 'top' : 'bottom'
         outline = primary_face.outer_loop.vertices.map { |v| proj2.call(v.position.to_a) }
         primary_face.loops.each do |lp|
           next if lp.outer?
 
           ring = lp.vertices.map { |v| proj2.call(v.position.to_a) }
+          next if intermediate.any? { |floor| same_footprint?(ring, floor[:ring]) }
+
           if (circ = circle_fit(ring)) && circ[:radius] * 2.0 <= 25.0
             drills << {
               'center' => circ[:center],
               'diameter_mm' => (circ[:radius] * 2.0).round(3),
               'depth_mm' => thickness_mm,
-              'side' => 'top'
+              'side' => primary_side
             }
           else
             through_holes << ring
@@ -181,35 +229,26 @@ module BimaPlugin_sket_cnc
 
       outline ||= [[0.0, 0.0], [width_mm, 0.0], [width_mm, height_mm], [0.0, height_mm]]
 
-      # Detect intermediate pockets/drills (faces parallel to top/bottom, strictly inside thickness)
-      flat_faces.each do |face|
-        z_local = face.vertices.first.position.to_a[thick_axis] * scales[thick_axis]
-        depth_from_top = top_val - z_local
-        next unless depth_from_top > 0.2 && depth_from_top < thickness_mm - 0.2
-
-        ring = face.outer_loop.vertices.map { |v| proj2.call(v.position.to_a) }
-        area = polygon_area(ring).abs
-        next if area < 2.0
-
-        if (circ = circle_fit(ring)) && circ[:radius] * 2.0 <= 25.0
+      intermediate.each do |floor|
+        if (circ = circle_fit(floor[:ring])) && circ[:radius] * 2.0 <= 25.0
           drills << {
             'center' => circ[:center],
             'diameter_mm' => (circ[:radius] * 2.0).round(3),
-            'depth_mm' => depth_from_top.round(3),
-            'side' => 'top'
+            'depth_mm' => floor[:depth],
+            'side' => floor[:side]
           }
         else
           pockets << {
-            'points' => ring,
-            'depth_mm' => depth_from_top.round(3),
-            'side' => 'top',
+            'points' => floor[:ring],
+            'depth_mm' => floor[:depth],
+            'side' => floor[:side],
             'kind' => 'pocket'
           }
         end
       end
 
-      # If part has sloped/3D faces, export triangulated mesh for Phase 4 3D carving
-      if sloped_faces.count { |f| f.normal.to_a[thick_axis].abs < 0.92 } >= 2 && entity.respond_to?(:definition)
+      # Hanya bidang miring yang dipetakan untuk Phase 4; dinding vertikal dilewati.
+      if sloped_faces.length >= 2 && entity.respond_to?(:definition)
         faces.each do |face|
           next unless face.respond_to?(:mesh)
 
@@ -240,7 +279,7 @@ module BimaPlugin_sket_cnc
         'width_mm' => width_mm,
         'height_mm' => height_mm,
         'grain' => grain,
-        'side' => 'top',
+        'side' => primary_side,
         'outline' => outline,
         'through_holes' => through_holes,
         'pockets' => pockets,
@@ -267,6 +306,18 @@ module BimaPlugin_sket_cnc
 
       val = entity.get_attribute('bima_bom', 'grain') || entity.get_attribute('sket_cnc', 'grain')
       %w[x y none].include?(val.to_s) ? val.to_s : 'none'
+    end
+
+    def ring_bounds(ring)
+      xs = ring.map { |p| p[0].to_f }
+      ys = ring.map { |p| p[1].to_f }
+      [xs.min || 0.0, xs.max || 0.0, ys.min || 0.0, ys.max || 0.0]
+    end
+
+    def same_footprint?(ring, floor_ring, tolerance = 1.0)
+      bounds = ring_bounds(ring)
+      other = ring_bounds(floor_ring)
+      bounds.each_with_index.all? { |value, i| (value - other[i]).abs <= tolerance }
     end
 
     def polygon_area(pts)

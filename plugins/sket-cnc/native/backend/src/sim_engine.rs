@@ -61,7 +61,14 @@ pub fn tool_z_offset(tool: &ToolSpec, radial_dist_mm: f64) -> Option<f64> {
         "end_mill" | "compression" | "down_cut" | "forstner" | "surfacing" | "keyhole" => Some(0.0),
         "ball_nose" => Some(radius - (radius * radius - r * r).max(0.0).sqrt()),
         "tapered_ball" => {
-            let t = cone_half_tan(tool)?;
+            // Tapered ball noses use a shallow side angle (about 5.26 deg on
+            // the furniture T12), not the V-bit angle clamp of 15..150 deg.
+            let angle = if tool.v_angle_deg.is_finite() && tool.v_angle_deg > 0.0 {
+                tool.v_angle_deg
+            } else {
+                5.26
+            };
+            let t = (angle.clamp(0.5, 45.0).to_radians()).tan();
             match tip_radius(tool, radius) {
                 None => Some(r / t),
                 Some(tip) if r <= tip => {
@@ -75,13 +82,17 @@ pub fn tool_z_offset(tool: &ToolSpec, radial_dist_mm: f64) -> Option<f64> {
             Some(r / t)
         }
         "drill" => {
-            let t = (59.0_f64.to_radians() * 0.5).tan();
+            // 118 deg included angle => 59 deg half angle (not 59/2).
+            let t = 59.0_f64.to_radians().tan();
             Some(r / t)
         }
         "roundover" => {
             let tip = tip_radius(tool, radius)?;
-            let r = r.min(tip);
-            Some(tip - (tip * tip - r * r).max(0.0).sqrt())
+            if r <= tip {
+                Some(tip - (tip * tip - r * r).max(0.0).sqrt())
+            } else {
+                Some(tip + (r - tip))
+            }
         }
         _ => Some(0.0),
     }
@@ -164,13 +175,22 @@ pub fn simulate_sheet(
         1
     };
 
-    let thickness_mm = sheet
+    let thickness_from_parts = sheet
         .pieces
         .iter()
         .map(|p| p.thickness_mm)
-        .fold(18.0f64, |acc, t| {
-            if t.is_finite() && t > 0.0 { acc.max(t) } else { acc }
-        });
+        .filter(|t| t.is_finite() && *t > 0.0)
+        .fold(None::<f64>, |acc, t| Some(acc.map_or(t, |v| v.max(t))));
+    let thickness_mm = thickness_from_parts.unwrap_or_else(|| {
+        // No pieces on this sheet: derive stock depth from the cut path itself
+        // instead of assuming 18 mm.
+        toolpaths
+            .iter()
+            .filter(|p| p.sheet_index == sheet.sheet_index)
+            .flat_map(|p| p.segments.iter())
+            .map(|s| s.from[2].abs().max(s.to[2].abs()))
+            .fold(1.0f64, f64::max)
+    });
     let mut depths = vec![0.0f64; grid_w * grid_h];
     let mut collisions = Vec::new();
 
@@ -275,9 +295,19 @@ pub fn simulate_sheet(
                         }
                         let idx = (gy as usize) * grid_w + (gx as usize);
                         if is_rapid {
-                            if pz < depths[idx] - 0.05 {
-                                rapid_hit = true;
-                                rapid_pos = [px, py, pz];
+                            // A retract only raises Z; it cannot gouge stock the cutter just cleared.
+                            // For other rapids compare the cutting edge, not the tool tip: a non-flat
+                            // bit touches stock at pz + tool_z_offset(d), so ignore cells outside
+                            // the cutter footprint and apply the local offset before comparing.
+                            let pure_retract = seg.to[2] > seg.from[2] && len_xy < 1e-4;
+                            if !pure_retract && d <= tool_rad {
+                                let off = tool
+                                    .and_then(|tl| tool_z_offset(tl, d))
+                                    .unwrap_or(0.0);
+                                if pz + off < depths[idx] - 0.05 {
+                                    rapid_hit = true;
+                                    rapid_pos = [px, py, pz];
+                                }
                             }
                         } else if pz < 0.0 {
                             let off = tool
@@ -405,7 +435,11 @@ mod tests {
         assert_eq!(tool_z_offset(&ball, 6.0), Some(6.0));
         assert!((tool_z_offset(&vbit, 6.0).unwrap() - 6.0).abs() < 1e-9);
         let drill_tip = tool_z_offset(&drill, 6.0).unwrap();
-        assert!((drill_tip - 6.0 / 29.5_f64.to_radians().tan()).abs() < 1e-9);
+        assert!((drill_tip - 6.0 / 59.0_f64.to_radians().tan()).abs() < 1e-9);
+        let shallow_taper = tool("t1", "tapered_ball", 12.0, 5.26, r#","tip_radius_mm":1.0"#);
+        let shallow = tool_z_offset(&shallow_taper, 5.0).unwrap();
+        assert!((shallow - (1.0 + 4.0 / 5.26_f64.to_radians().tan())).abs() < 1e-6);
+        assert!((tool_z_offset(&round, 5.0).unwrap() - 5.0).abs() < 1e-9);
         assert!((tool_z_offset(&round, 3.0).unwrap() - 3.0).abs() < 1e-9);
         assert!((tool_z_offset(&taper, 2.0).unwrap() - 2.0).abs() < 1e-9);
         assert!((tool_z_offset(&taper, 4.0).unwrap() - 4.0).abs() < 1e-9);
@@ -433,6 +467,64 @@ mod tests {
             .expect("rapid through machined material must be reported");
         assert_eq!(hit.severity, "error");
         assert_eq!(hit.seg_index, 1);
+    }
+
+    #[test]
+    fn test_sim_rapid_retract_of_non_flat_tool_is_not_a_collision() {
+        // Regression AUD-04: a ball nose / V-bit / drill retracting vertically used to
+        // report rapid_collision on every lift because the check compared the tip Z with
+        // the depth map instead of the local cutting-edge Z.
+        let sh = sheet(100.0, 100.0, 18.0);
+        let cell = 100.0 / 64.0;
+        let center = 32.5 * cell;
+        for (id, tool_type, v_angle) in [
+            ("ball", "ball_nose", 90.0),
+            ("vbit", "v_bit", 90.0),
+            ("drill", "drill", 118.0),
+        ] {
+            let tl = tool(id, tool_type, 12.0, v_angle, "");
+            let p = pass(vec![
+                seg([center, center, -6.0], [center, center, -6.0], "cut"),
+                // Lift from the same spot the cut ended at. Neighboring cells were
+                // carved to pz + off, so comparing raw pz there is a false positive.
+                // The tiny XY move keeps this out of the pure-retract exemption so
+                // the regression exercises the local tool_z_offset comparison.
+                seg([center, center, -6.0], [center + 0.02, center, 5.0], "rapid"),
+            ]);
+            let report = simulate_sheet(&sh, "top", &[p], &[tl]);
+            assert!(
+                report.collisions.iter().all(|c| c.kind != "rapid_collision"),
+                "{tool_type} retract was falsely flagged: {:?}",
+                report.collisions
+            );
+        }
+    }
+
+    #[test]
+    fn test_sim_still_detects_real_rapid_into_stock() {
+        let sh = sheet(100.0, 100.0, 18.0);
+        let tl = tool("t1", "ball_nose", 12.0, 90.0, "");
+        // Vertical plunge into untouched stock must still be an error.
+        let down = pass(vec![seg([20.0, 20.0, 2.0], [20.0, 20.0, -6.0], "rapid")]);
+        let report = simulate_sheet(&sh, "top", &[down], &[tl.clone()]);
+        let hit = report
+            .collisions
+            .iter()
+            .find(|c| c.kind == "rapid_collision")
+            .expect("rapid plunge into solid stock must be reported");
+        assert_eq!(hit.severity, "error");
+
+        // Horizontal rapid below the surface of solid stock must also be an error.
+        let sideways = pass(vec![seg(
+            [20.0, 20.0, -6.0],
+            [30.0, 20.0, -6.0],
+            "rapid",
+        )]);
+        let report = simulate_sheet(&sh, "top", &[sideways], &[tl.clone()]);
+        assert!(
+            report.collisions.iter().any(|c| c.kind == "rapid_collision"),
+            "horizontal rapid through solid stock must be reported"
+        );
     }
 
     #[test]

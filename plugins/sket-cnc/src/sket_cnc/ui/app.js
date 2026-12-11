@@ -20,7 +20,8 @@
     toolPreview: null,
     miniPreviews: new Map(),
     simPlayer: null,
-    simPlaying: false
+    simPlaying: false,
+    simCollisions: []
   };
 
   const TOOL_TYPES = {
@@ -78,6 +79,82 @@
     return Number.isFinite(n) ? n : (fallback || 0);
   }
 
+  function isSafetyError(item) {
+    return !!(item && String(item.level).toLowerCase() === 'error');
+  }
+
+  function hasSafetyError(res) {
+    return !!(res && Array.isArray(res.safety_checks) && res.safety_checks.some(isSafetyError));
+  }
+
+  function normalizeCollision(c) {
+    if (!c || typeof c !== 'object') return null;
+    const raw = firstValue(c.position_mm, c.position, c.pos, c.xyz, null);
+    let pos = [];
+    if (Array.isArray(raw)) pos = raw.map((v) => numeric(v, 0));
+    else if (raw && typeof raw === 'object') {
+      pos = [firstValue(raw.x, raw[0], 0), firstValue(raw.y, raw[1], 0), firstValue(raw.z, raw[2], 0)];
+    }
+    return {
+      pos,
+      segIndex: Math.max(0, Math.round(numeric(firstValue(c.seg_index, c.segIndex, c.segment_index, 0), 0))),
+      kind: String(firstValue(c.code, c.kind, c.type, 'collision')),
+      message: String(firstValue(c.message, '')),
+      raw: c
+    };
+  }
+
+  function collectCollisions(res) {
+    const out = [];
+    const cam = res || {};
+    (Array.isArray(cam.sim_reports) ? cam.sim_reports : []).forEach((report) => {
+      (Array.isArray(report && report.collisions) ? report.collisions : []).forEach((c) => {
+        const n = normalizeCollision(c);
+        if (n) out.push(n);
+      });
+      if (report && firstValue(report.position_mm, report.position, report.pos, null) != null) {
+        const n = normalizeCollision(report);
+        if (n) out.push(n);
+      }
+    });
+    (Array.isArray(cam.collisions) ? cam.collisions : []).forEach((c) => {
+      const n = normalizeCollision(c);
+      if (n) out.push(n);
+    });
+    (Array.isArray(cam.toolpaths) ? cam.toolpaths : []).forEach((tp) => {
+      (Array.isArray(tp && tp.segments) ? tp.segments : []).forEach((seg) => {
+        if (seg && (seg.move_kind === 'collision' || seg.kind === 'collision')) {
+          const n = normalizeCollision({
+            position_mm: firstValue(seg.to, seg.from, seg.position_mm, null),
+            seg_index: firstValue(seg.seg_index, seg.segIndex, 0),
+            code: 'collision'
+          });
+          if (n) out.push(n);
+        }
+      });
+    });
+    return out;
+  }
+
+  function syncCollisionButton(collisions) {
+    const seen = new Set();
+    const unique = [];
+    (collisions || []).forEach((c) => {
+      if (!c || !c.pos || c.pos.length < 3) return;
+      const key = `${c.segIndex}|${c.pos.map((v) => Math.round(numeric(v, 0) * 10)).join(',')}|${c.kind}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      unique.push(c);
+    });
+    state.simCollisions = unique;
+    const btn = el('sim-collision-btn');
+    if (btn) {
+      btn.textContent = `Lompat Tabrakan (${unique.length})`;
+      btn.disabled = unique.length === 0;
+    }
+    return unique;
+  }
+
   function setNotice(text, isError) {
     const node = el('notice');
     node.textContent = text;
@@ -126,10 +203,11 @@
       if (btn) btn.disabled = busy;
     });
     if (!busy) {
+      const blocked = hasSafetyError(state.camResult);
       el('nest-btn').disabled = state.parts.length === 0;
-      el('export-dxf-btn').disabled = !(state.nestResult && state.nestResult.dxf_content) && !(state.camResult && state.camResult.dxf_content);
-      el('preview-su-btn').disabled = !state.camResult;
-      el('save-gcode-btn').disabled = !state.camResult;
+      el('export-dxf-btn').disabled = blocked || (!(state.nestResult && state.nestResult.dxf_content) && !(state.camResult && state.camResult.dxf_content));
+      el('preview-su-btn').disabled = blocked || !state.camResult;
+      el('save-gcode-btn').disabled = blocked || !state.camResult;
     }
     updatePrimaryAction();
   }
@@ -206,7 +284,7 @@
       btn.textContent = 'Simpan kode mesin';
       btn.dataset.step = 'export_gcode';
     }
-    btn.disabled = state.busy;
+    btn.disabled = state.busy || (btn.dataset.step === 'export_gcode' && hasSafetyError(state.camResult));
   }
 
   function sheetConfig() {
@@ -386,10 +464,12 @@
       if (Array.prototype.some.call(sel.options, (o) => o.value === prev)) sel.value = prev;
       else if (Array.prototype.some.call(sel.options, (o) => o.value === fallbackId)) sel.value = fallbackId;
     };
-    fillSelect('ops-tool-id', (t) => t.tool_type === 'end_mill', 'endmill_6');
+    const PROFILE_TOOLS = ['end_mill', 'compression', 'down_cut', 'surfacing'];
+    const FINISH_TOOLS = ['ball_nose', 'tapered_ball', 'end_mill'];
+    fillSelect('ops-tool-id', (t) => PROFILE_TOOLS.indexOf(t.tool_type) >= 0, 'endmill_6');
     fillSelect('vcarve-tool-id', (t) => t.tool_type === 'v_bit', 'vbit_90_12');
-    fillSelect('s3d-rough-tool', (t) => t.tool_type === 'end_mill', 'endmill_6');
-    fillSelect('s3d-finish-tool', (t) => t.tool_type === 'ball_nose' || t.tool_type === 'end_mill', 'ball_6');
+    fillSelect('s3d-rough-tool', (t) => PROFILE_TOOLS.indexOf(t.tool_type) >= 0, 'endmill_6');
+    fillSelect('s3d-finish-tool', (t) => FINISH_TOOLS.indexOf(t.tool_type) >= 0, 'ball_6');
     updateMiniPreviews();
   }
 
@@ -444,9 +524,30 @@
     }
   }
 
+  function nextToolNumber(excludeId) {
+    return state.tools.reduce((max, t) => {
+      if (excludeId && t.id === excludeId) return max;
+      return Math.max(max, Math.round(numeric(t.number, 0)));
+    }, 0) + 1;
+  }
+
+  function clampedToolNumber(excludeId) {
+    return Math.max(1, Math.min(99, nextToolNumber(excludeId)));
+  }
+
+  function uniqueToolId() {
+    let id = '';
+    do {
+      id = `custom_${Date.now().toString(36)}_${state.seq++}`;
+    } while (state.tools.some((t) => t.id === id));
+    return id;
+  }
+
   function toolFromForm() {
-    return {
-      id: el('tool-id').value || state.selectedToolId,
+    const formId = el('tool-id').value || state.selectedToolId;
+    const existing = state.tools.find((t) => t.id === formId);
+    const tool = {
+      id: formId || uniqueToolId(),
       number: parseNum('tool-number', 1, 1, 99),
       name: el('tool-name').value.trim(),
       tool_type: el('tool-type').value,
@@ -462,6 +563,8 @@
       plunge_rate_mm_min: parseNum('tool-plunge', 350, 1),
       spindle_rpm: parseNum('tool-rpm', 15000, 1)
     };
+    if (existing && existing.flutes !== undefined) tool.flutes = existing.flutes;
+    return tool;
   }
 
   function updateToolPreview() {
@@ -537,7 +640,7 @@
   function resetToolForm() {
     el('tool-form-title').textContent = 'Tambah Mata Pisau Baru';
     el('tool-id').value = '';
-    el('tool-number').value = state.tools.length + 1;
+    el('tool-number').value = String(clampedToolNumber());
     el('tool-name').value = '';
     el('tool-type').value = 'end_mill';
     el('tool-dia').value = 4;
@@ -657,18 +760,15 @@
     replaceOptions(el('sim-focus-part-select'), [['sheet', '1 Lembar Penuh (Zoom Jauh)']].concat(parts));
 
     const toolpaths = cam.toolpaths || [];
+    const prevOp = el('sim-op-select').value;
     replaceOptions(el('sim-op-select'), [['', 'Semua operasi']].concat(toolpaths.map((tp, i) => [
       tp.id != null ? String(tp.id) : `pass_${i}`, tp.label || tp.operation || `Operasi ${i + 1}`
     ])));
+    if (prevOp && Array.prototype.some.call(el('sim-op-select').options, (o) => o.value === prevOp)) {
+      el('sim-op-select').value = prevOp;
+    }
 
-    let collisions = 0;
-    toolpaths.forEach((tp) => {
-      (tp.segments || []).forEach((seg) => {
-        if (seg.move_kind === 'collision' || seg.kind === 'collision') collisions++;
-      });
-    });
-    el('sim-collision-btn').textContent = `Lompat Tabrakan (${collisions})`;
-    el('sim-collision-btn').disabled = collisions === 0;
+    syncCollisionButton(collectCollisions(cam).concat(state.simCollisions));
     el('sim-state-box').hidden = sheets.length > 0;
     if (sheets.length) el('sim-state-box').textContent = '';
     else el('sim-state-box').textContent = 'Belum ada hasil simulasi untuk lembaran ini.';
@@ -693,7 +793,15 @@
       tool = found ? `T${found.number} ${found.name}` : `Ø${numeric(seg.tool.diameter_mm, 0).toFixed(1)} mm`;
     }
     if (tool === undefined) tool = '—';
-    const toolName = tool && typeof tool === 'object' ? (tool.name || tool.label || '—') : tool;
+    let toolName = tool && typeof tool === 'object' ? (tool.name || tool.label || '—') : String(tool);
+    if (tool && typeof tool === 'object' && tool.number) toolName = `T${tool.number} ${toolName}`;
+    const segIndex = firstValue(hud.currentSegIndex, hud.segmentIndex, hud.activeIndex, NaN);
+    const totalSeg = numeric(firstValue(hud.totalSegments, state.camResult && state.camResult.summary && state.camResult.summary.total_segments, 0), 0);
+    if (Number.isFinite(segIndex) && totalSeg > 0) toolName += ` · S${Math.round(segIndex) + 1}/${totalSeg}`;
+    const hudCollisions = (Array.isArray(hud.collisions) ? hud.collisions : []).map(normalizeCollision).filter(Boolean);
+    if (hudCollisions.length || state.simCollisions.length) {
+      syncCollisionButton(state.simCollisions.concat(hudCollisions));
+    }
     const pct = firstValue(hud.percent, hud.progress, hud.pct);
     const progress = pct !== undefined ? Math.max(0, Math.min(100, numeric(pct, 0))) / 100 : 0;
     const estimate = firstValue(
@@ -717,8 +825,11 @@
 
   function loadSim() {
     if (!state.simPlayer || !state.camResult) return;
+    state.simCollisions = [];
     const side = el('sim-side-select').value;
     const opts = {
+      tools: state.tools,
+      material: el('material-select').value,
       sheetIndex: parseNum('sim-sheet-select', 0, 0, 999),
       side,
       focusPartId: el('sim-focus-part-select').value || 'sheet',
@@ -729,6 +840,7 @@
     } catch (err) {
       el('sim-state-box').hidden = false;
       el('sim-state-box').textContent = `Simulasi tidak dapat dimuat: ${err.message}`;
+      syncCollisionButton([]);
       return;
     }
     el('sim-scrubber').value = '0';
@@ -745,11 +857,53 @@
     el('sim-viewport-wrap').hidden = !sim;
   }
 
+  function syncSimMode() {
+    const player = state.simPlayer;
+    const hudBefore = player && typeof player.getState === 'function' ? player.getState() : null;
+    if (state.camResult && (!hudBefore || !hudBefore.ready)) loadSim();
+    const hud = player && typeof player.getState === 'function' ? player.getState() : hudBefore;
+
+    const canvas = el('sim-canvas');
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(1, Math.round(rect.width || canvas.clientWidth || canvas.width));
+    const h = Math.max(1, Math.round(rect.height || canvas.clientHeight || canvas.height));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+
+    let engine = firstValue(hud && hud.engine, hud && hud.rendererMode, hud && hud.mode);
+    if (!engine && hud && hud.ready) {
+      try {
+        engine = canvas.getContext('webgl') || canvas.getContext('experimental-webgl') ? 'WebGL 3D Solid' : 'Canvas 2D';
+      } catch (err) { engine = 'Canvas 2D'; }
+    }
+    el('hud-engine').textContent = engine ? String(engine) : 'Simulasi belum dimuat';
+    if (hud && numeric(hud.speed, 0) > 0) {
+      const speed = numeric(hud.speed, 1);
+      const options = Array.prototype.slice.call(el('sim-speed').options);
+      const nearest = options.reduce((best, opt) => (
+        Math.abs(Number(opt.value) - speed) < Math.abs(Number(best.value) - speed) ? opt : best
+      ), options[0]);
+      if (nearest) el('sim-speed').value = nearest.value;
+    }
+    populateSimControls();
+    if (player) {
+      try { player.setCameraPreset(firstValue(hud && hud.camera && hud.camera.preset, 'iso')); } catch (err) { /* ignore */ }
+    }
+    updateSimHud(hud);
+  }
+
   function renderCamResult(res) {
     state.camResult = res;
-    el('preview-su-btn').disabled = false;
-    el('save-gcode-btn').disabled = false;
-    el('export-dxf-btn').disabled = !res.dxf_content;
+    const blocked = hasSafetyError(res);
+    el('preview-su-btn').disabled = blocked;
+    el('save-gcode-btn').disabled = blocked;
+    el('export-dxf-btn').disabled = blocked || !res.dxf_content;
+    if (blocked) {
+      const messages = (res.safety_checks || []).filter(isSafetyError).map((c) => c.message || c.code || 'kesalahan keamanan');
+      setNotice(`Ekspor kode mesin ditahan: ${messages.slice(0, 2).join('; ')}. Perbaiki sebelum mengekspor.`, true);
+    }
 
     const sum = res.summary || {};
     const sim = res.simulation || {};
@@ -793,8 +947,7 @@
     el('safety-list').replaceChildren();
     el('gcode-sample').textContent = 'Belum ada keluaran.';
     el('preview-su-btn').textContent = 'Pratinjau di SketchUp';
-    el('sim-collision-btn').textContent = 'Lompat Tabrakan (0)';
-    el('sim-collision-btn').disabled = true;
+    syncCollisionButton([]);
     el('sim-state-box').hidden = false;
     el('sim-state-box').textContent = 'Pindai papan, lalu hitung jalur potong untuk memulai simulasi 3D.';
     state.camViewMode = 'paths';
@@ -854,7 +1007,9 @@
     });
     renderCamResult(res);
     switchView('output');
-    setNotice(`Jalur CNC siap (${res.summary.total_operations} operasi, estimasi ${res.summary.estimated_minutes} menit).`, false);
+    if (!hasSafetyError(res)) {
+      setNotice(`Jalur CNC siap (${res.summary.total_operations} operasi, estimasi ${res.summary.estimated_minutes} menit).`, false);
+    }
   }
 
   async function saveTools() {
@@ -876,6 +1031,10 @@
   }
 
   async function exportGcode() {
+    if (hasSafetyError(state.camResult)) {
+      setNotice('Ekspor kode mesin ditahan karena pemeriksaan keamanan bermasalah.', true);
+      return;
+    }
     const files = state.camResult ? state.camResult.gcode_files : [];
     const res = await callHost('export_gcode', { gcode_files: files });
     if (!res.cancelled && res.files) {
@@ -1004,6 +1163,7 @@
       state.camViewMode = 'sim';
       syncCamMode();
       drawCamPreview();
+      syncSimMode();
     });
 
     el('preview-su-btn').addEventListener('click', () => runGuarded(async () => {
@@ -1026,7 +1186,12 @@
       }
       const idx = state.tools.findIndex((t) => t.id === tool.id);
       if (idx >= 0) state.tools[idx] = tool;
-      else state.tools.push(tool);
+      else {
+        if (state.tools.some((t) => Number(t.number) === Number(tool.number))) {
+          tool.number = clampedToolNumber();
+        }
+        state.tools.push(tool);
+      }
       state.selectedToolId = tool.id;
       renderTools();
       updateToolPreview();

@@ -69,6 +69,7 @@ module BimaPlugin_sket_cnc
             parts = resolve_parts(model, args)
             lib = ToolLibrary.load(model)
             tools = args['tools'].is_a?(Array) && !args['tools'].empty? ? args['tools'] : lib['tools']
+            tools = ToolLibrary.validate_tools!(tools) unless tools.empty?
             Backend.run_sync({
               'operation' => 'generate_cam',
               'parts' => parts,
@@ -85,19 +86,9 @@ module BimaPlugin_sket_cnc
               'project_name' => ModelScanner.model_label(model)
             })
           end,
-          tool('export_files', 'Tulis berkas DXF atau kode mesin CNC ke disk.',
-               kind: 'dxf atau gcode.',
-               path: 'Path berkas tujuan.',
-               dxf_content: 'Isi DXF (jika kind=dxf).',
-               gcode_files: 'Array keluaran gcode_files (jika kind=gcode).') do |_model, args|
-            case args['kind'].to_s
-            when 'dxf'
-              Exporter.export_dxf(path: args.fetch('path'), dxf_content: args.fetch('dxf_content'))
-            when 'gcode'
-              Exporter.export_gcode(base_path: args.fetch('path'), gcode_files: args.fetch('gcode_files'))
-            else
-              raise ArgumentError, 'Parameter kind harus dxf atau gcode.'
-            end
+          tool('export_files', 'Tulis hasil hitungan DXF atau kode mesin CNC ke disk yang dipilih pengguna.',
+               kind: 'dxf atau gcode.') do |_model, args|
+            export_files(args)
           end,
           tool('toggle_preview', 'Tampilkan atau bersihkan pratinjau jalur pisau di jendela SketchUp.',
                writes_model: true,
@@ -116,6 +107,48 @@ module BimaPlugin_sket_cnc
       queue.reject! { |pending| pending.is_a?(Hash) && pending[:id] == spec[:id] }
       queue << spec
       Luciansvon::SketchUpMcp::Registry.flush_queue if defined?(Luciansvon::SketchUpMcp::Registry)
+    end
+
+    # Ekspor tidak pernah menerima path/konten dari pemanggil: keduanya berasal
+    # dari hasil hitungan terakhir dan dialog UI.savepanel.
+    def export_files(args)
+      case args['kind'].to_s
+      when 'dxf'
+        dxf = DialogController.last_nest&.dig('dxf_content') || DialogController.last_cam&.dig('dxf_content')
+        raise ArgumentError, 'Tata papan terlebih dahulu sebelum menyimpan DXF.' if dxf.to_s.strip.empty?
+
+        path = savepanel_path('Simpan Berkas DXF CNC', 'sket_cnc_lembaran.dxf')
+        return { 'cancelled' => true } unless path
+
+        Exporter.export_dxf(path: path, dxf_content: dxf)
+      when 'gcode'
+        cam = DialogController.last_cam
+        blockers = DialogController.safety_errors(cam)
+        unless blockers.empty?
+          detail = blockers.filter_map { |item| item['message'].to_s }.reject(&:empty?).uniq.first(3).join('; ')
+          suffix = detail.empty? ? '' : " (#{detail})"
+          raise ArgumentError, "Ekspor kode mesin ditolak: pemeriksaan keamanan CAM berlevel error#{suffix}. Perbaiki model/setelan lalu hitung ulang CAM."
+        end
+
+        files = cam.is_a?(Hash) ? cam['gcode_files'] : nil
+        raise ArgumentError, 'Belum ada kode mesin CNC yang dihitung.' unless files.is_a?(Array) && !files.empty?
+
+        first_hint = files[0].is_a?(Hash) ? files[0]['filename_hint'].to_s : ''
+        first_hint = 'sket_cnc.nc' if first_hint.strip.empty? || File.extname(first_hint).empty?
+        path = savepanel_path('Simpan Kode Mesin CNC', first_hint)
+        return { 'cancelled' => true } unless path
+
+        Exporter.export_gcode(base_path: path, gcode_files: files)
+      else
+        raise ArgumentError, 'Parameter kind harus dxf atau gcode.'
+      end
+    end
+
+    def savepanel_path(title, default_name)
+      return nil unless defined?(UI) && UI.respond_to?(:savepanel)
+
+      chosen = UI.savepanel(title, '', default_name)
+      chosen.is_a?(String) && !chosen.strip.empty? ? chosen : nil
     end
 
     def resolve_parts(model, args)

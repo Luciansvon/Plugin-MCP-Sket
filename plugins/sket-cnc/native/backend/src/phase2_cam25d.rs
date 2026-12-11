@@ -388,9 +388,11 @@ pub fn effective_tool(tools: &[ToolSpec], tool_id: &str, material_id: &str) -> T
 }
 
 pub fn z_passes(total_depth: f64, pass_depth: f64) -> Vec<f64> {
-    let depth = total_depth.max(0.1);
-    let step = pass_depth.max(0.25);
-    let count = (depth / step).ceil().max(1.0) as usize;
+    // Cap the pass count: an unbounded depth/step ratio used to allocate an
+    // arbitrarily large segment list (OOM on malformed payloads).
+    let depth = total_depth.max(0.1).min(100_000.0);
+    let step = pass_depth.max(0.25).min(100_000.0);
+    let count = ((depth / step).ceil().max(1.0) as usize).clamp(1, 4096);
     (1..=count)
         .map(|i| -((depth * (i as f64) / (count as f64)).min(depth)))
         .collect()
@@ -405,6 +407,7 @@ pub fn build_profile_segments(
     tab_count: usize,
     tab_width: f64,
     tab_height: f64,
+    overcut_mm: f64,
 ) -> Vec<ToolpathSegment> {
     if closed_poly.len() < 3 {
         return Vec::new();
@@ -412,24 +415,60 @@ pub fn build_profile_segments(
     let passes = z_passes(total_depth, tool.pass_depth_mm);
     let mut segs = Vec::new();
 
-    // Compute perimeter & tab intervals along perimeter for the final pass
     let n = closed_poly.len();
     let mut edge_lens = Vec::with_capacity(n);
+    let mut edge_start_s = Vec::with_capacity(n);
     let mut perim = 0.0;
     for i in 0..n {
         let l = dist(closed_poly[i], closed_poly[(i + 1) % n]);
+        if !l.is_finite() {
+            return Vec::new();
+        }
+        edge_start_s.push(perim);
         edge_lens.push(l);
         perim += l;
     }
+    if !perim.is_finite() || perim <= 1e-3 {
+        return Vec::new();
+    }
 
-    let tab_intervals: Vec<(f64, f64)> = if tab_count > 0 && tab_width > 0.5 && perim > tab_width * 2.0 {
-        let step = perim / (tab_count as f64);
-        (0..tab_count)
+    // The cutter centre must skirt the tab by its radius on each side: the
+    // material left standing is tab_width wide, not tab_width + tool diameter.
+    let gap = if tab_width.is_finite() && tab_width > 0.5 {
+        tab_width + tool.diameter_mm.max(0.0)
+    } else {
+        0.0
+    };
+    let depth = total_depth.max(0.0);
+    let overcut = overcut_mm.max(0.0).min(depth);
+    let stock_depth = (depth - overcut).max(0.0);
+    let tab_h = tab_height.max(0.0).min(stock_depth);
+    // Clamp against overcut: tab height is measured from the stock underside,
+    // not from the deepest (overcut) toolpath Z.
+    let tab_z = (-(stock_depth) + tab_h).min(0.0).max(-depth);
+    let tabs_on = tab_count > 0 && gap > 0.0 && tab_h > 0.05 && perim > gap * 2.0;
+
+    let tab_intervals: Vec<(f64, f64)> = if tabs_on {
+        let count = tab_count.min(512);
+        let step = perim / (count as f64);
+        let mut raw: Vec<(f64, f64)> = (0..count)
             .map(|k| {
                 let c = (k as f64 + 0.5) * step;
-                ((c - tab_width * 0.5).max(0.0), (c + tab_width * 0.5).min(perim))
+                ((c - gap * 0.5).max(0.0), (c + gap * 0.5).min(perim))
             })
-            .collect()
+            .collect();
+        raw.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut merged: Vec<(f64, f64)> = Vec::with_capacity(raw.len());
+        for (ts, te) in raw {
+            if let Some(last) = merged.last_mut() {
+                if ts <= last.1 + 1e-6 {
+                    last.1 = last.1.max(te);
+                    continue;
+                }
+            }
+            merged.push((ts, te));
+        }
+        merged
     } else {
         Vec::new()
     };
@@ -445,9 +484,16 @@ pub fn build_profile_segments(
     let mut prev_z: f64 = 0.5;
     for (p_idx, &z_target) in passes.iter().enumerate() {
         let is_final = p_idx + 1 == passes.len();
-        let tab_z = (-total_depth + tab_height).min(0.0);
+        let intervals: &[(f64, f64)] = if is_final {
+            tab_intervals.as_slice()
+        } else {
+            &[]
+        };
 
-        // Ramp entry on first edge if ramp_len > 1
+        // Lead-in. A ramp consumes the first part of edge 0, so start the
+        // perimeter walk at the ramp exit instead of skipping that edge.
+        let mut cur_pt = start;
+        let mut s_cursor = 0.0;
         let e0_len = edge_lens[0].max(1e-3);
         let p1 = closed_poly[1];
         if ramp_len > 1.0 && e0_len > 2.0 {
@@ -460,12 +506,8 @@ pub fn build_profile_segments(
                 move_kind: "ramp".to_string(),
                 feed_mm_min: tool.plunge_rate_mm_min.max(tool.feed_rate_mm_min * 0.6),
             });
-            segs.push(ToolpathSegment {
-                from: [rx, ry, z_target],
-                to: [p1[0], p1[1], z_target],
-                move_kind: "cut".to_string(),
-                feed_mm_min: tool.feed_rate_mm_min,
-            });
+            cur_pt = [rx, ry];
+            s_cursor = ramp_frac * e0_len;
         } else {
             segs.push(ToolpathSegment {
                 from: [start[0], start[1], prev_z.min(1.5)],
@@ -473,85 +515,103 @@ pub fn build_profile_segments(
                 move_kind: "plunge".to_string(),
                 feed_mm_min: tool.plunge_rate_mm_min,
             });
-            segs.push(ToolpathSegment {
-                from: [start[0], start[1], z_target],
-                to: [p1[0], p1[1], z_target],
-                move_kind: "cut".to_string(),
-                feed_mm_min: tool.feed_rate_mm_min,
-            });
         }
 
-        let mut acc_s = e0_len;
-        for i in 1..n {
+        // Walk every edge including edge 0. Tab state survives vertices so a
+        // tab straddling a corner is not raised/lowered twice at the vertex.
+        let mut iv = 0usize;
+        let mut in_tab = false;
+        for i in 0..n {
             let a = closed_poly[i];
             let b = closed_poly[(i + 1) % n];
             let elen = edge_lens[i];
             if elen <= 1e-5 {
                 continue;
             }
-            if is_final && !tab_intervals.is_empty() {
-                let s0 = acc_s;
-                let s1 = acc_s + elen;
-                let mut cur_s = s0;
-                let mut cur_pt = a;
-                for &(ts, te) in &tab_intervals {
-                    if te <= s0 || ts >= s1 {
-                        continue;
-                    }
-                    let cut_start = ts.max(s0);
-                    let cut_end = te.min(s1);
-                    if cut_start > cur_s + 1e-3 {
-                        let f = (cut_start - s0) / elen;
-                        let mid = [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+            let s0 = edge_start_s[i];
+            let s1 = s0 + elen;
+            let walk_from = s0.max(s_cursor);
+            let point_at = |s: f64| -> [f64; 2] {
+                let f = ((s - s0) / elen).clamp(0.0, 1.0);
+                [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]
+            };
+
+            let mut j = iv;
+            while j < intervals.len() {
+                let (ts, te) = intervals[j];
+                if te <= walk_from + 1e-6 {
+                    j += 1;
+                    continue;
+                }
+                if ts >= s1 - 1e-6 {
+                    break;
+                }
+                let enter = ts.max(walk_from);
+                if !in_tab {
+                    if enter > walk_from + 1e-6 {
+                        let p = point_at(enter);
                         segs.push(ToolpathSegment {
                             from: [cur_pt[0], cur_pt[1], z_target],
-                            to: [mid[0], mid[1], z_target],
+                            to: [p[0], p[1], z_target],
                             move_kind: "cut".to_string(),
                             feed_mm_min: tool.feed_rate_mm_min,
                         });
-                        cur_pt = mid;
+                        cur_pt = p;
                     }
-                    // Raise over tab
-                    let f_end = (cut_end - s0) / elen;
-                    let tab_end_pt = [a[0] + (b[0] - a[0]) * f_end, a[1] + (b[1] - a[1]) * f_end];
                     segs.push(ToolpathSegment {
                         from: [cur_pt[0], cur_pt[1], z_target],
                         to: [cur_pt[0], cur_pt[1], tab_z],
                         move_kind: "tab".to_string(),
                         feed_mm_min: tool.feed_rate_mm_min,
                     });
+                    in_tab = true;
+                }
+                if te <= s1 + 1e-6 {
+                    let leave = te.max(walk_from);
+                    if leave > enter + 1e-6 {
+                        let p = point_at(leave);
+                        segs.push(ToolpathSegment {
+                            from: [cur_pt[0], cur_pt[1], tab_z],
+                            to: [p[0], p[1], tab_z],
+                            move_kind: "tab".to_string(),
+                            feed_mm_min: tool.feed_rate_mm_min,
+                        });
+                        cur_pt = p;
+                    }
                     segs.push(ToolpathSegment {
                         from: [cur_pt[0], cur_pt[1], tab_z],
-                        to: [tab_end_pt[0], tab_end_pt[1], tab_z],
-                        move_kind: "tab".to_string(),
-                        feed_mm_min: tool.feed_rate_mm_min,
-                    });
-                    segs.push(ToolpathSegment {
-                        from: [tab_end_pt[0], tab_end_pt[1], tab_z],
-                        to: [tab_end_pt[0], tab_end_pt[1], z_target],
+                        to: [cur_pt[0], cur_pt[1], z_target],
                         move_kind: "tab".to_string(),
                         feed_mm_min: tool.plunge_rate_mm_min,
                     });
-                    cur_pt = tab_end_pt;
-                    cur_s = cut_end;
+                    in_tab = false;
+                    iv = j + 1;
+                    j += 1;
+                } else {
+                    // Tab continues past this vertex: traverse to it at tab Z.
+                    if dist(cur_pt, b) > 1e-6 {
+                        segs.push(ToolpathSegment {
+                            from: [cur_pt[0], cur_pt[1], tab_z],
+                            to: [b[0], b[1], tab_z],
+                            move_kind: "tab".to_string(),
+                            feed_mm_min: tool.feed_rate_mm_min,
+                        });
+                        cur_pt = b;
+                    }
+                    break;
                 }
-                if cur_s < s1 - 1e-3 {
-                    segs.push(ToolpathSegment {
-                        from: [cur_pt[0], cur_pt[1], z_target],
-                        to: [b[0], b[1], z_target],
-                        move_kind: "cut".to_string(),
-                        feed_mm_min: tool.feed_rate_mm_min,
-                    });
-                }
-            } else {
+            }
+            if dist(cur_pt, b) > 1e-6 {
+                let z = if in_tab { tab_z } else { z_target };
                 segs.push(ToolpathSegment {
-                    from: [a[0], a[1], z_target],
-                    to: [b[0], b[1], z_target],
-                    move_kind: "cut".to_string(),
+                    from: [cur_pt[0], cur_pt[1], z],
+                    to: [b[0], b[1], z],
+                    move_kind: if in_tab { "tab" } else { "cut" }.to_string(),
                     feed_mm_min: tool.feed_rate_mm_min,
                 });
             }
-            acc_s += elen;
+            cur_pt = b;
+            s_cursor = s1;
         }
         prev_z = z_target;
     }
@@ -586,7 +646,9 @@ pub fn build_pocket_segments(
         for &z in &passes {
             let mut y = b_min[1] + step * 0.5;
             let mut dir_right = true;
-            while y <= b_max[1] - step * 0.25 {
+            let mut rows = 0usize;
+            while y <= b_max[1] - step * 0.25 && rows < 10_000 {
+                rows += 1;
                 let spans = scanline_x_intervals(&wall_loop, y);
                 for (x0, x1) in spans {
                     let (sx, ex) = if dir_right { (x0, x1) } else { (x1, x0) };
@@ -620,6 +682,7 @@ pub fn build_pocket_segments(
                 safe_z,
                 0.0,
                 0,
+                0.0,
                 0.0,
                 0.0,
             ));
@@ -693,9 +756,10 @@ pub fn build_drill_segments(
 
     if effective_mode == "helical" {
         let orbit_r = ((hole_dia - tool.diameter_mm) * 0.5).max(0.2);
-        let turns = (depth_mm / tool.pass_depth_mm.max(0.5)).ceil().max(1.0) as usize;
+        let turns = ((depth_mm.max(0.1) / tool.pass_depth_mm.max(0.5)).ceil().max(1.0) as usize)
+            .clamp(1, 1024);
         let steps_per_turn = 16usize;
-        let total_steps = turns * steps_per_turn;
+        let total_steps = (turns * steps_per_turn).min(16_384);
         let sx = center[0] + orbit_r;
         let sy = center[1];
         segs.push(ToolpathSegment {
@@ -937,6 +1001,7 @@ pub fn generate_25d_for_sheet(
                         0,
                         0.0,
                         0.0,
+                        ops.overcut_mm,
                     );
                     if !segs.is_empty() {
                         inside_passes.push(ToolpathPass {
@@ -971,6 +1036,7 @@ pub fn generate_25d_for_sheet(
                         ops.tab_count,
                         ops.tab_width_mm,
                         ops.tab_height_mm,
+                        ops.overcut_mm,
                     );
                     if !segs.is_empty() {
                         outside_passes.push(ToolpathPass {
@@ -1093,5 +1159,104 @@ mod tool_library_tests {
         assert_eq!(p.feed_multiplier, 0.85);
         assert_eq!(p.pass_depth_multiplier, 0.8);
         assert_eq!(p.rpm_multiplier, 1.0);
+    }
+}
+
+#[cfg(test)]
+mod tab_tests {
+    use super::*;
+
+    fn tool() -> ToolSpec {
+        let mut t = default_tools()[1].clone(); // endmill_6
+        t.pass_depth_mm = 2.0;
+        t
+    }
+
+    fn rect() -> Vec<[f64; 2]> {
+        vec![[0.0, 0.0], [600.0, 0.0], [600.0, 400.0], [0.0, 400.0]]
+    }
+
+    #[test]
+    fn tabs_include_edge_zero_keep_height_and_compensate_tool_diameter() {
+        // Regression AUD-10: 600x400 rectangle, 4 tabs, 4 mm tab height,
+        // 2 mm depth per pass, 6 mm cutter and 6 mm overcut.
+        let segs = build_profile_segments(
+            &rect(), 24.0, &tool(), 5.0, 0.0, 4, 10.0, 4.0, 6.0,
+        );
+        let tabs: Vec<&ToolpathSegment> = segs
+            .iter()
+            .filter(|s| s.move_kind == "tab")
+            .collect();
+        assert!(!tabs.is_empty(), "no tab segments emitted");
+
+        // Edge 0 (Y = 0) tab around s = 250 mm: previously never generated.
+        let on_edge0 = tabs.iter().any(|s| {
+            s.from[1].abs() < 1e-6
+                && s.to[1].abs() < 1e-6
+                && s.to[0] > 230.0
+                && s.to[0] < 270.0
+        });
+        assert!(on_edge0, "edge 0 has no tab: {tabs:?}");
+
+        // Overcut must not eat the tab: top is at -18 + 4 = -14 mm.
+        let flat_z: Vec<f64> = tabs
+            .iter()
+            .filter(|s| (s.from[2] - s.to[2]).abs() < 1e-9)
+            .map(|s| s.from[2])
+            .collect();
+        assert!(
+            flat_z.iter().any(|&z| (z + 14.0).abs() < 1e-6),
+            "tab Z {flat_z:?} lost to overcut"
+        );
+
+        // Tool centre gap = tab_width + tool_diameter = 16 mm.
+        let traverse = tabs
+            .iter()
+            .find(|s| {
+                s.from[1].abs() < 1e-6
+                    && s.to[1].abs() < 1e-6
+                    && (s.to[0] - s.from[0]).abs() > 1.0
+            })
+            .expect("horizontal tab traverse on edge 0");
+        assert!(
+            ((traverse.to[0] - traverse.from[0]).abs() - 16.0).abs() < 0.5,
+            "tab width not compensated for 6 mm bit: {traverse:?}"
+        );
+    }
+
+    #[test]
+    fn tab_state_survives_a_polygon_vertex() {
+        // One tab centred at s = 1000 spans the corner between edge 1 and 2.
+        let segs = build_profile_segments(&rect(), 18.0, &tool(), 5.0, 0.0, 1, 10.0, 4.0, 0.3);
+        let tabs: Vec<&ToolpathSegment> = segs
+            .iter()
+            .filter(|s| s.move_kind == "tab")
+            .collect();
+        let enters_corner = tabs.iter().any(|s| {
+            (s.from[0] - 600.0).abs() < 1e-6
+                && (s.to[0] - 600.0).abs() < 1e-6
+                && (s.from[1] - 400.0).abs() > 1e-6
+                && (s.to[1] - 400.0).abs() < 1e-6
+        });
+        let leaves_corner = tabs.iter().any(|s| {
+            (s.from[1] - 400.0).abs() < 1e-6
+                && (s.to[1] - 400.0).abs() < 1e-6
+                && (s.from[0] - 600.0).abs() < 1e-6
+                && (s.to[0] - 600.0).abs() > 1e-6
+        });
+        let lowers_at_corner = tabs.iter().any(|s| {
+            (s.from[0] - 600.0).abs() < 1e-6
+                && (s.from[1] - 400.0).abs() < 1e-6
+                && (s.from[2] - s.to[2]).abs() > 1e-6
+        });
+        assert!(enters_corner && leaves_corner && !lowers_at_corner, "tab broke at vertex");
+    }
+
+    #[test]
+    fn runaway_step_loops_are_capped() {
+        assert!(z_passes(1e12, 0.25).len() <= 4096);
+        let t = tool();
+        let segs = build_drill_segments([100.0, 100.0], 6.0, 1e12, &t, "helical", 3.0, 5.0);
+        assert!(segs.len() <= 16_384 + 3, "helical drill loop is unbounded");
     }
 }
