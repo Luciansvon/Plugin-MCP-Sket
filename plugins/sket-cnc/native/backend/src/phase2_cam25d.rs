@@ -12,7 +12,7 @@ pub fn default_tools() -> Vec<ToolSpec> {
         ToolSpec {
             id: "endmill_3".to_string(),
             number: 1,
-            name: "Pisau Rata 3 mm".to_string(),
+            name: "Pisau Rata 3 mm (Up-cut)".to_string(),
             tool_type: "end_mill".to_string(),
             diameter_mm: 3.0,
             flutes: 2,
@@ -22,11 +22,15 @@ pub fn default_tools() -> Vec<ToolSpec> {
             feed_rate_mm_min: 900.0,
             plunge_rate_mm_min: 300.0,
             spindle_rpm: 16000,
+            shank_diameter_mm: 3.175,
+            flute_length_mm: 15.0,
+            cut_direction: "upcut".to_string(),
+            tip_radius_mm: 0.0,
         },
         ToolSpec {
             id: "endmill_6".to_string(),
             number: 2,
-            name: "Pisau Rata 6 mm".to_string(),
+            name: "Pisau Rata 6 mm (Up-cut)".to_string(),
             tool_type: "end_mill".to_string(),
             diameter_mm: 6.0,
             flutes: 2,
@@ -36,11 +40,15 @@ pub fn default_tools() -> Vec<ToolSpec> {
             feed_rate_mm_min: 1400.0,
             plunge_rate_mm_min: 450.0,
             spindle_rpm: 15000,
+            shank_diameter_mm: 6.0,
+            flute_length_mm: 22.0,
+            cut_direction: "upcut".to_string(),
+            tip_radius_mm: 0.0,
         },
         ToolSpec {
             id: "endmill_8".to_string(),
             number: 3,
-            name: "Pisau Rata 8 mm".to_string(),
+            name: "Pisau Rata 8 mm (Up-cut)".to_string(),
             tool_type: "end_mill".to_string(),
             diameter_mm: 8.0,
             flutes: 2,
@@ -50,39 +58,69 @@ pub fn default_tools() -> Vec<ToolSpec> {
             feed_rate_mm_min: 1600.0,
             plunge_rate_mm_min: 500.0,
             spindle_rpm: 14000,
+            shank_diameter_mm: 8.0,
+            flute_length_mm: 28.0,
+            cut_direction: "upcut".to_string(),
+            tip_radius_mm: 0.0,
         },
         ToolSpec {
-            id: "ball_6".to_string(),
+            id: "comp_6".to_string(),
             number: 4,
-            name: "Pisau Bulat 6 mm".to_string(),
-            tool_type: "ball_nose".to_string(),
+            name: "Compression 6 mm (HPL/Plywood)".to_string(),
+            tool_type: "compression".to_string(),
             diameter_mm: 6.0,
             flutes: 2,
             v_angle_deg: 0.0,
-            pass_depth_mm: 2.5,
-            stepover_pct: 15.0,
-            feed_rate_mm_min: 1200.0,
+            pass_depth_mm: 3.5,
+            stepover_pct: 45.0,
+            feed_rate_mm_min: 1300.0,
             plunge_rate_mm_min: 400.0,
             spindle_rpm: 16000,
+            shank_diameter_mm: 6.0,
+            flute_length_mm: 22.0,
+            cut_direction: "compression".to_string(),
+            tip_radius_mm: 0.0,
         },
         ToolSpec {
-            id: "vbit_90_12".to_string(),
+            id: "comp_8".to_string(),
             number: 5,
-            name: "Pisau Huruf V 90° 12 mm".to_string(),
-            tool_type: "v_bit".to_string(),
-            diameter_mm: 12.0,
+            name: "Compression 8 mm (Produksi)".to_string(),
+            tool_type: "compression".to_string(),
+            diameter_mm: 8.0,
             flutes: 2,
-            v_angle_deg: 90.0,
+            v_angle_deg: 0.0,
+            pass_depth_mm: 4.5,
+            stepover_pct: 45.0,
+            feed_rate_mm_min: 1500.0,
+            plunge_rate_mm_min: 450.0,
+            spindle_rpm: 15000,
+            shank_diameter_mm: 8.0,
+            flute_length_mm: 28.0,
+            cut_direction: "compression".to_string(),
+            tip_radius_mm: 0.0,
+        },
+        ToolSpec {
+            id: "downcut_6".to_string(),
+            number: 6,
+            name: "Down-cut 6 mm (Dado/Groove)".to_string(),
+            tool_type: "down_cut".to_string(),
+            diameter_mm: 6.0,
+            flutes: 2,
+            v_angle_deg: 0.0,
             pass_depth_mm: 3.0,
-            stepover_pct: 20.0,
-            feed_rate_mm_min: 1000.0,
+            stepover_pct: 40.0,
+            feed_rate_mm_min: 1100.0,
             plunge_rate_mm_min: 350.0,
             spindle_rpm: 16000,
+            shank_diameter_mm: 6.0,
+            flute_length_mm: 22.0,
+            cut_direction: "downcut".to_string(),
+            tip_radius_mm: 0.0,
         },
         ToolSpec {
             id: "drill_5".to_string(),
-            number: 6,
-            name: "Mata Bor 5 mm".to_string(),
+            number: 7,
+            name: "Mata Bor 5 mm (Shelf Pin)".to_string(),
             tool_type: "drill".to_string(),
             diameter_mm: 5.0,
             flutes: 2,
@@ -92,6 +130,190 @@ pub fn default_tools() -> Vec<ToolSpec> {
             feed_rate_mm_min: 600.0,
             plunge_rate_mm_min: 250.0,
             spindle_rpm: 10000,
+            shank_diameter_mm: 6.0,
+            flute_length_mm: 30.0,
+            cut_direction: "upcut".to_string(),
+            tip_radius_mm: 0.0,
+        },
+        ToolSpec {
+            id: "drill_8".to_string(),
+            number: 8,
+            name: "Mata Bor 8 mm (Dowel)".to_string(),
+            tool_type: "drill".to_string(),
+            diameter_mm: 8.0,
+            flutes: 2,
+            v_angle_deg: 118.0,
+            pass_depth_mm: 3.5,
+            stepover_pct: 100.0,
+            feed_rate_mm_min: 550.0,
+            plunge_rate_mm_min: 220.0,
+            spindle_rpm: 9000,
+            shank_diameter_mm: 8.0,
+            flute_length_mm: 35.0,
+            cut_direction: "upcut".to_string(),
+            tip_radius_mm: 0.0,
+        },
+        ToolSpec {
+            id: "forstner_15".to_string(),
+            number: 9,
+            name: "Bor Forstner 15 mm (Minifix)".to_string(),
+            tool_type: "forstner".to_string(),
+            diameter_mm: 15.0,
+            flutes: 2,
+            v_angle_deg: 180.0,
+            pass_depth_mm: 2.0,
+            stepover_pct: 60.0,
+            feed_rate_mm_min: 500.0,
+            plunge_rate_mm_min: 200.0,
+            spindle_rpm: 9000,
+            shank_diameter_mm: 8.0,
+            flute_length_mm: 18.0,
+            cut_direction: "straight".to_string(),
+            tip_radius_mm: 0.0,
+        },
+        ToolSpec {
+            id: "forstner_35".to_string(),
+            number: 10,
+            name: "Bor Forstner 35 mm (Engsel)".to_string(),
+            tool_type: "forstner".to_string(),
+            diameter_mm: 35.0,
+            flutes: 2,
+            v_angle_deg: 180.0,
+            pass_depth_mm: 1.5,
+            stepover_pct: 60.0,
+            feed_rate_mm_min: 400.0,
+            plunge_rate_mm_min: 180.0,
+            spindle_rpm: 7000,
+            shank_diameter_mm: 10.0,
+            flute_length_mm: 16.0,
+            cut_direction: "straight".to_string(),
+            tip_radius_mm: 0.0,
+        },
+        ToolSpec {
+            id: "ball_6".to_string(),
+            number: 11,
+            name: "Pisau Bulat 6 mm (3D)".to_string(),
+            tool_type: "ball_nose".to_string(),
+            diameter_mm: 6.0,
+            flutes: 2,
+            v_angle_deg: 0.0,
+            pass_depth_mm: 2.5,
+            stepover_pct: 15.0,
+            feed_rate_mm_min: 1200.0,
+            plunge_rate_mm_min: 400.0,
+            spindle_rpm: 16000,
+            shank_diameter_mm: 6.0,
+            flute_length_mm: 22.0,
+            cut_direction: "upcut".to_string(),
+            tip_radius_mm: 3.0,
+        },
+        ToolSpec {
+            id: "taper_ball_r1".to_string(),
+            number: 12,
+            name: "Tapered Ball Nose R1.0 (Ukiran)".to_string(),
+            tool_type: "tapered_ball".to_string(),
+            diameter_mm: 6.0,
+            flutes: 2,
+            v_angle_deg: 5.26,
+            pass_depth_mm: 1.0,
+            stepover_pct: 12.0,
+            feed_rate_mm_min: 700.0,
+            plunge_rate_mm_min: 250.0,
+            spindle_rpm: 18000,
+            shank_diameter_mm: 6.0,
+            flute_length_mm: 30.0,
+            cut_direction: "upcut".to_string(),
+            tip_radius_mm: 1.0,
+        },
+        ToolSpec {
+            id: "vbit_90_12".to_string(),
+            number: 13,
+            name: "Pisau V 90° Ø12 mm (Chamfer/Lipat)".to_string(),
+            tool_type: "v_bit".to_string(),
+            diameter_mm: 12.0,
+            flutes: 2,
+            v_angle_deg: 90.0,
+            pass_depth_mm: 3.0,
+            stepover_pct: 20.0,
+            feed_rate_mm_min: 1000.0,
+            plunge_rate_mm_min: 350.0,
+            spindle_rpm: 16000,
+            shank_diameter_mm: 6.0,
+            flute_length_mm: 12.0,
+            cut_direction: "straight".to_string(),
+            tip_radius_mm: 0.0,
+        },
+        ToolSpec {
+            id: "vbit_60_12".to_string(),
+            number: 14,
+            name: "Pisau V 60° Ø12 mm (Detail/Huruf)".to_string(),
+            tool_type: "v_bit".to_string(),
+            diameter_mm: 12.0,
+            flutes: 2,
+            v_angle_deg: 60.0,
+            pass_depth_mm: 2.5,
+            stepover_pct: 15.0,
+            feed_rate_mm_min: 800.0,
+            plunge_rate_mm_min: 300.0,
+            spindle_rpm: 16000,
+            shank_diameter_mm: 6.0,
+            flute_length_mm: 14.0,
+            cut_direction: "straight".to_string(),
+            tip_radius_mm: 0.0,
+        },
+        ToolSpec {
+            id: "surfacing_25".to_string(),
+            number: 15,
+            name: "Pisau Rata Meja Ø25 mm".to_string(),
+            tool_type: "surfacing".to_string(),
+            diameter_mm: 25.0,
+            flutes: 2,
+            v_angle_deg: 0.0,
+            pass_depth_mm: 1.5,
+            stepover_pct: 50.0,
+            feed_rate_mm_min: 2500.0,
+            plunge_rate_mm_min: 500.0,
+            spindle_rpm: 12000,
+            shank_diameter_mm: 8.0,
+            flute_length_mm: 10.0,
+            cut_direction: "straight".to_string(),
+            tip_radius_mm: 0.0,
+        },
+        ToolSpec {
+            id: "roundover_r3".to_string(),
+            number: 16,
+            name: "Pisau Profil Roundover R3 mm".to_string(),
+            tool_type: "roundover".to_string(),
+            diameter_mm: 12.0,
+            flutes: 2,
+            v_angle_deg: 0.0,
+            pass_depth_mm: 1.5,
+            stepover_pct: 20.0,
+            feed_rate_mm_min: 900.0,
+            plunge_rate_mm_min: 300.0,
+            spindle_rpm: 16000,
+            shank_diameter_mm: 6.0,
+            flute_length_mm: 12.0,
+            cut_direction: "straight".to_string(),
+            tip_radius_mm: 3.0,
+        },
+        ToolSpec {
+            id: "keyhole_10".to_string(),
+            number: 17,
+            name: "Pisau Keyhole / T-Slot Ø10 mm".to_string(),
+            tool_type: "keyhole".to_string(),
+            diameter_mm: 10.0,
+            flutes: 2,
+            v_angle_deg: 0.0,
+            pass_depth_mm: 2.0,
+            stepover_pct: 30.0,
+            feed_rate_mm_min: 800.0,
+            plunge_rate_mm_min: 250.0,
+            spindle_rpm: 14000,
+            shank_diameter_mm: 6.0,
+            flute_length_mm: 14.0,
+            cut_direction: "straight".to_string(),
+            tip_radius_mm: 0.0,
         },
     ]
 }
@@ -125,6 +347,14 @@ pub fn default_materials() -> Vec<MaterialPreset> {
             feed_multiplier: 0.65,
             pass_depth_multiplier: 0.6,
             rpm_multiplier: 0.8,
+        },
+        MaterialPreset {
+            id: "plywood_hpl".to_string(),
+            name: "Plywood / Multiplex + HPL".to_string(),
+            feed_multiplier: 0.85,
+            pass_depth_multiplier: 0.8,
+            // 16000 rpm target on compression/down_cut bits; base bit rpm already 16000.
+            rpm_multiplier: 1.0,
         },
     ]
 }
@@ -778,3 +1008,90 @@ trait PlacedPartMarker {
     fn default_marker() {}
 }
 impl PlacedPartMarker for PlacedPart {}
+
+#[cfg(test)]
+mod tool_library_tests {
+    use super::{default_materials, default_tools};
+    use crate::model::ToolSpec;
+
+    const EXPECTED_IDS: [&str; 17] = [
+        "endmill_3",
+        "endmill_6",
+        "endmill_8",
+        "comp_6",
+        "comp_8",
+        "downcut_6",
+        "drill_5",
+        "drill_8",
+        "forstner_15",
+        "forstner_35",
+        "ball_6",
+        "taper_ball_r1",
+        "vbit_90_12",
+        "vbit_60_12",
+        "surfacing_25",
+        "roundover_r3",
+        "keyhole_10",
+    ];
+
+    #[test]
+    fn default_tools_have_all_seventeen_stable_ids() {
+        let tools = default_tools();
+        assert_eq!(EXPECTED_IDS.len(), tools.len());
+        for (tool, id) in tools.iter().zip(EXPECTED_IDS.iter()) {
+            assert_eq!(*id, tool.id, "urutan atau ID pisau berubah");
+            assert_eq!(
+                tool.number as usize,
+                tools.iter().position(|t| t.id == tool.id).unwrap() + 1
+            );
+            assert!(tool.shank_diameter_mm > 0.0);
+            assert!(tool.flute_length_mm > 0.0);
+        }
+        assert_eq!(tools[0].shank_diameter_mm, 3.175);
+        assert_eq!(tools[3].cut_direction, "compression");
+        assert_eq!(tools[10].tip_radius_mm, 3.0);
+        assert_eq!(tools[15].tip_radius_mm, 3.0);
+    }
+
+    #[test]
+    fn legacy_toolspec_json_deserializes_with_physical_defaults() {
+        let legacy = r#"{
+            "id": "legacy", "number": 1, "name": "Legacy", "tool_type": "end_mill",
+            "diameter_mm": 3.0, "pass_depth_mm": 2.0, "feed_rate_mm_min": 900.0,
+            "plunge_rate_mm_min": 300.0, "spindle_rpm": 16000
+        }"#;
+        let tool: ToolSpec = serde_json::from_str(legacy).expect("payload lama harus tetap valid");
+        assert_eq!(tool.shank_diameter_mm, 6.0);
+        assert_eq!(tool.flute_length_mm, 12.0);
+        assert_eq!(tool.cut_direction, "upcut");
+        assert_eq!(tool.tip_radius_mm, 0.0);
+
+        let wide = legacy.replace("\"diameter_mm\": 3.0", "\"diameter_mm\": 20.0");
+        let tool: ToolSpec = serde_json::from_str(&wide).expect("diameter besar harus valid");
+        assert_eq!(tool.shank_diameter_mm, 20.0);
+        assert_eq!(tool.flute_length_mm, 45.0);
+
+        let explicit = legacy.replace(
+            "\"diameter_mm\": 3.0",
+            "\"diameter_mm\": 3.0, \"shank_diameter_mm\": 3.175, \"flute_length_mm\": 15.0, \"cut_direction\": \"downcut\", \"tip_radius_mm\": 1.5",
+        );
+        let tool: ToolSpec = serde_json::from_str(&explicit).expect("field eksplisit harus menang");
+        assert_eq!(tool.shank_diameter_mm, 3.175);
+        assert_eq!(tool.flute_length_mm, 15.0);
+        assert_eq!(tool.cut_direction, "downcut");
+        assert_eq!(tool.tip_radius_mm, 1.5);
+    }
+
+    #[test]
+    fn plywood_hpl_preset_is_available() {
+        let mats = default_materials();
+        let p = mats
+            .iter()
+            .find(|m| m.id == "plywood_hpl")
+            .expect("plywood_hpl harus tersedia");
+        assert_eq!(p.name, "Plywood / Multiplex + HPL");
+        assert_eq!(p.feed_multiplier, 0.85);
+        assert_eq!(p.pass_depth_multiplier, 0.8);
+        assert_eq!(p.rpm_multiplier, 1.0);
+    }
+}

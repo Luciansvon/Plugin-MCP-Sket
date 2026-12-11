@@ -373,7 +373,7 @@ class SketCncTest < Minitest::Test
   def test_tool_library_load_and_save_respects_undo_flag
     model = build_sample_model
     lib = BimaPlugin_sket_cnc::ToolLibrary.load(model)
-    assert_equal 6, lib['tools'].length
+    assert_equal 17, lib['tools'].length
 
     saved = BimaPlugin_sket_cnc::ToolLibrary.save(
       model,
@@ -386,6 +386,46 @@ class SketCncTest < Minitest::Test
 
     reloaded = BimaPlugin_sket_cnc::ToolLibrary.load(model)
     assert_equal 'hardwood', reloaded['material']
+  end
+
+  def test_default_tool_library_has_seventeen_furniture_bits
+    tools = BimaPlugin_sket_cnc::ToolLibrary.fallback_tools
+    expected = %w[endmill_3 endmill_6 endmill_8 comp_6 comp_8 downcut_6 drill_5 drill_8
+                  forstner_15 forstner_35 ball_6 taper_ball_r1 vbit_90_12 vbit_60_12
+                  surfacing_25 roundover_r3 keyhole_10]
+    assert_equal expected, tools.map { |t| t['id'] }
+    assert_equal 3.175, tools.first['shank_diameter_mm']
+    assert_equal 'compression', tools[3]['cut_direction']
+    assert_equal 3.0, tools[10]['tip_radius_mm']
+    assert_equal 3.0, tools[15]['tip_radius_mm']
+
+    ply = BimaPlugin_sket_cnc::ToolLibrary.fallback_materials.find { |m| m['id'] == 'plywood_hpl' }
+    refute_nil ply
+    assert_equal 'Plywood / Multiplex + HPL', ply['name']
+    assert_in_delta 0.85, ply['feed_multiplier'], 1e-9
+    assert_in_delta 0.8, ply['pass_depth_multiplier'], 1e-9
+    assert_in_delta 1.0, ply['rpm_multiplier'], 1e-9
+  end
+
+  def test_merge_missing_defaults_is_non_destructive
+    custom = { 'id' => 'custom_r8', 'name' => 'Pisau Custom', 'tool_type' => 'end_mill',
+               'diameter_mm' => 8.0, 'pass_depth_mm' => 2.0, 'feed_rate_mm_min' => 1000.0,
+               'plunge_rate_mm_min' => 300.0, 'spindle_rpm' => 15000 }
+    saved = [custom, BimaPlugin_sket_cnc::ToolLibrary.fallback_tools.first.dup]
+    merged = BimaPlugin_sket_cnc::ToolLibrary.merge_missing_defaults(saved)
+
+    assert_equal 2, saved.length
+    assert_same custom, merged.first
+    assert_equal 18, merged.length
+    assert_equal 18, merged.map { |t| t['id'] }.uniq.length
+    assert_includes merged.map { |t| t['id'] }, 'keyhole_10'
+
+    model = Sketchup::Model.new
+    dict = BimaPlugin_sket_cnc::ToolLibrary::DICT
+    model.set_attribute(dict, 'tools_json', JSON.generate([custom]))
+    loaded = BimaPlugin_sket_cnc::ToolLibrary.load(model)
+    assert_equal 18, loaded['tools'].length
+    assert_equal 'custom_r8', loaded['tools'].first['id']
   end
 
   def test_viewport_preview_and_exporters

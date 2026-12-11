@@ -1,0 +1,387 @@
+/* sim_player.js - playback / scrubbing controller for the CNC 3D simulator.
+   Uses window.SketSimKernel and, when present, window.SketSimRenderer. */
+(function (global) {
+  'use strict';
+
+  var SPEEDS = [1, 5, 10, 25, 50];
+  var PROGRESS_PER_SEC_1X = 0.045; // ~22 s for a full pass at 1x
+  var HUD_INTERVAL_MS = 66;        // ~15 Hz
+  var PRESETS = {
+    iso: { yaw: -0.56, pitch: 0.66 },
+    top: { yaw: 0, pitch: 1.52 },
+    bottom: { yaw: 0, pitch: -1.52 },
+    front: { yaw: 0, pitch: 0.14 }
+  };
+
+  function finite(v, fallback) {
+    var n = typeof v === 'number' ? v : parseFloat(v);
+    return isFinite(n) ? n : fallback;
+  }
+  function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+  function isBottom(v) { return String(v || 'top').toLowerCase().indexOf('bot') >= 0; }
+  function nowMs() {
+    return typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
+  }
+
+  // Renderer APIs are still evolving; probe the common shapes and never throw.
+  function callAny(obj, names, args) {
+    if (!obj) return undefined;
+    for (var i = 0; i < names.length; i++) {
+      var fn = obj[names[i]];
+      if (typeof fn === 'function') {
+        try { return fn.apply(obj, args); } catch (e) { return undefined; }
+      }
+    }
+    return undefined;
+  }
+
+  function createPlayer(config) {
+    var cfg = config && typeof config === 'object' ? config : {};
+    var canvas = cfg.canvas || null;
+    var onHudUpdate = typeof cfg.onHudUpdate === 'function' ? cfg.onHudUpdate : null;
+    var raf = typeof global.requestAnimationFrame === 'function'
+      ? global.requestAnimationFrame.bind(global)
+      : function (fn) { return setTimeout(function () { fn(nowMs()); }, 16); };
+
+    var kernel = null, renderer = null;
+    var cam = null, sheetIndex = 0, side = 'top', focusPartId = null, combined = false;
+    var sheet = {}, simulation = {}, tools = [], selectedToolpaths = [];
+    var widthMm = 1220, lengthMm = 2440, thicknessMm = 18, originX = 0, originY = 0;
+    var total = 0, index = 0, frac = 0, progress = 0;
+    var speed = 1, playing = false, lastResult = null;
+    var layers = { stock: true, spoilboard: true, toolpath: true, cutter: true, collisions: true };
+    var camera = { preset: 'iso', yaw: PRESETS.iso.yaw, pitch: PRESETS.iso.pitch, zoom: 1 };
+    var lastTs = 0, lastHudAt = 0, needsRender = true, kernelToken = 0;
+
+    function buildHud() {
+      return {
+        ready: !!kernel,
+        playing: playing,
+        speed: speed,
+        percent: progress * 100,
+        progress: progress,
+        currentIndex: index,
+        totalSegments: total,
+        pos: lastResult ? lastResult.pos : [0, 0, 0],
+        activeSegment: lastResult ? lastResult.activeSegment : null,
+        collisionsUpToNow: lastResult ? lastResult.collisionsUpToNow : 0,
+        collisions: kernel ? kernel.collisions : [],
+        sheetIndex: sheetIndex,
+        side: side,
+        focusPartId: focusPartId,
+        combinedDoubleSided: combined,
+        widthMm: widthMm, lengthMm: lengthMm, thicknessMm: thicknessMm,
+        gridW: kernel ? kernel.gridW : 0, gridH: kernel ? kernel.gridH : 0,
+        cellW: kernel ? kernel.cellW : 0, cellH: kernel ? kernel.cellH : 0,
+        layers: Object.assign({}, layers),
+        camera: Object.assign({}, camera),
+        summary: cam ? cam.summary : null,
+        safetyChecks: cam ? cam.safety_checks : []
+      };
+    }
+
+    function emitHud(force) {
+      if (!onHudUpdate) return;
+      var t = nowMs();
+      if (!force && t - lastHudAt < HUD_INTERVAL_MS) return;
+      lastHudAt = t;
+      onHudUpdate(buildHud());
+    }
+
+    function viewState() {
+      return {
+        canvas: canvas,
+        kernel: kernel,
+        camResult: cam,
+        sheet: sheet,
+        simulation: simulation,
+        toolpaths: selectedToolpaths,
+        tools: tools,
+        sheetIndex: sheetIndex,
+        side: side,
+        focusPartId: focusPartId,
+        combinedDoubleSided: combined,
+        widthMm: widthMm, lengthMm: lengthMm, thicknessMm: thicknessMm,
+        originX: originX, originY: originY,
+        gridW: kernel ? kernel.gridW : 0, gridH: kernel ? kernel.gridH : 0,
+        cellW: kernel ? kernel.cellW : 0, cellH: kernel ? kernel.cellH : 0,
+        topDepths: kernel ? kernel.topDepths : null,
+        bottomDepths: kernel ? kernel.bottomDepths : null,
+        dirtyRect: kernel ? kernel.dirtyRect : null,
+        isThrough: kernel ? kernel.isThrough : null,
+        pos: lastResult ? lastResult.pos : [0, 0, 0],
+        activeSegment: lastResult ? lastResult.activeSegment : null,
+        activeIndex: index, segmentIndex: index, fraction: frac,
+        progress: progress, percent: progress * 100, speed: speed, playing: playing,
+        totalSegments: total,
+        collisions: kernel ? kernel.collisions : [],
+        collisionsUpToNow: lastResult ? lastResult.collisionsUpToNow : 0,
+        layers: Object.assign({}, layers),
+        camera: Object.assign({}, camera),
+        presets: PRESETS
+      };
+    }
+
+    function renderFrame() {
+      var state = viewState();
+      callAny(renderer, ['render', 'update', 'draw', 'renderFrame'], [state]);
+      needsRender = false;
+    }
+
+    function initRenderer() {
+      var R = global.SketSimRenderer;
+      if (!R) { renderer = null; return; }
+      try {
+        if (typeof R.createRenderer === 'function') renderer = R.createRenderer({ canvas: canvas });
+        else if (typeof R.Renderer === 'function') renderer = new R.Renderer({ canvas: canvas });
+        else if (typeof R === 'function') renderer = new R({ canvas: canvas });
+        else if (typeof R.init === 'function') renderer = R.init({ canvas: canvas }) || R;
+        else renderer = R;
+      } catch (e) { renderer = null; }
+      callAny(renderer, ['setKernel'], [kernel]);
+    }
+
+    function setPositionFromProgress(p) {
+      progress = clamp(finite(p, 0), 0, 1);
+      if (total > 0 && progress < 1) {
+        var si = progress * total;
+        index = clamp(Math.floor(si), 0, total - 1);
+        frac = clamp(si - index, 0, 1);
+      } else if (total > 0) {
+        index = total - 1;
+        frac = 1;
+      } else {
+        index = 0;
+        frac = 0;
+      }
+    }
+
+    function rebuild() {
+      if (!kernel) { renderFrame(); return; }
+      try { lastResult = kernel.seekToSegment(index, frac); }
+      catch (e) { lastResult = { pos: [0, 0, 0], activeSegment: null, collisionsUpToNow: 0, dirtyRect: null }; }
+      renderFrame();
+    }
+
+    function tick(ts) {
+      var dt = lastTs ? Math.min(0.05, (ts - lastTs) / 1000) : 0.016;
+      lastTs = ts;
+      if (playing && kernel && total > 0) {
+        var next = progress + dt * PROGRESS_PER_SEC_1X * speed;
+        if (next >= 1) { next = 1; playing = false; }
+        setPositionFromProgress(next);
+        rebuild();
+        if (!playing) emitHud(true);
+      } else if (needsRender) {
+        renderFrame();
+      }
+      emitHud(false);
+      raf(tick);
+    }
+
+    function pause() { playing = false; emitHud(true); }
+    function play() {
+      if (!kernel || total <= 0) return;
+      if (progress >= 1) setPositionFromProgress(0);
+      playing = true;
+      emitHud(true);
+    }
+    function togglePlay() { if (playing) pause(); else play(); }
+
+    function setSpeed(mult) {
+      var v = finite(mult, speed);
+      if (!(v > 0)) v = 1;
+      var nearest = SPEEDS[0];
+      SPEEDS.forEach(function (s) { if (Math.abs(s - v) < Math.abs(nearest - v)) nearest = s; });
+      speed = nearest;
+      emitHud(true);
+    }
+
+    function seekPercent(pct) {
+      var p = clamp(finite(pct, 0), 0, 100);
+      if (p >= 100) playing = false;
+      setPositionFromProgress(p / 100);
+      rebuild();
+      emitHud(true);
+    }
+
+    function stepNext() {
+      if (!total) return;
+      pause();
+      index = clamp(index + 1, 0, total - 1);
+      frac = 1;
+      progress = total > 0 ? (index + frac) / total : 0;
+      rebuild();
+      emitHud(true);
+    }
+    function stepPrev() {
+      if (!total) return;
+      pause();
+      index = clamp(index - 1, 0, total - 1);
+      frac = 1;
+      progress = total > 0 ? (index + frac) / total : 0;
+      rebuild();
+      emitHud(true);
+    }
+
+    function jumpToOperation(passId) {
+      if (!kernel) return false;
+      var wanted = String(passId);
+      var target = null;
+      kernel.passes.some(function (p) {
+        if (String(p.passId) === wanted || String(p.operation) === wanted || String(p.label) === wanted) {
+          target = p; return true;
+        }
+        return false;
+      });
+      if (!target) return false;
+      pause();
+      index = clamp(target.startIndex, 0, Math.max(0, total - 1));
+      frac = 0;
+      progress = total > 0 ? index / total : 0;
+      rebuild();
+      emitHud(true);
+      return true;
+    }
+
+    function jumpToNextCollision() {
+      if (!kernel || !kernel.collisions) return null;
+      var found = null;
+      kernel.collisions.some(function (c) {
+        if (c.segIndex > index || (c.segIndex === index && frac < 1)) { found = c; return true; }
+        return false;
+      });
+      if (!found) return null;
+      pause();
+      index = clamp(found.segIndex, 0, Math.max(0, total - 1));
+      frac = 1;
+      progress = total > 0 ? (index + frac) / total : 0;
+      rebuild();
+      emitHud(true);
+      return found;
+    }
+
+    function setLayer(name, visible) {
+      layers[String(name)] = !!visible;
+      callAny(renderer, ['setLayer', 'setLayerVisible'], [String(name), layers[String(name)]]);
+      callAny(renderer, ['setLayers'], [layers]);
+      needsRender = true;
+      renderFrame();
+      emitHud(true);
+    }
+
+    function setCameraPreset(preset) {
+      if (preset && typeof preset === 'object') {
+        camera.yaw = finite(preset.yaw, camera.yaw);
+        camera.pitch = finite(preset.pitch, camera.pitch);
+        camera.zoom = finite(preset.zoom, camera.zoom);
+        camera.preset = 'custom';
+      } else {
+        var key = String(preset || 'iso');
+        var p = PRESETS[key] || PRESETS.iso;
+        camera.yaw = p.yaw;
+        camera.pitch = p.pitch;
+        camera.preset = PRESETS[key] ? key : 'iso';
+      }
+      callAny(renderer, ['setCamera', 'setCameraPreset'], [camera]);
+      needsRender = true;
+      renderFrame();
+      emitHud(true);
+    }
+
+    function clear() {
+      pause();
+      cam = null; kernel = null; renderer = null; lastResult = null;
+      selectedToolpaths = []; tools = [];
+      total = 0; index = 0; frac = 0; progress = 0;
+      kernelToken++;
+      renderFrame();
+      emitHud(true);
+    }
+
+    function load(result, options) {
+      var opt = options && typeof options === 'object' ? options : {};
+      cam = result && typeof result === 'object' ? result : null;
+      sheetIndex = Math.max(0, Math.round(finite(opt.sheetIndex, 0)));
+      side = isBottom(opt.side) ? 'bottom' : 'top';
+      focusPartId = opt.focusPartId == null ? null : String(opt.focusPartId);
+      combined = !!opt.combinedDoubleSided;
+
+      var sheets = cam && Array.isArray(cam.sheets) ? cam.sheets : [];
+      sheet = sheets[sheetIndex] || sheets[0] || {};
+      simulation = cam && cam.simulation && typeof cam.simulation === 'object' ? cam.simulation : {};
+      widthMm = finite(sheet.width_mm, finite(simulation.width_mm, 1220));
+      lengthMm = finite(sheet.length_mm, finite(simulation.length_mm, 2440));
+      var pieceThickness = 0;
+      (Array.isArray(sheet.pieces) ? sheet.pieces : []).forEach(function (p) {
+        pieceThickness = Math.max(pieceThickness, finite(p && p.thickness_mm, 0));
+      });
+      thicknessMm = finite(simulation.thickness_mm, pieceThickness > 0 ? pieceThickness : 18);
+      originX = 0;
+      originY = 0;
+
+      var lib = global.SketToolLibrary && global.SketToolLibrary.tools;
+      tools = (cam && Array.isArray(cam.tools) && cam.tools.length) ? cam.tools
+        : (Array.isArray(global.SKET_TOOLS) ? global.SKET_TOOLS
+        : (Array.isArray(lib) ? lib : []));
+
+      selectedToolpaths = (cam && Array.isArray(cam.toolpaths) ? cam.toolpaths : []).filter(function (tp) {
+        if (!tp || typeof tp !== 'object') return false;
+        if (tp.sheet_index != null && Number(tp.sheet_index) !== sheetIndex) return false;
+        return combined || (isBottom(tp.side) ? 'bottom' : 'top') === side;
+      });
+
+      var focusPiece = null;
+      if (focusPartId && Array.isArray(sheet.pieces)) {
+        for (var i = 0; i < sheet.pieces.length; i++) {
+          var p = sheet.pieces[i];
+          if (!p || String(p.part_id || p.id) !== focusPartId) continue;
+          var rotated = !!p.rotated;
+          focusPiece = {
+            x_mm: finite(p.x_mm, 0), y_mm: finite(p.y_mm, 0),
+            width_mm: finite(rotated ? p.height_mm : p.width_mm, 0),
+            height_mm: finite(rotated ? p.width_mm : p.height_mm, 0)
+          };
+          originX = focusPiece.x_mm;
+          originY = focusPiece.y_mm;
+          break;
+        }
+      }
+
+      kernel = null;
+      var K = global.SketSimKernel;
+      if (K && typeof K.createKernel === 'function') {
+        kernel = K.createKernel({
+          widthMm: widthMm, lengthMm: lengthMm, thicknessMm: thicknessMm,
+          originX: originX, originY: originY,
+          toolpaths: selectedToolpaths, tools: tools,
+          doubleSided: combined, focusPiece: focusPiece
+        });
+      }
+      kernelToken++;
+      total = kernel ? kernel.totalSegments : 0;
+      playing = false;
+      setPositionFromProgress(0);
+      initRenderer();
+      rebuild();
+      emitHud(true);
+      return player;
+    }
+
+    var player = {
+      load: load,
+      play: play, pause: pause, togglePlay: togglePlay, setSpeed: setSpeed,
+      seekPercent: seekPercent, stepNext: stepNext, stepPrev: stepPrev,
+      jumpToOperation: jumpToOperation, jumpToNextCollision: jumpToNextCollision,
+      setLayer: setLayer, setCameraPreset: setCameraPreset, clear: clear,
+      getKernel: function () { return kernel; },
+      getState: buildHud
+    };
+
+    needsRender = true;
+    raf(tick);
+    return player;
+  }
+
+  global.SketSimPlayer = { createPlayer: createPlayer, SPEEDS: SPEEDS, PRESETS: PRESETS };
+})(typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : this));

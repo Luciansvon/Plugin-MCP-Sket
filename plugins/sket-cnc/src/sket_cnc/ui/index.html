@@ -1,33 +1,42 @@
 <!doctype html>
-<html lang="id">
+<html lang="id" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:;">
   <title>Sket CNC</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <header class="toolbar">
-    <div class="title-wrap">
-      <h1>Sket CNC</h1>
-      <p id="model-label" hidden></p>
+    <div class="brand-group">
+      <span class="axis-mark" aria-hidden="true"><span></span><span></span><span></span></span>
+      <img class="brand-mark" src="icons/sket-cnc-logo.svg" alt="" width="28" height="28">
+      <div class="title-wrap">
+        <h1>Sket CNC</h1>
+        <p id="model-label" class="model-tag num" hidden></p>
+      </div>
     </div>
     <div class="actions">
       <button id="scan-selection-btn" type="button" class="secondary">Pindai pilihan</button>
       <button id="scan-model-btn" type="button" class="secondary">Pindai model</button>
+      <button id="theme-toggle-btn" type="button" aria-pressed="false">Mode gelap</button>
       <button id="primary-action" type="button" class="primary">Pindai pilihan</button>
     </div>
   </header>
 
   <nav class="viewbar" aria-label="Tahap kerja Sket CNC">
     <div class="segments" role="tablist" aria-label="Tahap Sket CNC">
-      <button type="button" role="tab" aria-selected="true" data-view="parts" id="tab-parts">1. Papan</button>
-      <button type="button" role="tab" aria-selected="false" data-view="tools" id="tab-tools">2. Pisau</button>
-      <button type="button" role="tab" aria-selected="false" data-view="ops25d" id="tab-ops25d">3. Potong 2.5D</button>
-      <button type="button" role="tab" aria-selected="false" data-view="advanced" id="tab-advanced">4. Lanjutan &amp; 3D</button>
-      <button type="button" role="tab" aria-selected="false" data-view="output" id="tab-output">5. Simulasi &amp; Mesin</button>
+      <button type="button" role="tab" aria-selected="true" tabindex="0" aria-controls="view-parts" data-view="parts" id="tab-parts">1. Papan</button>
+      <button type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="view-tools" data-view="tools" id="tab-tools">2. Pisau</button>
+      <button type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="view-ops25d" data-view="ops25d" id="tab-ops25d">3. Potong 2.5D</button>
+      <button type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="view-advanced" data-view="advanced" id="tab-advanced">4. Lanjutan &amp; 3D</button>
+      <button type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="view-output" data-view="output" id="tab-output">5. Simulasi &amp; Mesin</button>
     </div>
-    <div id="notice" class="notice" role="status" aria-live="polite">Pilih komponen di SketchUp, lalu pindai papan.</div>
+    <div class="status-strip">
+      <div id="notice" class="notice" role="status" aria-live="polite">Pilih komponen di SketchUp, lalu pindai papan.</div>
+      <button id="retry-btn" type="button" class="mini" hidden>Coba lagi</button>
+    </div>
   </nav>
 
   <main class="workspace">
@@ -37,9 +46,9 @@
         <div class="card">
           <div class="card-head">
             <h2>Daftar Papan Terdeteksi</h2>
-            <span id="part-count-badge" class="pill">0 papan</span>
+            <span id="part-count-badge" class="chip num">0 papan</span>
           </div>
-          <div id="parts-empty" class="empty-state">
+          <div id="parts-empty" class="state-box">
             Pilih papan di SketchUp, lalu klik <strong>Pindai pilihan</strong> atau <strong>Pindai model</strong>.
           </div>
           <div id="parts-table-wrap" class="table-wrap" hidden>
@@ -64,34 +73,34 @@
             <h2>Ukuran Lembaran &amp; Coakan Sudut</h2>
             <div class="btn-row">
               <button id="nest-btn" type="button" class="primary" disabled>Tata papan</button>
-              <button id="export-dxf-btn" type="button" class="secondary" disabled>Ekspor DXF</button>
+              <button id="export-dxf-btn" type="button" disabled>Ekspor DXF</button>
             </div>
           </div>
           <div class="form-grid">
-            <label>Lebar lembaran (mm)
-              <input id="sheet-w" type="number" min="50" step="10" value="1220">
+            <label for="sheet-w">Lebar lembaran (mm)
+              <input id="sheet-w" class="num" type="number" min="50" step="10" value="1220">
             </label>
-            <label>Panjang lembaran (mm)
-              <input id="sheet-h" type="number" min="50" step="10" value="2440">
+            <label for="sheet-h">Panjang lembaran (mm)
+              <input id="sheet-h" class="num" type="number" min="50" step="10" value="2440">
             </label>
-            <label>Celah antar keping (mm)
-              <input id="sheet-gap" type="number" min="0" step="0.5" value="8">
+            <label for="sheet-gap">Celah antar keping (mm)
+              <input id="sheet-gap" class="num" type="number" min="0" step="0.5" value="8">
             </label>
-            <label>Margin pinggir papan (mm)
-              <input id="sheet-margin" type="number" min="0" step="1" value="10">
+            <label for="sheet-margin">Margin pinggir papan (mm)
+              <input id="sheet-margin" class="num" type="number" min="0" step="1" value="10">
             </label>
-            <label>Coakan sudut dalam
+            <label for="relief-mode">Coakan sudut dalam
               <select id="relief-mode">
                 <option value="none">Tanpa coakan</option>
                 <option value="dogbone" selected>Bentuk tulang (Dogbone)</option>
                 <option value="t_bone">Bentuk T (T-Bone)</option>
               </select>
             </label>
-            <label>Diameter pisau coakan (mm)
-              <input id="relief-dia" type="number" min="1" step="0.5" value="6">
+            <label for="relief-dia">Diameter pisau coakan (mm)
+              <input id="relief-dia" class="num" type="number" min="1" step="0.5" value="6">
             </label>
           </div>
-          <div id="nest-summary" class="summary-strip" hidden></div>
+          <div id="nest-summary" class="summary-strip num" hidden></div>
           <div class="canvas-box">
             <canvas id="sheet-canvas" width="520" height="280" aria-label="Pratinjau tata letak lembaran papan"></canvas>
           </div>
@@ -99,7 +108,7 @@
       </div>
     </section>
 
-    <!-- TAB 2: PUSTAKA MATA PISAU & BAHAN (FASE 2) -->
+    <!-- TAB 2: PUSTAKA MATA PISAU & PRATINJAU LANGSUNG -->
     <section id="view-tools" class="panel-view" role="tabpanel" aria-labelledby="tab-tools" hidden>
       <div class="split-grid">
         <div class="card">
@@ -108,11 +117,12 @@
             <button id="save-tools-btn" type="button" class="primary">Simpan pustaka</button>
           </div>
           <div class="form-grid compact">
-            <label>Jenis bahan kayu / papan
+            <label for="material-select">Jenis bahan kayu / papan
               <select id="material-select">
+                <option value="plywood_hpl">Plywood / Multiplex + HPL (Compression)</option>
                 <option value="softwood">Kayu Lunak (Pinus / Sengon)</option>
                 <option value="hardwood">Kayu Keras (Jati / Mahoni / Sungkai)</option>
-                <option value="mdf">Papan MDF / Tripleks</option>
+                <option value="mdf">Papan MDF / HDF</option>
                 <option value="acrylic">Akrilik</option>
               </select>
             </label>
@@ -125,6 +135,8 @@
                   <th>Nama Pisau</th>
                   <th>Jenis</th>
                   <th>Ø (mm)</th>
+                  <th>Flute (mm)</th>
+                  <th>Arah</th>
                   <th>Kikis/Lapis</th>
                   <th>Gerak (mm/mnt)</th>
                   <th>Aksi</th>
@@ -135,52 +147,94 @@
           </div>
         </div>
 
-        <div class="card">
-          <div class="card-head">
-            <h2 id="tool-form-title">Tambah / Ubah Mata Pisau</h2>
-            <button id="reset-tool-form-btn" type="button" class="secondary">Pisau baru</button>
-          </div>
-          <form id="tool-form" class="form-grid">
-            <input id="tool-id" type="hidden">
-            <label>Nomor urut pisau
-              <input id="tool-number" type="number" min="1" max="99" value="7" required>
-            </label>
-            <label>Nama mata pisau
-              <input id="tool-name" type="text" placeholder="Contoh: Pisau Rata 4 mm" required>
-            </label>
-            <label>Jenis mata pisau
-              <select id="tool-type">
-                <option value="end_mill">Pisau Rata</option>
-                <option value="ball_nose">Pisau Bulat (3D)</option>
-                <option value="v_bit">Pisau Huruf V</option>
-                <option value="drill">Mata Bor</option>
-              </select>
-            </label>
-            <label>Diameter pisau (mm)
-              <input id="tool-dia" type="number" min="0.5" step="0.1" value="4" required>
-            </label>
-            <label>Sudut runcing V (derajat)
-              <input id="tool-vangle" type="number" min="0" max="150" step="1" value="90">
-            </label>
-            <label>Kikisan per lapis (mm)
-              <input id="tool-pass" type="number" min="0.2" step="0.1" value="2.5" required>
-            </label>
-            <label>Jarak geser lintasan (%)
-              <input id="tool-stepover" type="number" min="5" max="100" step="1" value="40" required>
-            </label>
-            <label>Kecepatan gerak (mm/menit)
-              <input id="tool-feed" type="number" min="50" step="50" value="1100" required>
-            </label>
-            <label>Kecepatan turun (mm/menit)
-              <input id="tool-plunge" type="number" min="50" step="25" value="350" required>
-            </label>
-            <label>Putaran motor (RPM)
-              <input id="tool-rpm" type="number" min="1000" max="30000" step="500" value="15000" required>
-            </label>
-            <div class="full-row">
-              <button type="submit" class="primary">Terapkan ke daftar</button>
+        <div class="stack">
+          <div class="card">
+            <div class="card-head">
+              <h2 id="tool-preview-label">Pratinjau Mata Pisau</h2>
+              <div class="btn-row">
+                <button id="tool-preview-3d-btn" type="button" class="mini active-toggle" aria-pressed="true">3D Solid</button>
+                <button id="tool-preview-2d-btn" type="button" class="mini" aria-pressed="false">2D Teknis</button>
+              </div>
             </div>
-          </form>
+            <div class="tool-preview-wrap">
+              <div class="canvas-box">
+                <canvas id="tool-preview-canvas" class="tool-canvas-el" width="220" height="240" aria-label="Pratinjau geometri mata pisau 3D dan 2D"></canvas>
+              </div>
+              <div id="tool-specs-readout" class="tool-specs-grid num"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2 id="tool-form-title">Tambah / Ubah Mata Pisau</h2>
+              <button id="reset-tool-form-btn" type="button" class="mini">Pisau baru</button>
+            </div>
+            <form id="tool-form" class="form-grid">
+              <input id="tool-id" type="hidden">
+              <label for="tool-number">Nomor urut pisau
+                <input id="tool-number" class="num" type="number" min="1" max="99" value="7" required>
+              </label>
+              <label for="tool-name">Nama mata pisau
+                <input id="tool-name" type="text" placeholder="Contoh: Compression 6 mm" required>
+              </label>
+              <label for="tool-type">Jenis mata pisau
+                <select id="tool-type">
+                  <option value="end_mill">Pisau Rata (Up-cut)</option>
+                  <option value="compression">Compression (HPL/Plywood)</option>
+                  <option value="down_cut">Down-cut (Dado/Alur)</option>
+                  <option value="drill">Mata Bor (Dowel/Pin)</option>
+                  <option value="forstner">Bor Forstner (Engsel/Minifix)</option>
+                  <option value="ball_nose">Pisau Bulat (3D)</option>
+                  <option value="tapered_ball">Tapered Ball Nose (Ukiran)</option>
+                  <option value="v_bit">Pisau Huruf V</option>
+                  <option value="roundover">Profil Roundover</option>
+                  <option value="keyhole">Keyhole / T-Slot</option>
+                  <option value="surfacing">Surfacing / Rata Meja</option>
+                </select>
+              </label>
+              <label for="tool-dia">Diameter potong Ø (mm)
+                <input id="tool-dia" class="num" type="number" min="0.5" step="0.1" value="4" required>
+              </label>
+              <label for="tool-shank">Diameter gagang / shank (mm)
+                <input id="tool-shank" class="num" type="number" min="2" step="0.5" value="6" required>
+              </label>
+              <label for="tool-flute">Panjang pisau / flute (mm)
+                <input id="tool-flute" class="num" type="number" min="5" step="1" value="22" required>
+              </label>
+              <label for="tool-cut-dir">Arah spiral potong
+                <select id="tool-cut-dir">
+                  <option value="upcut">Up-cut (Tarik ke atas)</option>
+                  <option value="downcut">Down-cut (Tekan ke bawah)</option>
+                  <option value="compression">Compression (Atas + Bawah)</option>
+                  <option value="straight">Lurus (Straight)</option>
+                </select>
+              </label>
+              <label for="tool-vangle">Sudut ujung V / Bor (derajat)
+                <input id="tool-vangle" class="num" type="number" min="0" max="180" step="1" value="0">
+              </label>
+              <label for="tool-tip-radius">Radius ujung R (mm)
+                <input id="tool-tip-radius" class="num" type="number" min="0" step="0.5" value="0">
+              </label>
+              <label for="tool-pass">Kikisan per lapis (mm)
+                <input id="tool-pass" class="num" type="number" min="0.2" step="0.1" value="2.5" required>
+              </label>
+              <label for="tool-stepover">Jarak geser lintasan (%)
+                <input id="tool-stepover" class="num" type="number" min="5" max="100" step="1" value="40" required>
+              </label>
+              <label for="tool-feed">Kecepatan gerak (mm/menit)
+                <input id="tool-feed" class="num" type="number" min="50" step="50" value="1100" required>
+              </label>
+              <label for="tool-plunge">Kecepatan turun (mm/menit)
+                <input id="tool-plunge" class="num" type="number" min="50" step="25" value="350" required>
+              </label>
+              <label for="tool-rpm">Putaran motor (RPM)
+                <input id="tool-rpm" class="num" type="number" min="1000" max="30000" step="500" value="15000" required>
+              </label>
+              <div class="full-row">
+                <button type="submit" class="primary">Terapkan ke daftar</button>
+              </div>
+            </form>
+          </div>
         </div>
       </div>
     </section>
@@ -192,49 +246,55 @@
           <h2>Setelan Potong 2,5 Dimensi</h2>
           <button id="calc-25d-btn" type="button" class="primary">Hitung jalur 2.5D</button>
         </div>
+        <div class="mini-preview-strip">
+          <div class="mini-canvas-frame">
+            <canvas id="ops-mini-canvas" width="76" height="76" aria-label="Pratinjau 3D pisau utama"></canvas>
+          </div>
+          <div id="ops-mini-info" class="num">Pilih pisau untuk pratinjau.</div>
+        </div>
         <div class="form-grid three-col">
-          <label>Mata pisau utama
+          <label for="ops-tool-id">Mata pisau utama
             <select id="ops-tool-id"></select>
           </label>
-          <label>Sisi potong keliling
+          <label for="ops-cut-side">Sisi potong keliling
             <select id="ops-cut-side">
               <option value="outside" selected>Luar garis (ukuran papan pas)</option>
               <option value="inside">Dalam garis</option>
               <option value="on">Tepat di atas garis</option>
             </select>
           </label>
-          <label>Pola pengerukan kantong
+          <label for="ops-pocket-strategy">Pola pengerukan kantong
             <select id="ops-pocket-strategy">
               <option value="offset" selected>Mengikut keliling</option>
               <option value="raster">Garis bolak-balik (Zig-Zag)</option>
             </select>
           </label>
-          <label>Mode pengeboran lubang
+          <label for="ops-drill-mode">Mode pengeboran lubang
             <select id="ops-drill-mode">
               <option value="peck" selected>Bor bertahap (buang serbuk)</option>
               <option value="helical">Bor melingkar (lubang besar)</option>
             </select>
           </label>
-          <label>Langkah bor bertahap (mm)
-            <input id="ops-peck-step" type="number" min="0.5" step="0.5" value="3">
+          <label for="ops-peck-step">Langkah bor bertahap (mm)
+            <input id="ops-peck-step" class="num" type="number" min="0.5" step="0.5" value="3">
           </label>
-          <label>Jumlah jembatan penahan
-            <input id="ops-tab-count" type="number" min="0" max="12" step="1" value="4">
+          <label for="ops-tab-count">Jumlah jembatan penahan
+            <input id="ops-tab-count" class="num" type="number" min="0" max="12" step="1" value="4">
           </label>
-          <label>Lebar jembatan penahan (mm)
-            <input id="ops-tab-width" type="number" min="2" step="1" value="10">
+          <label for="ops-tab-width">Lebar jembatan penahan (mm)
+            <input id="ops-tab-width" class="num" type="number" min="2" step="1" value="10">
           </label>
-          <label>Tinggi jembatan penahan (mm)
-            <input id="ops-tab-height" type="number" min="0.5" step="0.5" value="2.5">
+          <label for="ops-tab-height">Tinggi jembatan penahan (mm)
+            <input id="ops-tab-height" class="num" type="number" min="0.5" step="0.5" value="2.5">
           </label>
-          <label>Panjang masuk landai (mm)
-            <input id="ops-ramp-len" type="number" min="0" step="1" value="12">
+          <label for="ops-ramp-len">Panjang masuk landai (mm)
+            <input id="ops-ramp-len" class="num" type="number" min="0" step="1" value="12">
           </label>
-          <label>Tinggi angkat aman Z (mm)
-            <input id="ops-safe-z" type="number" min="2" step="1" value="5">
+          <label for="ops-safe-z">Tinggi angkat aman Z (mm)
+            <input id="ops-safe-z" class="num" type="number" min="2" step="1" value="5">
           </label>
-          <label>Kelebihan potong tembus (mm)
-            <input id="ops-overcut" type="number" min="0" max="3" step="0.1" value="0.3">
+          <label for="ops-overcut">Kelebihan potong tembus (mm)
+            <input id="ops-overcut" class="num" type="number" min="0" max="3" step="0.1" value="0.3">
           </label>
         </div>
       </div>
@@ -251,18 +311,24 @@
         <div class="adv-sections">
           <fieldset class="adv-box">
             <legend><label class="check-row"><input id="vcarve-enabled" type="checkbox"> Ukir Huruf V &amp; Motif</label></legend>
+            <div class="mini-preview-strip">
+              <div class="mini-canvas-frame">
+                <canvas id="vcarve-mini-canvas" width="76" height="76" aria-label="Pratinjau 3D pisau huruf V"></canvas>
+              </div>
+              <div id="vcarve-mini-info" class="num">Pilih pisau untuk pratinjau.</div>
+            </div>
             <div class="form-grid">
-              <label>Pisau huruf V
+              <label for="vcarve-tool-id">Pisau huruf V
                 <select id="vcarve-tool-id"></select>
               </label>
-              <label>Kedalaman rata maksimal (mm)
-                <input id="vcarve-flat-depth" type="number" min="0.5" step="0.5" value="4">
+              <label for="vcarve-flat-depth">Kedalaman rata maksimal (mm)
+                <input id="vcarve-flat-depth" class="num" type="number" min="0.5" step="0.5" value="4">
               </label>
             </div>
             <label class="check-row"><input id="chamfer-enabled" type="checkbox"> Tambahkan talang tepi miring</label>
             <div class="form-grid">
-              <label>Lebar talang tepi (mm)
-                <input id="chamfer-width" type="number" min="0.5" step="0.5" value="2">
+              <label for="chamfer-width">Lebar talang tepi (mm)
+                <input id="chamfer-width" class="num" type="number" min="0.5" step="0.5" value="2">
               </label>
             </div>
           </fieldset>
@@ -270,37 +336,47 @@
           <fieldset class="adv-box">
             <legend><label class="check-row"><input id="ds-enabled" type="checkbox"> Potong Dua Sisi Bolak-Balik</label></legend>
             <div class="form-grid">
-              <label>Arah membalik papan
+              <label for="ds-flip-axis">Arah membalik papan
                 <select id="ds-flip-axis">
                   <option value="x" selected>Balik kiri-kanan (sumbu X)</option>
                   <option value="y">Balik atas-bawah (sumbu Y)</option>
                 </select>
               </label>
-              <label>Diameter pasak posisi (mm)
-                <input id="ds-pin-dia" type="number" min="2" step="0.5" value="6">
+              <label for="ds-pin-dia">Diameter pasak posisi (mm)
+                <input id="ds-pin-dia" class="num" type="number" min="2" step="0.5" value="6">
               </label>
-              <label>Kedalaman lubang pasak (mm)
-                <input id="ds-pin-depth" type="number" min="2" step="1" value="10">
+              <label for="ds-pin-depth">Kedalaman lubang pasak (mm)
+                <input id="ds-pin-depth" class="num" type="number" min="2" step="1" value="10">
               </label>
             </div>
           </fieldset>
 
           <fieldset class="adv-box">
             <legend><label class="check-row"><input id="s3d-enabled" type="checkbox"> Ukiran Permukaan 3 Dimensi</label></legend>
+            <div class="mini-preview-strip">
+              <div class="mini-canvas-frame">
+                <canvas id="s3d-rough-mini-canvas" width="76" height="76" aria-label="Pratinjau 3D pisau pengikisan kasar"></canvas>
+              </div>
+              <div id="s3d-rough-mini-info" class="num">Pilih pisau untuk pratinjau.</div>
+              <div class="mini-canvas-frame">
+                <canvas id="s3d-finish-mini-canvas" width="76" height="76" aria-label="Pratinjau 3D pisau perapian akhir"></canvas>
+              </div>
+              <div id="s3d-finish-mini-info" class="num">Pilih pisau untuk pratinjau.</div>
+            </div>
             <div class="form-grid">
-              <label>Pisau pengikisan kasar
+              <label for="s3d-rough-tool">Pisau pengikisan kasar
                 <select id="s3d-rough-tool"></select>
               </label>
-              <label>Pisau perapian akhir (bulat)
+              <label for="s3d-finish-tool">Pisau perapian akhir (bulat)
                 <select id="s3d-finish-tool"></select>
               </label>
-              <label>Sisa bahan untuk perapian (mm)
-                <input id="s3d-stock-leave" type="number" min="0.1" step="0.1" value="0.8">
+              <label for="s3d-stock-leave">Sisa bahan untuk perapian (mm)
+                <input id="s3d-stock-leave" class="num" type="number" min="0.1" step="0.1" value="0.8">
               </label>
-              <label>Jarak geser perapian akhir (%)
-                <input id="s3d-stepover" type="number" min="5" max="50" step="1" value="15">
+              <label for="s3d-stepover">Jarak geser perapian akhir (%)
+                <input id="s3d-stepover" class="num" type="number" min="5" max="50" step="1" value="15">
               </label>
-              <label>Arah sapuan akhir
+              <label for="s3d-angle">Arah sapuan akhir
                 <select id="s3d-angle">
                   <option value="0" selected>Mendatar (0°)</option>
                   <option value="90">Memanjang (90°)</option>
@@ -312,25 +388,114 @@
       </div>
     </section>
 
-    <!-- TAB 5: SIMULASI, KEAMANAN, & KODE MESIN (FASE 2-4) -->
+    <!-- TAB 5: SIMULASI 3D, KEAMANAN, & KODE MESIN (FASE 2-4) -->
     <section id="view-output" class="panel-view" role="tabpanel" aria-labelledby="tab-output" hidden>
-      <div class="split-grid">
+      <div class="split-grid sim-layout">
         <div class="card">
           <div class="card-head">
-            <h2>Pratinjau Jalur &amp; Simulasi</h2>
+            <h2>Pratinjau Jalur &amp; Simulasi 3D Solid</h2>
             <div class="btn-row">
               <button id="mode-path-btn" type="button" class="secondary active-chip">Jalur pisau</button>
               <button id="mode-sim-btn" type="button" class="secondary">Simulasi kikis</button>
             </div>
           </div>
-          <div class="canvas-box">
-            <canvas id="cam-canvas" width="520" height="320" aria-label="Pratinjau jalur potong dan simulasi hasil CNC"></canvas>
+
+          <div id="sim-state-box" class="state-box" hidden></div>
+
+          <div id="cam-view-wrap">
+            <div class="canvas-box">
+              <canvas id="cam-canvas" width="520" height="320" aria-label="Pratinjau jalur potong 2D"></canvas>
+            </div>
+            <div class="legend-row">
+              <span><i class="swatch cut"></i>Jalur potong</span>
+              <span><i class="swatch tab"></i>Jembatan penahan</span>
+              <span><i class="swatch plunge"></i>Turun / landai</span>
+              <span><i class="swatch rapid"></i>Gerak udara</span>
+            </div>
           </div>
-          <div class="legend-row">
-            <span><i class="dot cut"></i>Jalur potong</span>
-            <span><i class="dot tab"></i>Jembatan penahan</span>
-            <span><i class="dot plunge"></i>Turun / landai</span>
-            <span><i class="dot rapid"></i>Gerak udara</span>
+
+          <div id="sim-viewport-wrap" hidden>
+            <div class="card-head">
+              <div class="btn-row">
+                <button id="cam-iso-btn" type="button" class="mini active-toggle" aria-pressed="true">Iso 3D</button>
+                <button id="cam-top-btn" type="button" class="mini" aria-pressed="false">Atas</button>
+                <button id="cam-bottom-btn" type="button" class="mini" aria-pressed="false">Bawah</button>
+                <button id="cam-front-btn" type="button" class="mini" aria-pressed="false">Depan</button>
+                <button id="sim-collision-btn" type="button" class="mini">Lompat Tabrakan (0)</button>
+              </div>
+            </div>
+            <div class="canvas-box">
+              <canvas id="sim-canvas" class="sim-canvas-el" width="840" height="460" aria-label="Viewport simulasi pemotongan CNC 3D solid"></canvas>
+              <div class="hud-bar num">
+                <div class="hud-coords">
+                  <span>X: <strong id="hud-x">0.0</strong> mm</span>
+                  <span>Y: <strong id="hud-y">0.0</strong> mm</span>
+                  <span>Z: <strong id="hud-z">0.0</strong> mm</span>
+                </div>
+                <div>
+                  <span id="hud-engine">WebGL 3D Solid</span>
+                  <span class="hud-muted"> · </span>
+                  <span id="hud-tool">—</span>
+                  <span class="hud-muted"> · </span>
+                  <span id="hud-time">0.0 s</span>
+                  <span class="hud-muted"> · </span>
+                  <span id="hud-progress">0%</span>
+                </div>
+              </div>
+            </div>
+            <div class="sim-controls">
+              <div class="sim-row">
+                <button id="sim-play-btn" type="button" class="primary">Putar</button>
+                <button id="sim-prev-btn" type="button" class="mini" aria-label="Langkah sebelumnya">Mundur</button>
+                <button id="sim-next-btn" type="button" class="mini" aria-label="Langkah berikutnya">Maju</button>
+                <div class="scrubber-wrap">
+                  <input id="sim-scrubber" class="num" type="range" min="0" max="100" step="1" value="0" aria-label="Linimasa simulasi pemotongan">
+                  <span id="sim-pct-label" class="num">0%</span>
+                </div>
+                <select id="sim-speed" class="state-select" aria-label="Kecepatan simulasi">
+                  <option value="1">1x</option>
+                  <option value="4" selected>4x</option>
+                  <option value="10">10x</option>
+                  <option value="25">25x</option>
+                </select>
+              </div>
+              <div class="sim-row">
+                <label for="sim-sheet-select">Lembaran
+                  <select id="sim-sheet-select" class="state-select" aria-label="Lembaran simulasi"></select>
+                </label>
+                <label for="sim-side-select">Sisi balok
+                  <select id="sim-side-select" class="state-select" aria-label="Sisi balok 3D">
+                    <option value="top">Sisi Atas (Top)</option>
+                    <option value="bottom">Sisi Bawah (Bottom)</option>
+                    <option value="both">Gabung 3D (2 Sisi)</option>
+                  </select>
+                </label>
+                <label for="sim-focus-part-select">Cakupan simulasi
+                  <select id="sim-focus-part-select" class="state-select" aria-label="Cakupan simulasi papan">
+                    <option value="sheet">1 Lembar Penuh</option>
+                  </select>
+                </label>
+                <label for="sim-op-select">Operasi
+                  <select id="sim-op-select" class="state-select" aria-label="Lompat ke operasi">
+                    <option value="">Semua operasi</option>
+                  </select>
+                </label>
+              </div>
+              <div class="layer-bar">
+                <label><input id="layer-stock" type="checkbox" checked> Stok 3D</label>
+                <label><input id="layer-spoilboard" type="checkbox" checked> Spoilboard</label>
+                <label><input id="layer-toolpath" type="checkbox" checked> Jalur potong</label>
+                <label><input id="layer-cutter" type="checkbox" checked> Pisau / spindle</label>
+                <label><input id="layer-collisions" type="checkbox" checked> Tabrakan</label>
+              </div>
+            </div>
+            <div class="legend-row">
+              <span><i class="swatch cut"></i>Jalur potong</span>
+              <span><i class="swatch tab"></i>Jembatan penahan</span>
+              <span><i class="swatch plunge"></i>Turun / landai</span>
+              <span><i class="swatch rapid"></i>Gerak udara (G0)</span>
+              <span><i class="swatch collision"></i>Tabrakan / Gouge</span>
+            </div>
           </div>
         </div>
 
@@ -338,12 +503,12 @@
           <div class="card-head">
             <h2>Keluaran Mesin CNC</h2>
             <div class="btn-row">
-              <button id="preview-su-btn" type="button" class="secondary" disabled>Pratinjau di SketchUp</button>
+              <button id="preview-su-btn" type="button" disabled>Pratinjau di SketchUp</button>
               <button id="save-gcode-btn" type="button" class="primary" disabled>Simpan kode mesin</button>
             </div>
           </div>
           <div class="form-grid compact">
-            <label>Pengendali mesin CNC tujuan
+            <label for="machine-select">Pengendali mesin CNC tujuan
               <select id="machine-select">
                 <option value="grbl" selected>GRBL (.nc)</option>
                 <option value="mach3">Mach3 (.tap)</option>
@@ -351,7 +516,7 @@
               </select>
             </label>
           </div>
-          <div id="cam-summary" class="summary-strip">Belum ada jalur potong yang dihitung.</div>
+          <div id="cam-summary" class="summary-strip num">Belum ada jalur potong yang dihitung.</div>
           <ul id="safety-list" class="safety-list"></ul>
           <details class="code-preview">
             <summary>Lihat cuplikan perintah mesin CNC</summary>
@@ -362,6 +527,10 @@
     </section>
   </main>
 
+  <script src="tool_preview.js"></script>
+  <script src="sim_kernel.js"></script>
+  <script src="sim_renderer_webgl.js"></script>
+  <script src="sim_player.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

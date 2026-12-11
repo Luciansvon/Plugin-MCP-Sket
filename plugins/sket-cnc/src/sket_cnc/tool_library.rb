@@ -10,24 +10,74 @@ module BimaPlugin_sket_cnc
 
     def fallback_tools
       [
-        { 'id' => 'endmill_3', 'number' => 1, 'name' => 'Pisau Rata 3 mm', 'tool_type' => 'end_mill',
+        { 'id' => 'endmill_3', 'number' => 1, 'name' => 'Pisau Rata 3 mm (Up-cut)', 'tool_type' => 'end_mill',
           'diameter_mm' => 3.0, 'flutes' => 2, 'v_angle_deg' => 0.0, 'pass_depth_mm' => 2.0,
-          'stepover_pct' => 40.0, 'feed_rate_mm_min' => 900.0, 'plunge_rate_mm_min' => 300.0, 'spindle_rpm' => 16000 },
-        { 'id' => 'endmill_6', 'number' => 2, 'name' => 'Pisau Rata 6 mm', 'tool_type' => 'end_mill',
+          'stepover_pct' => 40.0, 'feed_rate_mm_min' => 900.0, 'plunge_rate_mm_min' => 300.0, 'spindle_rpm' => 16000,
+          'shank_diameter_mm' => 3.175, 'flute_length_mm' => 15.0, 'cut_direction' => 'upcut', 'tip_radius_mm' => 0.0 },
+        { 'id' => 'endmill_6', 'number' => 2, 'name' => 'Pisau Rata 6 mm (Up-cut)', 'tool_type' => 'end_mill',
           'diameter_mm' => 6.0, 'flutes' => 2, 'v_angle_deg' => 0.0, 'pass_depth_mm' => 3.5,
-          'stepover_pct' => 45.0, 'feed_rate_mm_min' => 1400.0, 'plunge_rate_mm_min' => 450.0, 'spindle_rpm' => 15000 },
-        { 'id' => 'endmill_8', 'number' => 3, 'name' => 'Pisau Rata 8 mm', 'tool_type' => 'end_mill',
+          'stepover_pct' => 45.0, 'feed_rate_mm_min' => 1400.0, 'plunge_rate_mm_min' => 450.0, 'spindle_rpm' => 15000,
+          'shank_diameter_mm' => 6.0, 'flute_length_mm' => 22.0, 'cut_direction' => 'upcut', 'tip_radius_mm' => 0.0 },
+        { 'id' => 'endmill_8', 'number' => 3, 'name' => 'Pisau Rata 8 mm (Up-cut)', 'tool_type' => 'end_mill',
           'diameter_mm' => 8.0, 'flutes' => 2, 'v_angle_deg' => 0.0, 'pass_depth_mm' => 4.5,
-          'stepover_pct' => 45.0, 'feed_rate_mm_min' => 1600.0, 'plunge_rate_mm_min' => 500.0, 'spindle_rpm' => 14000 },
-        { 'id' => 'ball_6', 'number' => 4, 'name' => 'Pisau Bulat 6 mm', 'tool_type' => 'ball_nose',
-          'diameter_mm' => 6.0, 'flutes' => 2, 'v_angle_deg' => 0.0, 'pass_depth_mm' => 2.5,
-          'stepover_pct' => 15.0, 'feed_rate_mm_min' => 1200.0, 'plunge_rate_mm_min' => 400.0, 'spindle_rpm' => 16000 },
-        { 'id' => 'vbit_90_12', 'number' => 5, 'name' => 'Pisau Huruf V 90° 12 mm', 'tool_type' => 'v_bit',
-          'diameter_mm' => 12.0, 'flutes' => 2, 'v_angle_deg' => 90.0, 'pass_depth_mm' => 3.0,
-          'stepover_pct' => 20.0, 'feed_rate_mm_min' => 1000.0, 'plunge_rate_mm_min' => 350.0, 'spindle_rpm' => 16000 },
-        { 'id' => 'drill_5', 'number' => 6, 'name' => 'Mata Bor 5 mm', 'tool_type' => 'drill',
+          'stepover_pct' => 45.0, 'feed_rate_mm_min' => 1600.0, 'plunge_rate_mm_min' => 500.0, 'spindle_rpm' => 14000,
+          'shank_diameter_mm' => 8.0, 'flute_length_mm' => 28.0, 'cut_direction' => 'upcut', 'tip_radius_mm' => 0.0 },
+        { 'id' => 'comp_6', 'number' => 4, 'name' => 'Compression 6 mm (HPL/Plywood)', 'tool_type' => 'compression',
+          'diameter_mm' => 6.0, 'flutes' => 2, 'v_angle_deg' => 0.0, 'pass_depth_mm' => 3.5,
+          'stepover_pct' => 45.0, 'feed_rate_mm_min' => 1300.0, 'plunge_rate_mm_min' => 400.0, 'spindle_rpm' => 16000,
+          'shank_diameter_mm' => 6.0, 'flute_length_mm' => 22.0, 'cut_direction' => 'compression', 'tip_radius_mm' => 0.0 },
+        { 'id' => 'comp_8', 'number' => 5, 'name' => 'Compression 8 mm (Produksi)', 'tool_type' => 'compression',
+          'diameter_mm' => 8.0, 'flutes' => 2, 'v_angle_deg' => 0.0, 'pass_depth_mm' => 4.5,
+          'stepover_pct' => 45.0, 'feed_rate_mm_min' => 1500.0, 'plunge_rate_mm_min' => 450.0, 'spindle_rpm' => 15000,
+          'shank_diameter_mm' => 8.0, 'flute_length_mm' => 28.0, 'cut_direction' => 'compression', 'tip_radius_mm' => 0.0 },
+        { 'id' => 'downcut_6', 'number' => 6, 'name' => 'Down-cut 6 mm (Dado/Groove)', 'tool_type' => 'down_cut',
+          'diameter_mm' => 6.0, 'flutes' => 2, 'v_angle_deg' => 0.0, 'pass_depth_mm' => 3.0,
+          'stepover_pct' => 40.0, 'feed_rate_mm_min' => 1100.0, 'plunge_rate_mm_min' => 350.0, 'spindle_rpm' => 16000,
+          'shank_diameter_mm' => 6.0, 'flute_length_mm' => 22.0, 'cut_direction' => 'downcut', 'tip_radius_mm' => 0.0 },
+        { 'id' => 'drill_5', 'number' => 7, 'name' => 'Mata Bor 5 mm (Shelf Pin)', 'tool_type' => 'drill',
           'diameter_mm' => 5.0, 'flutes' => 2, 'v_angle_deg' => 118.0, 'pass_depth_mm' => 3.0,
-          'stepover_pct' => 100.0, 'feed_rate_mm_min' => 600.0, 'plunge_rate_mm_min' => 250.0, 'spindle_rpm' => 10000 }
+          'stepover_pct' => 100.0, 'feed_rate_mm_min' => 600.0, 'plunge_rate_mm_min' => 250.0, 'spindle_rpm' => 10000,
+          'shank_diameter_mm' => 6.0, 'flute_length_mm' => 30.0, 'cut_direction' => 'upcut', 'tip_radius_mm' => 0.0 },
+        { 'id' => 'drill_8', 'number' => 8, 'name' => 'Mata Bor 8 mm (Dowel)', 'tool_type' => 'drill',
+          'diameter_mm' => 8.0, 'flutes' => 2, 'v_angle_deg' => 118.0, 'pass_depth_mm' => 3.5,
+          'stepover_pct' => 100.0, 'feed_rate_mm_min' => 550.0, 'plunge_rate_mm_min' => 220.0, 'spindle_rpm' => 9000,
+          'shank_diameter_mm' => 8.0, 'flute_length_mm' => 35.0, 'cut_direction' => 'upcut', 'tip_radius_mm' => 0.0 },
+        { 'id' => 'forstner_15', 'number' => 9, 'name' => 'Bor Forstner 15 mm (Minifix)', 'tool_type' => 'forstner',
+          'diameter_mm' => 15.0, 'flutes' => 2, 'v_angle_deg' => 180.0, 'pass_depth_mm' => 2.0,
+          'stepover_pct' => 60.0, 'feed_rate_mm_min' => 500.0, 'plunge_rate_mm_min' => 200.0, 'spindle_rpm' => 9000,
+          'shank_diameter_mm' => 8.0, 'flute_length_mm' => 18.0, 'cut_direction' => 'straight', 'tip_radius_mm' => 0.0 },
+        { 'id' => 'forstner_35', 'number' => 10, 'name' => 'Bor Forstner 35 mm (Engsel)', 'tool_type' => 'forstner',
+          'diameter_mm' => 35.0, 'flutes' => 2, 'v_angle_deg' => 180.0, 'pass_depth_mm' => 1.5,
+          'stepover_pct' => 60.0, 'feed_rate_mm_min' => 400.0, 'plunge_rate_mm_min' => 180.0, 'spindle_rpm' => 7000,
+          'shank_diameter_mm' => 10.0, 'flute_length_mm' => 16.0, 'cut_direction' => 'straight', 'tip_radius_mm' => 0.0 },
+        { 'id' => 'ball_6', 'number' => 11, 'name' => 'Pisau Bulat 6 mm (3D)', 'tool_type' => 'ball_nose',
+          'diameter_mm' => 6.0, 'flutes' => 2, 'v_angle_deg' => 0.0, 'pass_depth_mm' => 2.5,
+          'stepover_pct' => 15.0, 'feed_rate_mm_min' => 1200.0, 'plunge_rate_mm_min' => 400.0, 'spindle_rpm' => 16000,
+          'shank_diameter_mm' => 6.0, 'flute_length_mm' => 22.0, 'cut_direction' => 'upcut', 'tip_radius_mm' => 3.0 },
+        { 'id' => 'taper_ball_r1', 'number' => 12, 'name' => 'Tapered Ball Nose R1.0 (Ukiran)', 'tool_type' => 'tapered_ball',
+          'diameter_mm' => 6.0, 'flutes' => 2, 'v_angle_deg' => 5.26, 'pass_depth_mm' => 1.0,
+          'stepover_pct' => 12.0, 'feed_rate_mm_min' => 700.0, 'plunge_rate_mm_min' => 250.0, 'spindle_rpm' => 18000,
+          'shank_diameter_mm' => 6.0, 'flute_length_mm' => 30.0, 'cut_direction' => 'upcut', 'tip_radius_mm' => 1.0 },
+        { 'id' => 'vbit_90_12', 'number' => 13, 'name' => 'Pisau V 90° Ø12 mm (Chamfer/Lipat)', 'tool_type' => 'v_bit',
+          'diameter_mm' => 12.0, 'flutes' => 2, 'v_angle_deg' => 90.0, 'pass_depth_mm' => 3.0,
+          'stepover_pct' => 20.0, 'feed_rate_mm_min' => 1000.0, 'plunge_rate_mm_min' => 350.0, 'spindle_rpm' => 16000,
+          'shank_diameter_mm' => 6.0, 'flute_length_mm' => 12.0, 'cut_direction' => 'straight', 'tip_radius_mm' => 0.0 },
+        { 'id' => 'vbit_60_12', 'number' => 14, 'name' => 'Pisau V 60° Ø12 mm (Detail/Huruf)', 'tool_type' => 'v_bit',
+          'diameter_mm' => 12.0, 'flutes' => 2, 'v_angle_deg' => 60.0, 'pass_depth_mm' => 2.5,
+          'stepover_pct' => 15.0, 'feed_rate_mm_min' => 800.0, 'plunge_rate_mm_min' => 300.0, 'spindle_rpm' => 16000,
+          'shank_diameter_mm' => 6.0, 'flute_length_mm' => 14.0, 'cut_direction' => 'straight', 'tip_radius_mm' => 0.0 },
+        { 'id' => 'surfacing_25', 'number' => 15, 'name' => 'Pisau Rata Meja Ø25 mm', 'tool_type' => 'surfacing',
+          'diameter_mm' => 25.0, 'flutes' => 2, 'v_angle_deg' => 0.0, 'pass_depth_mm' => 1.5,
+          'stepover_pct' => 50.0, 'feed_rate_mm_min' => 2500.0, 'plunge_rate_mm_min' => 500.0, 'spindle_rpm' => 12000,
+          'shank_diameter_mm' => 8.0, 'flute_length_mm' => 10.0, 'cut_direction' => 'straight', 'tip_radius_mm' => 0.0 },
+        { 'id' => 'roundover_r3', 'number' => 16, 'name' => 'Pisau Profil Roundover R3 mm', 'tool_type' => 'roundover',
+          'diameter_mm' => 12.0, 'flutes' => 2, 'v_angle_deg' => 0.0, 'pass_depth_mm' => 1.5,
+          'stepover_pct' => 20.0, 'feed_rate_mm_min' => 900.0, 'plunge_rate_mm_min' => 300.0, 'spindle_rpm' => 16000,
+          'shank_diameter_mm' => 6.0, 'flute_length_mm' => 12.0, 'cut_direction' => 'straight', 'tip_radius_mm' => 3.0 },
+        { 'id' => 'keyhole_10', 'number' => 17, 'name' => 'Pisau Keyhole / T-Slot Ø10 mm', 'tool_type' => 'keyhole',
+          'diameter_mm' => 10.0, 'flutes' => 2, 'v_angle_deg' => 0.0, 'pass_depth_mm' => 2.0,
+          'stepover_pct' => 30.0, 'feed_rate_mm_min' => 800.0, 'plunge_rate_mm_min' => 250.0, 'spindle_rpm' => 14000,
+          'shank_diameter_mm' => 6.0, 'flute_length_mm' => 14.0, 'cut_direction' => 'straight', 'tip_radius_mm' => 0.0 }
       ]
     end
 
@@ -36,8 +86,19 @@ module BimaPlugin_sket_cnc
         { 'id' => 'softwood', 'name' => 'Kayu Lunak (Pinus / Sengon)', 'feed_multiplier' => 1.0, 'pass_depth_multiplier' => 1.0, 'rpm_multiplier' => 1.0 },
         { 'id' => 'hardwood', 'name' => 'Kayu Keras (Jati / Mahoni / Sungkai)', 'feed_multiplier' => 0.72, 'pass_depth_multiplier' => 0.75, 'rpm_multiplier' => 0.95 },
         { 'id' => 'mdf', 'name' => 'Papan MDF / Tripleks', 'feed_multiplier' => 1.1, 'pass_depth_multiplier' => 1.0, 'rpm_multiplier' => 1.0 },
-        { 'id' => 'acrylic', 'name' => 'Akrilik', 'feed_multiplier' => 0.65, 'pass_depth_multiplier' => 0.6, 'rpm_multiplier' => 0.8 }
+        { 'id' => 'acrylic', 'name' => 'Akrilik', 'feed_multiplier' => 0.65, 'pass_depth_multiplier' => 0.6, 'rpm_multiplier' => 0.8 },
+        # rpm_multiplier 1.0 keeps compression bits at their 16000 rpm base.
+        { 'id' => 'plywood_hpl', 'name' => 'Plywood / Multiplex + HPL', 'feed_multiplier' => 0.85, 'pass_depth_multiplier' => 0.8, 'rpm_multiplier' => 1.0 }
       ]
+    end
+
+    # Adds missing built-in bits to a saved library without touching custom entries.
+    def merge_missing_defaults(tools)
+      return fallback_tools unless tools.is_a?(Array) && !tools.empty?
+
+      existing_ids = tools.map { |t| t['id'].to_s if t.is_a?(Hash) }.compact
+      missing = fallback_tools.reject { |t| existing_ids.include?(t['id']) }
+      tools + missing
     end
 
     def load(model)
@@ -47,13 +108,13 @@ module BimaPlugin_sket_cnc
         { 'tools' => fallback_tools, 'materials' => fallback_materials }
       end
 
-      tools = defaults['tools'] || fallback_tools
+      tools = merge_missing_defaults(defaults['tools'] || fallback_tools)
       material = 'softwood'
       if model&.respond_to?(:get_attribute)
         saved_json = model.get_attribute(DICT, 'tools_json')
         if saved_json.is_a?(String) && !saved_json.empty?
           parsed = JSON.parse(saved_json)
-          tools = parsed if parsed.is_a?(Array) && !parsed.empty?
+          tools = merge_missing_defaults(parsed) if parsed.is_a?(Array) && !parsed.empty?
         end
         saved_mat = model.get_attribute(DICT, 'material')
         material = saved_mat if saved_mat.is_a?(String) && !saved_mat.empty?
@@ -67,7 +128,7 @@ module BimaPlugin_sket_cnc
       raise ArgumentError, 'Buka model SketchUp terlebih dahulu.' unless model
 
       valid_tools = validate_tools!(tools)
-      mat = %w[softwood hardwood mdf acrylic].include?(material.to_s) ? material.to_s : 'softwood'
+      mat = %w[softwood hardwood mdf acrylic plywood_hpl].include?(material.to_s) ? material.to_s : 'softwood'
 
       model.start_operation('Sket CNC: Simpan Pustaka Pisau', true) if manage_operation
       model.set_attribute(DICT, 'tools_json', JSON.generate(valid_tools))
@@ -95,15 +156,19 @@ module BimaPlugin_sket_cnc
           'id' => t['id'].to_s.empty? ? "tool_#{idx + 1}" : t['id'].to_s,
           'number' => t.fetch('number', idx + 1).to_i.clamp(1, 99),
           'name' => t['name'].to_s.strip.empty? ? "Pisau #{idx + 1}" : t['name'].to_s.strip,
-          'tool_type' => %w[end_mill ball_nose v_bit drill].include?(t['tool_type'].to_s) ? t['tool_type'].to_s : 'end_mill',
+          'tool_type' => %w[end_mill ball_nose v_bit drill compression down_cut forstner tapered_ball roundover keyhole surfacing].include?(t['tool_type'].to_s) ? t['tool_type'].to_s : 'end_mill',
           'diameter_mm' => dia,
           'flutes' => t.fetch('flutes', 2).to_i.clamp(1, 8),
-          'v_angle_deg' => t.fetch('v_angle_deg', 90.0).to_f.clamp(0.0, 150.0),
+          'v_angle_deg' => t.fetch('v_angle_deg', 90.0).to_f.clamp(0.0, 180.0),
           'pass_depth_mm' => pass_d,
           'stepover_pct' => t.fetch('stepover_pct', 40.0).to_f.clamp(5.0, 100.0),
           'feed_rate_mm_min' => feed,
           'plunge_rate_mm_min' => plunge,
-          'spindle_rpm' => t.fetch('spindle_rpm', 15000).to_i.clamp(1000, 30000)
+          'spindle_rpm' => t.fetch('spindle_rpm', 15000).to_i.clamp(1000, 30000),
+          'shank_diameter_mm' => t.fetch('shank_diameter_mm', [dia, 6.0].max).to_f,
+          'flute_length_mm' => t.fetch('flute_length_mm', (dia * 3.5).clamp(12.0, 45.0)).to_f,
+          'cut_direction' => %w[upcut downcut compression straight].include?(t['cut_direction'].to_s) ? t['cut_direction'].to_s : 'upcut',
+          'tip_radius_mm' => [t.fetch('tip_radius_mm', 0.0).to_f, 0.0].max
         }
       end
     end

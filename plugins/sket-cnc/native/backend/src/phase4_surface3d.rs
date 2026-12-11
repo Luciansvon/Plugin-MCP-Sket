@@ -1,4 +1,3 @@
-use crate::geom2d::dist;
 use crate::model::{
     PartSpec, SheetPlacement, SimulationGrid, Surface3dConfig, ToolSpec, ToolpathPass,
     ToolpathSegment,
@@ -336,89 +335,13 @@ pub fn generate_3d_surface_passes(
 }
 
 /// Simulate material removal across sheet 0 for visual depth-map preview.
+///
+/// Collision details live in `SimReport`; this legacy entry point keeps returning
+/// only the grid so existing callers stay unchanged.
 pub fn simulate_stock(
     sheet: &SheetPlacement,
     toolpaths: &[ToolpathPass],
     tools: &[ToolSpec],
 ) -> SimulationGrid {
-    let grid_w = 64usize;
-    let grid_h = ((64.0 * (sheet.length_mm / sheet.width_mm.max(1.0))).round() as usize).clamp(32, 96);
-    let thickness_mm = sheet
-        .pieces
-        .iter()
-        .map(|p| p.thickness_mm)
-        .fold(18.0f64, f64::max);
-
-    let mut depths = vec![0.0f64; grid_w * grid_h];
-    let cell_w = sheet.width_mm / (grid_w as f64);
-    let cell_h = sheet.length_mm / (grid_h as f64);
-
-    for pass in toolpaths {
-        if pass.sheet_index != sheet.sheet_index || pass.side != "top" {
-            continue;
-        }
-        let tool_rad = tools
-            .iter()
-            .find(|t| t.id == pass.tool_id)
-            .map(|t| t.diameter_mm * 0.5)
-            .unwrap_or(3.0);
-        let r_cells_x = ((tool_rad / cell_w).ceil() as isize).max(1);
-        let r_cells_y = ((tool_rad / cell_h).ceil() as isize).max(1);
-
-        for seg in &pass.segments {
-            if seg.move_kind == "rapid" {
-                continue;
-            }
-            let len_xy = dist([seg.from[0], seg.from[1]], [seg.to[0], seg.to[1]]);
-            let steps = ((len_xy / (cell_w.min(cell_h) * 0.5)).ceil() as usize).clamp(1, 200);
-            for s in 0..=steps {
-                let t = (s as f64) / (steps as f64);
-                let px = seg.from[0] + (seg.to[0] - seg.from[0]) * t;
-                let py = seg.from[1] + (seg.to[1] - seg.from[1]) * t;
-                let pz = seg.from[2] + (seg.to[2] - seg.from[2]) * t;
-                if pz >= 0.0 {
-                    continue;
-                }
-                let cx = (px / cell_w).floor() as isize;
-                let cy = (py / cell_h).floor() as isize;
-                for oy in -r_cells_y..=r_cells_y {
-                    for ox in -r_cells_x..=r_cells_x {
-                        let gx = cx + ox;
-                        let gy = cy + oy;
-                        if gx < 0 || gy < 0 || gx >= grid_w as isize || gy >= grid_h as isize {
-                            continue;
-                        }
-                        let cell_cx = (gx as f64 + 0.5) * cell_w;
-                        let cell_cy = (gy as f64 + 0.5) * cell_h;
-                        if dist([px, py], [cell_cx, cell_cy]) <= tool_rad.max(cell_w * 0.6) {
-                            let idx = (gy as usize) * grid_w + (gx as usize);
-                            depths[idx] = depths[idx].min(pz.max(-thickness_mm - 1.0));
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let min_z = depths.iter().copied().fold(0.0f64, f64::min);
-    let total_removed: f64 = depths.iter().map(|&z| (-z).clamp(0.0, thickness_mm)).sum();
-    let total_vol = (depths.len() as f64) * thickness_mm;
-    let pct = if total_vol > 0.0 {
-        ((total_removed / total_vol) * 1000.0).round() / 10.0
-    } else {
-        0.0
-    };
-
-    SimulationGrid {
-        sheet_index: sheet.sheet_index,
-        width_mm: sheet.width_mm,
-        length_mm: sheet.length_mm,
-        thickness_mm,
-        grid_w,
-        grid_h,
-        depths_mm: depths.into_iter().map(|z| (z * 100.0).round() / 100.0).collect(),
-        min_z_mm: (min_z * 100.0).round() / 100.0,
-        removed_volume_pct: pct,
-        through_cut_detected: min_z <= -thickness_mm + 0.05,
-    }
+    crate::sim_engine::simulate_sheet(sheet, "top", toolpaths, tools).grid
 }

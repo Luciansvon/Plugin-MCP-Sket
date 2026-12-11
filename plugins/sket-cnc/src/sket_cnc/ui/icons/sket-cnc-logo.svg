@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-labelledby="sket-cnc-title sket-cnc-desc">
+  <title id="sket-cnc-title">Sket CNC</title>
+  <desc id="sket-cnc-desc">Mata pisau CNC tebal di dalam jalur potong melingkar.</desc>
+  <rect width="64" height="64" rx="12" fill="#184ea5"/>
+  <g fill="none" stroke="#7db8ff" stroke-width="5" stroke-linecap="round">
+    <path d="M32 10 A22 22 0 0 0 32 54"/>
+    <path d="M32 54 A22 22 0 0 0 32 10"/>
+  </g>
+  <path d="M28 12h8v24h5v5h-5l-4 8-4-8h-5v-5h5z" fill="#ffffff"/>
+</svg>

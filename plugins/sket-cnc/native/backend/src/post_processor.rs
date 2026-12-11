@@ -1,6 +1,33 @@
 use crate::model::{CamSummary, GcodeOutput, ToolpathPass};
 use std::fmt::Write as _;
 
+// GRBL and many senders close a comment at the first ')', so labels may not
+// contain parentheses or non-ASCII bytes.
+fn gcode_comment(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '(' => '[',
+            ')' => ']',
+            'Ø' | 'ø' => 'D',
+            c if c.is_ascii() && !c.is_control() => c,
+            _ => '_',
+        })
+        .collect()
+}
+
+fn emit_rapid(out: &mut String, to: [f64; 3], current_z: Option<f64>) {
+    if current_z.map_or(true,|z| to[2] > z + 1e-4) {
+        // Retract straight up before any XY travel, otherwise the bit sweeps
+        // diagonally through clamps or stock during the combined rapid.
+        let _ = writeln!(out, "G0 Z{:.3}", to[2]);
+        let _ = writeln!(out, "G0 X{:.3} Y{:.3}", to[0], to[1]);
+    } else if current_z.map_or(true,|z| (z - to[2]).abs() > 1e-4) {
+        let _ = writeln!(out, "G0 X{:.3} Y{:.3} Z{:.3}", to[0], to[1], to[2]);
+    } else {
+        let _ = writeln!(out, "G0 X{:.3} Y{:.3}", to[0], to[1]);
+    }
+}
+
 pub fn generate_gcode_outputs(
     machine: &str,
     project_name: &str,
@@ -62,12 +89,15 @@ fn render_side(
 ) -> String {
     let mut out = String::with_capacity(8192);
     let side_label = if side == "bottom" { "Sisi Bawah" } else { "Sisi Atas" };
-    let _ = writeln!(out, "(Proyek: {} - {})", project, side_label);
-    let _ = writeln!(out, "(Dibuat oleh Sket CNC | Mesin: {})", machine);
+    let _ = writeln!(out, "({})", gcode_comment(&format!("Proyek: {project} - {side_label}")));
+    let _ = writeln!(out, "({})", gcode_comment(&format!("Dibuat oleh Sket CNC | Mesin: {machine}")));
     let _ = writeln!(
         out,
-        "(Perkiraan waktu total: {:.1} menit | Kedalaman Z terdalam: {:.2} mm)",
-        summary.estimated_minutes, summary.min_z_mm
+        "({})",
+        gcode_comment(&format!(
+            "Perkiraan waktu total: {:.1} menit | Kedalaman Z terdalam: {:.2} mm",
+            summary.estimated_minutes, summary.min_z_mm
+        ))
     );
 
     match machine {
@@ -88,27 +118,39 @@ fn render_side(
 
     let mut current_tool: Option<u32> = None;
     let mut current_rpm: u32 = 0;
+    let mut current_z: Option<f64> = None;
 
     for pass in passes {
-        let _ = writeln!(out, "({} - {})", pass.label, pass.tool_name);
+        let _ = writeln!(
+            out,
+            "({})",
+            gcode_comment(&format!("{} - {}", pass.label, pass.tool_name))
+        );
         if current_tool != Some(pass.tool_number) {
+            let _ = writeln!(out, "M5");
             match machine {
                 "mach3" => {
-                    let _ = writeln!(out, "M5");
                     let _ = writeln!(out, "T{} M6", pass.tool_number);
                 }
                 "linuxcnc" => {
-                    let _ = writeln!(out, "M5");
                     let _ = writeln!(out, "T{} M6 G43", pass.tool_number);
                 }
                 _ => {
-                    let _ = writeln!(out, "(Ganti Mata Pisau T{}: {})", pass.tool_number, pass.tool_name);
+                    let _ = writeln!(
+                        out,
+                        "({})",
+                        gcode_comment(&format!("Ganti Mata Pisau T{}: {}", pass.tool_number, pass.tool_name))
+                    );
                 }
             }
+            // M5 stopped the spindle, so the next pass must issue M3 again even
+            // when the RPM value did not change.
             current_tool = Some(pass.tool_number);
+            current_rpm = 0;
         }
         if current_rpm != pass.spindle_rpm {
             let _ = writeln!(out, "M3 S{}", pass.spindle_rpm);
+            let _ = writeln!(out, "G4 P3");
             current_rpm = pass.spindle_rpm;
         }
 
@@ -119,18 +161,11 @@ fn render_side(
                 || (last_pos.unwrap()[1] - seg.from[1]).abs() > 1e-4
                 || (last_pos.unwrap()[2] - seg.from[2]).abs() > 1e-4
             {
-                let _ = writeln!(
-                    out,
-                    "G0 X{:.3} Y{:.3} Z{:.3}",
-                    seg.from[0], seg.from[1], seg.from[2]
-                );
+                emit_rapid(&mut out, seg.from, current_z);
+                current_z = Some(seg.from[2]);
             }
             if seg.move_kind == "rapid" {
-                let _ = writeln!(
-                    out,
-                    "G0 X{:.3} Y{:.3} Z{:.3}",
-                    seg.to[0], seg.to[1], seg.to[2]
-                );
+                emit_rapid(&mut out, seg.to, current_z);
             } else {
                 let _ = writeln!(
                     out,
@@ -138,6 +173,7 @@ fn render_side(
                     seg.to[0], seg.to[1], seg.to[2], seg.feed_mm_min
                 );
             }
+            current_z = Some(seg.to[2]);
             last_pos = Some(seg.to);
         }
     }
@@ -151,4 +187,99 @@ fn render_side(
         let _ = writeln!(out, "M2");
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::ToolpathSegment;
+
+    fn pass(label: &str, tool: &str, number: u32, rpm: u32, from: [f64; 3], to: [f64; 3]) -> ToolpathPass {
+        ToolpathPass {
+            id: "p".to_string(),
+            sheet_index: 0,
+            side: "top".to_string(),
+            operation: "pocket".to_string(),
+            label: label.to_string(),
+            tool_id: "t".to_string(),
+            tool_number: number,
+            tool_name: tool.to_string(),
+            spindle_rpm: rpm,
+            segments: vec![ToolpathSegment {
+                from,
+                to,
+                move_kind: "cut".to_string(),
+                feed_mm_min: 1400.0,
+            }],
+        }
+    }
+
+    fn summary() -> CamSummary {
+        CamSummary {
+            total_sheets: 1,
+            total_parts: 1,
+            total_operations: 1,
+            cut_length_mm: 1.0,
+            rapid_length_mm: 1.0,
+            estimated_minutes: 1.0,
+            min_z_mm: -9.0,
+        }
+    }
+
+    #[test]
+    fn comments_have_no_nested_parentheses_or_non_ascii() {
+        let pass = pass(
+            "Keruk Kantong rangka bawah 18mm (9.0mm)",
+            "Pisau Rata Ø6",
+            2,
+            15000,
+            [10.0, 20.0, 5.0],
+            [11.0, 21.0, -9.0],
+        );
+        let out = generate_gcode_outputs("grbl", "produk-TA", &[pass], &summary(), false);
+        let g = &out[0].content;
+        assert!(g.contains("Keruk Kantong rangka bawah 18mm [9.0mm] - Pisau Rata D6"));
+        assert!(!g.contains("(9.0mm)"));
+        assert!(g.chars().all(|c| c.is_ascii()));
+        for line in g.lines().filter(|l| l.starts_with('(') || l.starts_with('[')) {
+            assert!(line.starts_with('(') && line.ends_with(')'), "bad comment: {line}");
+            assert_eq!(line.matches('(').count(), 1, "nested comment: {line}");
+            assert_eq!(line.matches(')').count(), 1, "nested comment: {line}");
+        }
+    }
+
+    #[test]
+    fn first_motion_retracts_z_before_xy() {
+        let pass = pass(
+            "Potong",
+            "Pisau Rata 6",
+            1,
+            15000,
+            [544.170, 675.808, 5.0],
+            [544.170, 675.808, 0.5],
+        );
+        let out = generate_gcode_outputs("grbl", "produk-TA", &[pass], &summary(), false);
+        let motion: Vec<&str> = out[0]
+            .content
+            .lines()
+            .filter(|l| l.starts_with("G0 ") || l.starts_with("G1 "))
+            .collect();
+        assert_eq!(motion[0], "G0 Z5.000");
+        assert!(motion[1].starts_with("G0 X"));
+        assert!(!motion[1].contains('Z'));
+    }
+
+    #[test]
+    fn tool_change_stops_and_restarts_spindle() {
+        let passes = vec![
+            pass("A", "Pisau 6", 2, 15000, [0.0, 0.0, 5.0], [1.0, 0.0, -1.0]),
+            pass("B", "Pisau 6", 4, 15000, [2.0, 0.0, 5.0], [3.0, 0.0, -1.0]),
+        ];
+        let out = generate_gcode_outputs("grbl", "produk-TA", &passes, &summary(), false);
+        let g = &out[0].content;
+        assert_eq!(g.matches("M3 S15000").count(), 2);
+        assert!(g.matches("M5").count() >= 2);
+        assert!(g.contains("(Ganti Mata Pisau T4: Pisau 6)"));
+        assert!(g.contains("G4 P3"));
+    }
 }

@@ -1,3 +1,4 @@
+use crate::sim_engine::SimReport;
 use serde::{Deserialize, Serialize};
 
 pub const SCHEMA_VERSION: u32 = 1;
@@ -177,11 +178,13 @@ impl Default for CornerReliefConfig {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(from = "ToolSpecWire")]
 pub struct ToolSpec {
     pub id: String,
     pub number: u32,
     pub name: String,
-    pub tool_type: String, // end_mill | ball_nose | v_bit | drill
+    // end_mill | ball_nose | v_bit | drill | compression | down_cut | forstner | tapered_ball | roundover | keyhole | surfacing
+    pub tool_type: String,
     pub diameter_mm: f64,
     #[serde(default = "default_flutes")]
     pub flutes: u32,
@@ -193,6 +196,69 @@ pub struct ToolSpec {
     pub feed_rate_mm_min: f64,
     pub plunge_rate_mm_min: f64,
     pub spindle_rpm: u32,
+    // Generic `default` cannot see sibling fields; physical defaults are computed from diameter_mm in From<ToolSpecWire>.
+    #[serde(default)]
+    pub shank_diameter_mm: f64,
+    #[serde(default)]
+    pub flute_length_mm: f64,
+    #[serde(default)]
+    pub cut_direction: String,
+    #[serde(default)]
+    pub tip_radius_mm: f64,
+}
+
+/// Legacy wire format: physical fields are optional so old saved tools still deserialize.
+#[derive(Deserialize)]
+struct ToolSpecWire {
+    id: String,
+    number: u32,
+    name: String,
+    tool_type: String,
+    diameter_mm: f64,
+    #[serde(default = "default_flutes")]
+    flutes: u32,
+    #[serde(default = "default_v_angle")]
+    v_angle_deg: f64,
+    pass_depth_mm: f64,
+    #[serde(default = "default_stepover")]
+    stepover_pct: f64,
+    feed_rate_mm_min: f64,
+    plunge_rate_mm_min: f64,
+    spindle_rpm: u32,
+    #[serde(default)]
+    shank_diameter_mm: Option<f64>,
+    #[serde(default)]
+    flute_length_mm: Option<f64>,
+    #[serde(default)]
+    cut_direction: Option<String>,
+    #[serde(default)]
+    tip_radius_mm: Option<f64>,
+}
+
+impl From<ToolSpecWire> for ToolSpec {
+    fn from(w: ToolSpecWire) -> Self {
+        let d = w.diameter_mm;
+        Self {
+            id: w.id,
+            number: w.number,
+            name: w.name,
+            tool_type: w.tool_type,
+            diameter_mm: d,
+            flutes: w.flutes,
+            v_angle_deg: w.v_angle_deg,
+            pass_depth_mm: w.pass_depth_mm,
+            stepover_pct: w.stepover_pct,
+            feed_rate_mm_min: w.feed_rate_mm_min,
+            plunge_rate_mm_min: w.plunge_rate_mm_min,
+            spindle_rpm: w.spindle_rpm,
+            shank_diameter_mm: w
+                .shank_diameter_mm
+                .unwrap_or_else(|| default_shank_diameter(d)),
+            flute_length_mm: w.flute_length_mm.unwrap_or_else(|| default_flute_length(d)),
+            cut_direction: w.cut_direction.unwrap_or_else(default_cut_direction),
+            tip_radius_mm: w.tip_radius_mm.unwrap_or_else(default_tip_radius),
+        }
+    }
 }
 
 fn default_flutes() -> u32 {
@@ -203,6 +269,18 @@ fn default_v_angle() -> f64 {
 }
 fn default_stepover() -> f64 {
     40.0
+}
+fn default_shank_diameter(diameter_mm: f64) -> f64 {
+    diameter_mm.max(6.0)
+}
+fn default_flute_length(diameter_mm: f64) -> f64 {
+    (diameter_mm * 3.5).clamp(12.0, 45.0)
+}
+fn default_cut_direction() -> String {
+    "upcut".to_string()
+}
+fn default_tip_radius() -> f64 {
+    0.0
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -509,6 +587,8 @@ pub struct GenerateCamResult {
     pub registration_pins: Vec<RegistrationPin>,
     pub gcode_files: Vec<GcodeOutput>,
     pub dxf_content: String,
+    #[serde(default)]
+    pub sim_reports: Vec<SimReport>,
 }
 
 #[derive(Debug, Serialize)]

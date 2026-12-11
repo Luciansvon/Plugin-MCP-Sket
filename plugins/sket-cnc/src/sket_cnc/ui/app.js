@@ -12,11 +12,70 @@
     camViewMode: 'paths',
     previewVisible: false,
     pending: new Map(),
-    seq: 1
+    seq: 1,
+    busy: false,
+    lastFailed: null,
+    selectedToolId: '',
+    toolPreviewMode: '3d',
+    toolPreview: null,
+    miniPreviews: new Map(),
+    simPlayer: null,
+    simPlaying: false
   };
+
+  const TOOL_TYPES = {
+    end_mill: 'Rata', compression: 'Compression', down_cut: 'Down-cut', drill: 'Bor',
+    forstner: 'Forstner', ball_nose: 'Bulat 3D', tapered_ball: 'Taper Ball',
+    v_bit: 'Huruf V', roundover: 'Roundover', keyhole: 'Keyhole', surfacing: 'Surfacing'
+  };
+  const CUT_DIRS = { upcut: 'Up-cut', downcut: 'Down-cut', compression: 'Compression', straight: 'Lurus' };
+  const MINI_PREVIEWS = [
+    ['ops-tool-id', 'ops-mini-canvas', 'ops-mini-info'],
+    ['vcarve-tool-id', 'vcarve-mini-canvas', 'vcarve-mini-info'],
+    ['s3d-rough-tool', 's3d-rough-mini-canvas', 's3d-rough-mini-info'],
+    ['s3d-finish-tool', 's3d-finish-mini-canvas', 's3d-finish-mini-info']
+  ];
+  const CAMERA_BUTTONS = [
+    ['cam-iso-btn', 'iso'], ['cam-top-btn', 'top'],
+    ['cam-bottom-btn', 'bottom'], ['cam-front-btn', 'front']
+  ];
+  const LAYER_TOGGLES = [
+    ['layer-stock', 'stock'], ['layer-spoilboard', 'spoilboard'],
+    ['layer-toolpath', 'toolpath'], ['layer-cutter', 'cutter'],
+    ['layer-collisions', 'collisions']
+  ];
+  const BUSY_BUTTONS = [
+    'primary-action', 'scan-selection-btn', 'scan-model-btn', 'nest-btn',
+    'calc-25d-btn', 'calc-all-btn', 'save-tools-btn', 'save-gcode-btn',
+    'export-dxf-btn'
+  ];
 
   function el(id) {
     return document.getElementById(id);
+  }
+
+  function firstValue() {
+    for (let i = 0; i < arguments.length; i++) {
+      const v = arguments[i];
+      if (v !== undefined && v !== null) return v;
+    }
+    return undefined;
+  }
+
+  function parseNum(id, fallback, min, max) {
+    const raw = el(id).value;
+    if (raw === '' || raw === null) return fallback;
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return fallback;
+    let out = n;
+    if (typeof min === 'number') out = Math.max(min, out);
+    if (typeof max === 'number') out = Math.min(max, out);
+    return out;
+  }
+
+  function numeric(value, fallback) {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : (fallback || 0);
   }
 
   function setNotice(text, isError) {
@@ -24,6 +83,7 @@
     node.textContent = text;
     node.className = isError ? 'notice error' : 'notice';
     node.setAttribute('role', isError ? 'alert' : 'status');
+    if (!isError) el('retry-btn').hidden = true;
   }
 
   function callHost(action, data) {
@@ -58,16 +118,77 @@
     }
   };
 
+  function setBusy(busy) {
+    state.busy = busy;
+    document.body.setAttribute('aria-busy', busy ? 'true' : 'false');
+    BUSY_BUTTONS.forEach((id) => {
+      const btn = el(id);
+      if (btn) btn.disabled = busy;
+    });
+    if (!busy) {
+      el('nest-btn').disabled = state.parts.length === 0;
+      el('export-dxf-btn').disabled = !(state.nestResult && state.nestResult.dxf_content) && !(state.camResult && state.camResult.dxf_content);
+      el('preview-su-btn').disabled = !state.camResult;
+      el('save-gcode-btn').disabled = !state.camResult;
+    }
+    updatePrimaryAction();
+  }
+
+  function runGuarded(fn, busyText) {
+    if (state.busy) return Promise.resolve();
+    setBusy(true);
+    if (busyText) setNotice(busyText, false);
+    return Promise.resolve().then(fn).then((res) => {
+      state.lastFailed = null;
+      el('retry-btn').hidden = true;
+      return res;
+    }).catch((err) => {
+      setNotice(err && err.message ? err.message : String(err), true);
+      state.lastFailed = fn;
+      el('retry-btn').hidden = false;
+    }).finally(() => {
+      setBusy(false);
+    });
+  }
+
+  function applyTheme(theme) {
+    document.documentElement.dataset.theme = theme;
+    const btn = el('theme-toggle-btn');
+    btn.setAttribute('aria-pressed', theme === 'dark' ? 'true' : 'false');
+    btn.textContent = theme === 'dark' ? 'Mode terang' : 'Mode gelap';
+  }
+
   function switchView(viewName) {
     state.activeView = viewName;
-    document.querySelectorAll('[role="tab"]').forEach((tab) => {
+    const tabs = Array.prototype.slice.call(document.querySelectorAll('[role="tab"]'));
+    tabs.forEach((tab) => {
       const active = tab.dataset.view === viewName;
       tab.setAttribute('aria-selected', active ? 'true' : 'false');
+      tab.tabIndex = active ? 0 : -1;
     });
     document.querySelectorAll('[role="tabpanel"]').forEach((panel) => {
       panel.hidden = panel.id !== `view-${viewName}`;
     });
     updatePrimaryAction();
+  }
+
+  function bindTabs() {
+    const tabs = Array.prototype.slice.call(document.querySelectorAll('[role="tab"]'));
+    tabs.forEach((tab) => {
+      tab.addEventListener('click', () => switchView(tab.dataset.view));
+      tab.addEventListener('keydown', (e) => {
+        const current = tabs.indexOf(tab);
+        let next = current;
+        if (e.key === 'ArrowRight') next = (current + 1) % tabs.length;
+        else if (e.key === 'ArrowLeft') next = (current - 1 + tabs.length) % tabs.length;
+        else if (e.key === 'Home') next = 0;
+        else if (e.key === 'End') next = tabs.length - 1;
+        else return;
+        e.preventDefault();
+        switchView(tabs[next].dataset.view);
+        tabs[next].focus();
+      });
+    });
   }
 
   function updatePrimaryAction() {
@@ -85,21 +206,22 @@
       btn.textContent = 'Simpan kode mesin';
       btn.dataset.step = 'export_gcode';
     }
+    btn.disabled = state.busy;
   }
 
   function sheetConfig() {
     return {
-      width_mm: Number(el('sheet-w').value) || 1220,
-      length_mm: Number(el('sheet-h').value) || 2440,
-      gap_mm: Number(el('sheet-gap').value) || 8,
-      border_margin_mm: Number(el('sheet-margin').value) || 10
+      width_mm: parseNum('sheet-w', 1220, 1),
+      length_mm: parseNum('sheet-h', 2440, 1),
+      gap_mm: parseNum('sheet-gap', 8, 0),
+      border_margin_mm: parseNum('sheet-margin', 10, 0)
     };
   }
 
   function cornerReliefConfig() {
     return {
       mode: el('relief-mode').value,
-      tool_diameter_mm: Number(el('relief-dia').value) || 6
+      tool_diameter_mm: parseNum('relief-dia', 6, 0.5)
     };
   }
 
@@ -109,13 +231,13 @@
       profile_cut_side: el('ops-cut-side').value,
       pocket_strategy: el('ops-pocket-strategy').value,
       drill_mode: el('ops-drill-mode').value,
-      peck_step_mm: Number(el('ops-peck-step').value) || 3,
-      tab_count: Math.max(0, parseInt(el('ops-tab-count').value || '0', 10)),
-      tab_width_mm: Number(el('ops-tab-width').value) || 10,
-      tab_height_mm: Number(el('ops-tab-height').value) || 2.5,
-      ramp_length_mm: Number(el('ops-ramp-len').value) || 0,
-      safe_z_mm: Number(el('ops-safe-z').value) || 5,
-      overcut_mm: Number(el('ops-overcut').value) || 0.3
+      peck_step_mm: parseNum('ops-peck-step', 3, 0.5),
+      tab_count: Math.round(parseNum('ops-tab-count', 0, 0, 12)),
+      tab_width_mm: parseNum('ops-tab-width', 10, 0.5),
+      tab_height_mm: parseNum('ops-tab-height', 2.5, 0),
+      ramp_length_mm: parseNum('ops-ramp-len', 0, 0),
+      safe_z_mm: parseNum('ops-safe-z', 5, 0),
+      overcut_mm: parseNum('ops-overcut', 0.3, 0, 3)
     };
   }
 
@@ -124,33 +246,39 @@
       v_carve: {
         enabled: el('vcarve-enabled').checked,
         tool_id: el('vcarve-tool-id').value || 'vbit_90_12',
-        flat_depth_mm: Number(el('vcarve-flat-depth').value) || 4
+        flat_depth_mm: parseNum('vcarve-flat-depth', 4, 0.5)
       },
       chamfer: {
         enabled: el('chamfer-enabled').checked,
         tool_id: el('vcarve-tool-id').value || 'vbit_90_12',
-        width_mm: Number(el('chamfer-width').value) || 2
+        width_mm: parseNum('chamfer-width', 2, 0.5)
       },
       double_sided: {
         enabled: el('ds-enabled').checked,
         flip_axis: el('ds-flip-axis').value,
-        pin_diameter_mm: Number(el('ds-pin-dia').value) || 6,
-        pin_depth_mm: Number(el('ds-pin-depth').value) || 10
+        pin_diameter_mm: parseNum('ds-pin-dia', 6, 0.5),
+        pin_depth_mm: parseNum('ds-pin-depth', 10, 0)
       },
       surface_3d: {
         enabled: el('s3d-enabled').checked,
         roughing_tool_id: el('s3d-rough-tool').value || 'endmill_6',
         finishing_tool_id: el('s3d-finish-tool').value || 'ball_6',
-        stock_to_leave_mm: Number(el('s3d-stock-leave').value) || 0.8,
-        finishing_stepover_pct: Number(el('s3d-stepover').value) || 15,
-        raster_angle_deg: Number(el('s3d-angle').value) || 0
+        stock_to_leave_mm: parseNum('s3d-stock-leave', 0.8, 0),
+        finishing_stepover_pct: parseNum('s3d-stepover', 15, 1, 100),
+        raster_angle_deg: parseNum('s3d-angle', 0, 0, 180)
       }
     };
   }
 
+  function makeCell(text) {
+    const td = document.createElement('td');
+    td.textContent = text;
+    return td;
+  }
+
   function renderParts() {
     const tbody = el('part-rows');
-    tbody.innerHTML = '';
+    tbody.replaceChildren();
     el('part-count-badge').textContent = `${state.parts.length} papan`;
     el('parts-empty').hidden = state.parts.length > 0;
     el('parts-table-wrap').hidden = state.parts.length === 0;
@@ -164,21 +292,36 @@
       if (p.drills && p.drills.length) feats.push(`${p.drills.length} bor`);
       if (p.has_3d_surface) feats.push('3D');
 
-      tr.innerHTML = `
-        <td></td>
-        <td>${Math.round(p.width_mm || 0)} x ${Math.round(p.height_mm || 0)}</td>
-        <td>${Number(p.thickness_mm || 0).toFixed(1)}</td>
-        <td>
-          <select data-part-grain="${idx}" aria-label="Arah serat ${p.name}">
-            <option value="none" ${p.grain === 'none' ? 'selected' : ''}>Bebas</option>
-            <option value="x" ${p.grain === 'x' ? 'selected' : ''}>Sumbu X</option>
-            <option value="y" ${p.grain === 'y' ? 'selected' : ''}>Sumbu Y</option>
-          </select>
-        </td>
-        <td>${feats.length ? feats.join(', ') : 'Keliling'}</td>
-        <td><input type="number" min="1" max="200" value="${p.qty || 1}" data-part-qty="${idx}" style="width:60px" aria-label="Jumlah ${p.name}"></td>
-      `;
-      tr.children[0].textContent = p.name;
+      tr.appendChild(makeCell(p.name));
+      tr.appendChild(makeCell(`${Math.round(numeric(p.width_mm, 0))} x ${Math.round(numeric(p.height_mm, 0))}`));
+      tr.appendChild(makeCell(numeric(p.thickness_mm, 0).toFixed(1)));
+
+      const grainTd = document.createElement('td');
+      const grain = document.createElement('select');
+      grain.dataset.partGrain = String(idx);
+      grain.setAttribute('aria-label', `Arah serat ${p.name}`);
+      [['none', 'Bebas'], ['x', 'Sumbu X'], ['y', 'Sumbu Y']].forEach(([value, label]) => {
+        const opt = document.createElement('option');
+        opt.value = value;
+        opt.textContent = label;
+        opt.selected = p.grain === value;
+        grain.appendChild(opt);
+      });
+      grainTd.appendChild(grain);
+      tr.appendChild(grainTd);
+      tr.appendChild(makeCell(feats.length ? feats.join(', ') : 'Keliling'));
+
+      const qtyTd = document.createElement('td');
+      const qty = document.createElement('input');
+      qty.type = 'number';
+      qty.min = '1';
+      qty.max = '200';
+      qty.className = 'qty-input num';
+      qty.value = String(p.qty || 1);
+      qty.dataset.partQty = String(idx);
+      qty.setAttribute('aria-label', `Jumlah ${p.name}`);
+      qtyTd.appendChild(qty);
+      tr.appendChild(qtyTd);
       tbody.appendChild(tr);
     });
 
@@ -195,24 +338,37 @@
     updatePrimaryAction();
   }
 
+  function markSelectedToolRow(tbody, id) {
+    tbody.querySelectorAll('tr').forEach((row) => {
+      row.classList.toggle('selected-row', row.dataset.toolId === id);
+    });
+  }
+
   function renderTools() {
     const tbody = el('tool-rows');
-    tbody.innerHTML = '';
-    const typeLabels = { end_mill: 'Rata', ball_nose: 'Bulat', v_bit: 'Huruf V', drill: 'Bor' };
+    tbody.replaceChildren();
     state.tools.forEach((t, idx) => {
       const tr = document.createElement('tr');
-      tr.innerHTML = `
-        <td>T${t.number}</td>
-        <td></td>
-        <td>${typeLabels[t.tool_type] || t.tool_type}</td>
-        <td>${Number(t.diameter_mm).toFixed(1)}</td>
-        <td>${Number(t.pass_depth_mm).toFixed(1)} mm</td>
-        <td>${Math.round(t.feed_rate_mm_min)}</td>
-        <td><button type="button" class="mini" data-edit-tool="${idx}">Ubah</button></td>
-      `;
-      tr.children[1].textContent = t.name;
+      tr.dataset.toolId = t.id;
+      tr.classList.add('clickable-row');
+      makeToolRow(t).forEach((td) => tr.appendChild(td));
+      const actionTd = document.createElement('td');
+      const edit = document.createElement('button');
+      edit.type = 'button';
+      edit.className = 'mini';
+      edit.dataset.editTool = String(idx);
+      edit.textContent = 'Ubah';
+      actionTd.appendChild(edit);
+      tr.appendChild(actionTd);
+      tr.addEventListener('click', () => {
+        state.selectedToolId = t.id;
+        fillToolForm(t);
+        markSelectedToolRow(tbody, t.id);
+        updateToolPreview();
+      });
       tbody.appendChild(tr);
     });
+    markSelectedToolRow(tbody, state.selectedToolId);
     tbody.querySelectorAll('[data-edit-tool]').forEach((btn) => {
       btn.addEventListener('click', () => fillToolForm(state.tools[Number(btn.dataset.editTool)]));
     });
@@ -220,20 +376,141 @@
     const fillSelect = (id, filterFn, fallbackId) => {
       const sel = el(id);
       const prev = sel.value;
-      sel.innerHTML = '';
+      sel.replaceChildren();
       state.tools.filter(filterFn).forEach((t) => {
         const opt = document.createElement('option');
         opt.value = t.id;
         opt.textContent = `T${t.number} · ${t.name} (Ø${t.diameter_mm} mm)`;
         sel.appendChild(opt);
       });
-      if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
-      else if ([...sel.options].some((o) => o.value === fallbackId)) sel.value = fallbackId;
+      if (Array.prototype.some.call(sel.options, (o) => o.value === prev)) sel.value = prev;
+      else if (Array.prototype.some.call(sel.options, (o) => o.value === fallbackId)) sel.value = fallbackId;
     };
     fillSelect('ops-tool-id', (t) => t.tool_type === 'end_mill', 'endmill_6');
     fillSelect('vcarve-tool-id', (t) => t.tool_type === 'v_bit', 'vbit_90_12');
     fillSelect('s3d-rough-tool', (t) => t.tool_type === 'end_mill', 'endmill_6');
     fillSelect('s3d-finish-tool', (t) => t.tool_type === 'ball_nose' || t.tool_type === 'end_mill', 'ball_6');
+    updateMiniPreviews();
+  }
+
+  function makeToolRow(t) {
+    return [
+      makeCell(`T${t.number}`),
+      makeCell(t.name),
+      makeCell(TOOL_TYPES[t.tool_type] || t.tool_type),
+      makeCell(numeric(t.diameter_mm, 0).toFixed(1)),
+      makeCell(numeric(t.flute_length_mm, 0).toFixed(0)),
+      makeCell(CUT_DIRS[t.cut_direction] || t.cut_direction || '—'),
+      makeCell(`${numeric(t.pass_depth_mm, 0).toFixed(1)} mm`),
+      makeCell(String(Math.round(numeric(t.feed_rate_mm_min, 0))))
+    ];
+  }
+
+  function ensureToolPreview() {
+    if (state.toolPreview) return state.toolPreview;
+    if (!window.SketToolPreview || typeof window.SketToolPreview.createToolPreview !== 'function') return null;
+    try {
+      state.toolPreview = window.SketToolPreview.createToolPreview(el('tool-preview-canvas'), { mode: state.toolPreviewMode });
+    } catch (err) {
+      return null;
+    }
+    return state.toolPreview;
+  }
+
+  function ensureMiniPreview(canvasId) {
+    if (state.miniPreviews.has(canvasId)) return state.miniPreviews.get(canvasId);
+    if (!window.SketToolPreview || typeof window.SketToolPreview.createToolPreview !== 'function') return null;
+    let preview = null;
+    try {
+      preview = window.SketToolPreview.createToolPreview(el(canvasId), { mode: '3d' });
+    } catch (err) {
+      preview = null;
+    }
+    state.miniPreviews.set(canvasId, preview);
+    return preview;
+  }
+
+  function setToolPreviewMode(mode) {
+    state.toolPreviewMode = mode;
+    ['3d', '2d'].forEach((m) => {
+      const btn = el(`tool-preview-${m}-btn`);
+      const active = m === mode;
+      btn.classList.toggle('active-toggle', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    const preview = ensureToolPreview();
+    if (preview) {
+      try { preview.setMode(mode); } catch (err) { /* module may not support mode yet */ }
+    }
+  }
+
+  function toolFromForm() {
+    return {
+      id: el('tool-id').value || state.selectedToolId,
+      number: parseNum('tool-number', 1, 1, 99),
+      name: el('tool-name').value.trim(),
+      tool_type: el('tool-type').value,
+      diameter_mm: parseNum('tool-dia', 4, 0.5, 100),
+      shank_diameter_mm: parseNum('tool-shank', 6, 0.5, 100),
+      flute_length_mm: parseNum('tool-flute', 22, 1, 200),
+      cut_direction: el('tool-cut-dir').value,
+      v_angle_deg: parseNum('tool-vangle', 0, 0, 180),
+      tip_radius_mm: parseNum('tool-tip-radius', 0, 0, 50),
+      pass_depth_mm: parseNum('tool-pass', 2.5, 0.1, 100),
+      stepover_pct: parseNum('tool-stepover', 40, 1, 100),
+      feed_rate_mm_min: parseNum('tool-feed', 1100, 1),
+      plunge_rate_mm_min: parseNum('tool-plunge', 350, 1),
+      spindle_rpm: parseNum('tool-rpm', 15000, 1)
+    };
+  }
+
+  function updateToolPreview() {
+    const tool = toolFromForm();
+    el('tool-preview-label').textContent = `Pratinjau: T${tool.number} ${tool.name || 'tanpa nama'}`;
+    const readout = el('tool-specs-readout');
+    readout.replaceChildren();
+    [
+      ['Ø', `${tool.diameter_mm.toFixed(1)} mm`],
+      ['Shank', `${tool.shank_diameter_mm.toFixed(1)} mm`],
+      ['Flute', `${tool.flute_length_mm.toFixed(1)} mm`],
+      ['Arah', CUT_DIRS[tool.cut_direction] || tool.cut_direction],
+      ['Sudut V', `${tool.v_angle_deg.toFixed(0)}°`],
+      ['Radius R', `${tool.tip_radius_mm.toFixed(1)} mm`]
+    ].forEach(([k, v]) => {
+      const item = document.createElement('div');
+      item.className = 'spec-item';
+      const key = document.createElement('span');
+      key.className = 'spec-k';
+      key.textContent = k;
+      const value = document.createElement('span');
+      value.className = 'spec-v';
+      value.textContent = v;
+      item.appendChild(key);
+      item.appendChild(value);
+      readout.appendChild(item);
+    });
+    const preview = ensureToolPreview();
+    if (preview) {
+      try { preview.setTool(tool); } catch (err) { /* degenerate geometry is handled by module */ }
+    }
+  }
+
+  function updateMiniPreview(selectId, canvasId, infoId) {
+    const tool = state.tools.find((t) => t.id === el(selectId).value);
+    const info = el(infoId);
+    if (!tool) {
+      info.textContent = 'Pisau tidak tersedia.';
+      return;
+    }
+    const preview = ensureMiniPreview(canvasId);
+    if (preview) {
+      try { preview.setTool(tool); } catch (err) { /* ignore degenerate geometry */ }
+    }
+    info.textContent = `T${tool.number} · Ø${numeric(tool.diameter_mm, 0).toFixed(1)} mm · ${tool.name}`;
+  }
+
+  function updateMiniPreviews() {
+    MINI_PREVIEWS.forEach(([selectId, canvasId, infoId]) => updateMiniPreview(selectId, canvasId, infoId));
   }
 
   function fillToolForm(t) {
@@ -243,12 +520,18 @@
     el('tool-name').value = t.name;
     el('tool-type').value = t.tool_type;
     el('tool-dia').value = t.diameter_mm;
-    el('tool-vangle').value = t.v_angle_deg || 90;
+    el('tool-shank').value = t.shank_diameter_mm || t.diameter_mm || 6;
+    el('tool-flute').value = t.flute_length_mm || 22;
+    el('tool-cut-dir').value = t.cut_direction || 'upcut';
+    el('tool-vangle').value = t.v_angle_deg || 0;
+    el('tool-tip-radius').value = t.tip_radius_mm || 0;
     el('tool-pass').value = t.pass_depth_mm;
     el('tool-stepover').value = t.stepover_pct || 40;
     el('tool-feed').value = t.feed_rate_mm_min;
-    el('tool-plunge').value = t.plunge_rate_mm_min;
+    el('tool-plunge').value = t.plunge_rate_mm_min || 350;
     el('tool-rpm').value = t.spindle_rpm;
+    state.selectedToolId = t.id;
+    updateToolPreview();
   }
 
   function resetToolForm() {
@@ -258,12 +541,18 @@
     el('tool-name').value = '';
     el('tool-type').value = 'end_mill';
     el('tool-dia').value = 4;
-    el('tool-vangle').value = 90;
+    el('tool-shank').value = 6;
+    el('tool-flute').value = 22;
+    el('tool-cut-dir').value = 'upcut';
+    el('tool-vangle').value = 0;
+    el('tool-tip-radius').value = 0;
     el('tool-pass').value = 2.5;
     el('tool-stepover').value = 40;
     el('tool-feed').value = 1100;
     el('tool-plunge').value = 350;
     el('tool-rpm').value = 15000;
+    state.selectedToolId = '';
+    updateToolPreview();
   }
 
   function drawSheets(nest) {
@@ -349,6 +638,113 @@
     });
   }
 
+  function replaceOptions(select, items) {
+    select.replaceChildren();
+    items.forEach(([value, label]) => {
+      const opt = document.createElement('option');
+      opt.value = value;
+      opt.textContent = label;
+      select.appendChild(opt);
+    });
+  }
+
+  function populateSimControls() {
+    const cam = state.camResult || {};
+    const sheets = cam.sheets || [];
+    replaceOptions(el('sim-sheet-select'), sheets.map((s, i) => [String(s.sheet_index !== undefined ? s.sheet_index : i), `Lembar ${i + 1}`]));
+
+    const parts = state.parts.map((p, i) => [p.id || `part_${i}`, `Fokus 1 Part: ${p.name}`]);
+    replaceOptions(el('sim-focus-part-select'), [['sheet', '1 Lembar Penuh (Zoom Jauh)']].concat(parts));
+
+    const toolpaths = cam.toolpaths || [];
+    replaceOptions(el('sim-op-select'), [['', 'Semua operasi']].concat(toolpaths.map((tp, i) => [
+      tp.id != null ? String(tp.id) : `pass_${i}`, tp.label || tp.operation || `Operasi ${i + 1}`
+    ])));
+
+    let collisions = 0;
+    toolpaths.forEach((tp) => {
+      (tp.segments || []).forEach((seg) => {
+        if (seg.move_kind === 'collision' || seg.kind === 'collision') collisions++;
+      });
+    });
+    el('sim-collision-btn').textContent = `Lompat Tabrakan (${collisions})`;
+    el('sim-collision-btn').disabled = collisions === 0;
+    el('sim-state-box').hidden = sheets.length > 0;
+    if (sheets.length) el('sim-state-box').textContent = '';
+    else el('sim-state-box').textContent = 'Belum ada hasil simulasi untuk lembaran ini.';
+  }
+
+  function simPlayingLabel(playing) {
+    state.simPlaying = playing;
+    el('sim-play-btn').textContent = playing ? 'Jeda' : 'Putar';
+  }
+
+  function updateSimHud(hud) {
+    if (!hud) return;
+    const pos = Array.isArray(hud.pos) ? hud.pos
+      : (hud.pos && typeof hud.pos === 'object' ? [hud.pos.x, hud.pos.y, hud.pos.z] : []);
+    const x = firstValue(hud.x, pos[0], 0);
+    const y = firstValue(hud.y, pos[1], 0);
+    const z = firstValue(hud.z, pos[2], 0);
+    const seg = hud.activeSegment || {};
+    let tool = firstValue(hud.tool, hud.activeTool);
+    if (tool === undefined && seg.tool) {
+      const found = state.tools.find((t) => t.id === seg.tool.id);
+      tool = found ? `T${found.number} ${found.name}` : `Ø${numeric(seg.tool.diameter_mm, 0).toFixed(1)} mm`;
+    }
+    if (tool === undefined) tool = '—';
+    const toolName = tool && typeof tool === 'object' ? (tool.name || tool.label || '—') : tool;
+    const pct = firstValue(hud.percent, hud.progress, hud.pct);
+    const progress = pct !== undefined ? Math.max(0, Math.min(100, numeric(pct, 0))) / 100 : 0;
+    const estimate = firstValue(
+      hud.summary && hud.summary.estimated_minutes,
+      state.camResult && state.camResult.summary && state.camResult.summary.estimated_minutes,
+      0
+    );
+    const time = firstValue(hud.time, hud.timeSec, hud.elapsed, hud.elapsedSec, progress * numeric(estimate, 0) * 60);
+    el('hud-x').textContent = numeric(x, 0).toFixed(1);
+    el('hud-y').textContent = numeric(y, 0).toFixed(1);
+    el('hud-z').textContent = numeric(z, 0).toFixed(1);
+    el('hud-tool').textContent = String(toolName);
+    el('hud-time').textContent = `${numeric(time, 0).toFixed(1)} s`;
+    if (pct !== undefined) {
+      const p = Math.round(progress * 100);
+      el('sim-scrubber').value = String(p);
+      el('sim-pct-label').textContent = `${p}%`;
+      el('hud-progress').textContent = `${p}%`;
+    }
+  }
+
+  function loadSim() {
+    if (!state.simPlayer || !state.camResult) return;
+    const side = el('sim-side-select').value;
+    const opts = {
+      sheetIndex: parseNum('sim-sheet-select', 0, 0, 999),
+      side,
+      focusPartId: el('sim-focus-part-select').value || 'sheet',
+      combinedDoubleSided: side === 'both'
+    };
+    try {
+      state.simPlayer.load(state.camResult, opts);
+    } catch (err) {
+      el('sim-state-box').hidden = false;
+      el('sim-state-box').textContent = `Simulasi tidak dapat dimuat: ${err.message}`;
+      return;
+    }
+    el('sim-scrubber').value = '0';
+    el('sim-pct-label').textContent = '0%';
+    el('hud-progress').textContent = '0%';
+    simPlayingLabel(false);
+  }
+
+  function syncCamMode() {
+    const sim = state.camViewMode === 'sim';
+    el('mode-path-btn').classList.toggle('active-chip', !sim);
+    el('mode-sim-btn').classList.toggle('active-chip', sim);
+    el('cam-view-wrap').hidden = sim;
+    el('sim-viewport-wrap').hidden = !sim;
+  }
+
   function renderCamResult(res) {
     state.camResult = res;
     el('preview-su-btn').disabled = false;
@@ -364,7 +760,7 @@
     el('cam-summary').textContent = summaryText;
 
     const list = el('safety-list');
-    list.innerHTML = '';
+    list.replaceChildren();
     if (!res.safety_checks || !res.safety_checks.length) {
       const li = document.createElement('li');
       li.className = 'ok';
@@ -382,45 +778,59 @@
     const firstCode = res.gcode_files && res.gcode_files[0] ? res.gcode_files[0].content : '';
     el('gcode-sample').textContent = firstCode.split('\n').slice(0, 45).join('\n') || 'Belum ada keluaran.';
     drawCamPreview();
+    populateSimControls();
+    loadSim();
     updatePrimaryAction();
   }
 
-  async function scanParts(scope) {
-    setNotice('Memindai papan dari SketchUp…', false);
-    try {
-      const res = await callHost('scan_parts', { scope });
-      state.parts = res.parts || [];
-      state.nestResult = null;
-      state.camResult = null;
-      if (res.model_title) {
-        el('model-label').textContent = res.model_title;
-        el('model-label').hidden = false;
-      }
-      renderParts();
-      setNotice(state.parts.length ? `${state.parts.length} papan siap ditata.` : 'Tidak ditemukan grup atau komponen papan.', state.parts.length === 0);
-    } catch (err) {
-      setNotice(err.message, true);
+  function clearDerivedResults() {
+    state.nestResult = null;
+    state.camResult = null;
+    state.previewVisible = false;
+    el('nest-summary').hidden = true;
+    el('nest-summary').textContent = '';
+    el('cam-summary').textContent = 'Belum ada jalur potong yang dihitung.';
+    el('safety-list').replaceChildren();
+    el('gcode-sample').textContent = 'Belum ada keluaran.';
+    el('preview-su-btn').textContent = 'Pratinjau di SketchUp';
+    el('sim-collision-btn').textContent = 'Lompat Tabrakan (0)';
+    el('sim-collision-btn').disabled = true;
+    el('sim-state-box').hidden = false;
+    el('sim-state-box').textContent = 'Pindai papan, lalu hitung jalur potong untuk memulai simulasi 3D.';
+    state.camViewMode = 'paths';
+    syncCamMode();
+    if (state.simPlayer) {
+      try { state.simPlayer.clear(); } catch (err) { /* ignore cleanup errors */ }
     }
+    simPlayingLabel(false);
+    drawCamPreview();
+  }
+
+  async function scanParts(scope) {
+    const res = await callHost('scan_parts', { scope });
+    state.parts = res.parts || [];
+    clearDerivedResults();
+    if (res.model_title) {
+      el('model-label').textContent = res.model_title;
+      el('model-label').hidden = false;
+    }
+    renderParts();
+    setNotice(state.parts.length ? `${state.parts.length} papan siap ditata.` : 'Tidak ditemukan grup atau komponen papan.', state.parts.length === 0);
   }
 
   async function runNest() {
-    setNotice('Menata lembaran papan dan membuat DXF…', false);
-    try {
-      const res = await callHost('nest_and_dxf', {
-        parts: state.parts,
-        sheet: sheetConfig(),
-        corner_relief: cornerReliefConfig()
-      });
-      state.nestResult = res;
-      el('export-dxf-btn').disabled = !res.dxf_content;
-      el('nest-summary').hidden = false;
-      el('nest-summary').textContent = `${res.sheets.length} lembar · Efisiensi ${res.efficiency_pct}% · Sisa ${res.waste_pct}% · Coakan sudut ditambahkan: ${res.relief_points_added}`;
-      drawSheets(res);
-      updatePrimaryAction();
-      setNotice(`Penataan selesai (${res.sheets.length} lembar, efisiensi ${res.efficiency_pct}%).`, false);
-    } catch (err) {
-      setNotice(err.message, true);
-    }
+    const res = await callHost('nest_and_dxf', {
+      parts: state.parts,
+      sheet: sheetConfig(),
+      corner_relief: cornerReliefConfig()
+    });
+    state.nestResult = res;
+    el('export-dxf-btn').disabled = !res.dxf_content;
+    el('nest-summary').hidden = false;
+    el('nest-summary').textContent = `${res.sheets.length} lembar · Efisiensi ${res.efficiency_pct}% · Sisa ${res.waste_pct}% · Coakan sudut ditambahkan: ${res.relief_points_added}`;
+    drawSheets(res);
+    updatePrimaryAction();
+    setNotice(`Penataan selesai (${res.sheets.length} lembar, efisiensi ${res.efficiency_pct}%).`, false);
   }
 
   async function runGenerateCam() {
@@ -428,148 +838,211 @@
       setNotice('Pindai papan terlebih dahulu sebelum menghitung jalur potong.', true);
       return;
     }
-    setNotice('Menghitung jalur potong CNC dan kode mesin…', false);
-    try {
-      const adv = advancedConfigs();
-      const res = await callHost('generate_cam', {
-        parts: state.parts,
-        sheet: sheetConfig(),
-        corner_relief: cornerReliefConfig(),
-        tools: state.tools,
-        material: el('material-select').value,
-        ops_25d: ops25dConfig(),
-        v_carve: adv.v_carve,
-        chamfer: adv.chamfer,
-        double_sided: adv.double_sided,
-        surface_3d: adv.surface_3d,
-        machine: el('machine-select').value
-      });
-      renderCamResult(res);
-      switchView('output');
-      setNotice(`Jalur CNC siap (${res.summary.total_operations} operasi, estimasi ${res.summary.estimated_minutes} menit).`, false);
-    } catch (err) {
-      setNotice(err.message, true);
-    }
+    const adv = advancedConfigs();
+    const res = await callHost('generate_cam', {
+      parts: state.parts,
+      sheet: sheetConfig(),
+      corner_relief: cornerReliefConfig(),
+      tools: state.tools,
+      material: el('material-select').value,
+      ops_25d: ops25dConfig(),
+      v_carve: adv.v_carve,
+      chamfer: adv.chamfer,
+      double_sided: adv.double_sided,
+      surface_3d: adv.surface_3d,
+      machine: el('machine-select').value
+    });
+    renderCamResult(res);
+    switchView('output');
+    setNotice(`Jalur CNC siap (${res.summary.total_operations} operasi, estimasi ${res.summary.estimated_minutes} menit).`, false);
   }
 
   async function saveTools() {
-    setNotice('Menyimpan pustaka mata pisau ke model…', false);
-    try {
-      const res = await callHost('save_tools', {
-        tools: state.tools,
-        material: el('material-select').value
-      });
-      state.tools = res.tools || state.tools;
-      state.material = res.material || state.material;
-      renderTools();
-      setNotice('Pustaka mata pisau disimpan ke model.', false);
-    } catch (err) {
-      setNotice(err.message, true);
-    }
+    const res = await callHost('save_tools', {
+      tools: state.tools,
+      material: el('material-select').value
+    });
+    state.tools = res.tools || state.tools;
+    state.material = res.material || state.material;
+    el('material-select').value = state.material;
+    renderTools();
+    setNotice('Pustaka mata pisau disimpan ke model.', false);
   }
 
   async function exportDxf() {
-    try {
-      const content = (state.nestResult && state.nestResult.dxf_content) || (state.camResult && state.camResult.dxf_content);
-      const res = await callHost('export_dxf', { dxf_content: content });
-      if (!res.cancelled) setNotice(`Berkas DXF tersimpan: ${res.path}`, false);
-    } catch (err) {
-      setNotice(err.message, true);
-    }
+    const content = (state.nestResult && state.nestResult.dxf_content) || (state.camResult && state.camResult.dxf_content);
+    const res = await callHost('export_dxf', { dxf_content: content });
+    if (!res.cancelled) setNotice(`Berkas DXF tersimpan: ${res.path}`, false);
   }
 
   async function exportGcode() {
-    try {
-      const files = state.camResult ? state.camResult.gcode_files : [];
-      const res = await callHost('export_gcode', { gcode_files: files });
-      if (!res.cancelled && res.files) {
-        setNotice(`${res.files.length} berkas kode mesin CNC berhasil disimpan.`, false);
-      }
-    } catch (err) {
-      setNotice(err.message, true);
+    const files = state.camResult ? state.camResult.gcode_files : [];
+    const res = await callHost('export_gcode', { gcode_files: files });
+    if (!res.cancelled && res.files) {
+      setNotice(`${res.files.length} berkas kode mesin CNC berhasil disimpan.`, false);
     }
   }
 
-  function bindEvents() {
-    document.querySelectorAll('[role="tab"]').forEach((tab) => {
-      tab.addEventListener('click', () => switchView(tab.dataset.view));
+  function bindSimEvents() {
+    if (!window.SketSimPlayer || typeof window.SketSimPlayer.createPlayer !== 'function') return;
+    try {
+      state.simPlayer = window.SketSimPlayer.createPlayer({
+        canvas: el('sim-canvas'),
+        onHudUpdate: updateSimHud
+      });
+    } catch (err) {
+      state.simPlayer = null;
+      return;
+    }
+    const player = state.simPlayer;
+
+    el('sim-play-btn').addEventListener('click', () => {
+      simPlayingLabel(!state.simPlaying);
+      try { player.togglePlay(); } catch (err) { simPlayingLabel(false); }
     });
-    el('scan-selection-btn').addEventListener('click', () => scanParts('selection'));
-    el('scan-model-btn').addEventListener('click', () => scanParts('model'));
-    el('primary-action').addEventListener('click', () => {
-      const step = el('primary-action').dataset.step;
-      if (step === 'scan') scanParts('auto');
-      else if (step === 'nest') runNest();
-      else if (step === 'cam') runGenerateCam();
-      else if (step === 'export_gcode') exportGcode();
+    el('sim-prev-btn').addEventListener('click', () => {
+      simPlayingLabel(false);
+      try { player.stepPrev(); } catch (err) { /* ignore */ }
+    });
+    el('sim-next-btn').addEventListener('click', () => {
+      simPlayingLabel(false);
+      try { player.stepNext(); } catch (err) { /* ignore */ }
+    });
+    el('sim-scrubber').addEventListener('input', (e) => {
+      simPlayingLabel(false);
+      const pct = Number(e.target.value);
+      el('sim-pct-label').textContent = `${pct}%`;
+      el('hud-progress').textContent = `${pct}%`;
+      try { player.seekPercent(pct); } catch (err) { /* ignore */ }
+    });
+    el('sim-speed').addEventListener('change', (e) => {
+      try { player.setSpeed(Number(e.target.value)); } catch (err) { /* ignore */ }
+    });
+    ['sim-sheet-select', 'sim-side-select', 'sim-focus-part-select'].forEach((id) => {
+      el(id).addEventListener('change', loadSim);
+    });
+    el('sim-op-select').addEventListener('change', (e) => {
+      if (e.target.value) {
+        simPlayingLabel(false);
+        try { player.jumpToOperation(e.target.value); } catch (err) { /* ignore */ }
+      }
+    });
+    el('sim-collision-btn').addEventListener('click', () => {
+      simPlayingLabel(false);
+      try { player.jumpToNextCollision(); } catch (err) { /* ignore */ }
     });
 
-    el('nest-btn').addEventListener('click', runNest);
-    el('export-dxf-btn').addEventListener('click', exportDxf);
-    el('save-tools-btn').addEventListener('click', saveTools);
+    CAMERA_BUTTONS.forEach(([id, preset]) => {
+      el(id).addEventListener('click', () => {
+        CAMERA_BUTTONS.forEach(([other]) => {
+          const btn = el(other);
+          const active = other === id;
+          btn.classList.toggle('active-toggle', active);
+          btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
+        try { player.setCameraPreset(preset); } catch (err) { /* ignore */ }
+      });
+    });
+    LAYER_TOGGLES.forEach(([id, layer]) => {
+      el(id).addEventListener('change', (e) => {
+        try { player.setLayer(layer, e.target.checked); } catch (err) { /* ignore */ }
+      });
+    });
+  }
+
+  function bindPreviewEvents() {
+    el('tool-preview-3d-btn').addEventListener('click', () => setToolPreviewMode('3d'));
+    el('tool-preview-2d-btn').addEventListener('click', () => setToolPreviewMode('2d'));
+    el('tool-form').addEventListener('input', updateToolPreview);
+    el('tool-form').addEventListener('change', updateToolPreview);
+    MINI_PREVIEWS.forEach(([selectId]) => {
+      el(selectId).addEventListener('change', () => {
+        const pair = MINI_PREVIEWS.find((entry) => entry[0] === selectId);
+        updateMiniPreview(pair[0], pair[1], pair[2]);
+      });
+    });
+  }
+
+  function bindEvents() {
+    bindTabs();
+    el('theme-toggle-btn').addEventListener('click', () => {
+      applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+    });
+    el('retry-btn').addEventListener('click', () => {
+      const fn = state.lastFailed;
+      if (!fn) return;
+      state.lastFailed = null;
+      runGuarded(fn);
+    });
+    el('scan-selection-btn').addEventListener('click', () => runGuarded(() => scanParts('selection'), 'Memindai papan dari SketchUp…'));
+    el('scan-model-btn').addEventListener('click', () => runGuarded(() => scanParts('model'), 'Memindai model dari SketchUp…'));
+    el('primary-action').addEventListener('click', () => {
+      const step = el('primary-action').dataset.step;
+      if (step === 'scan') runGuarded(() => scanParts('auto'), 'Memindai papan dari SketchUp…');
+      else if (step === 'nest') runGuarded(runNest, 'Menata lembaran papan dan membuat DXF…');
+      else if (step === 'cam') runGuarded(runGenerateCam, 'Menghitung jalur potong CNC dan kode mesin…');
+      else if (step === 'export_gcode') runGuarded(exportGcode, 'Menyimpan kode mesin CNC…');
+    });
+
+    el('nest-btn').addEventListener('click', () => runGuarded(runNest, 'Menata lembaran papan dan membuat DXF…'));
+    el('export-dxf-btn').addEventListener('click', () => runGuarded(exportDxf, 'Menyimpan berkas DXF…'));
+    el('save-tools-btn').addEventListener('click', () => runGuarded(saveTools, 'Menyimpan pustaka mata pisau ke model…'));
     el('reset-tool-form-btn').addEventListener('click', resetToolForm);
-    el('calc-25d-btn').addEventListener('click', runGenerateCam);
-    el('calc-all-btn').addEventListener('click', runGenerateCam);
-    el('save-gcode-btn').addEventListener('click', exportGcode);
+    el('calc-25d-btn').addEventListener('click', () => runGuarded(runGenerateCam, 'Menghitung jalur 2.5D…'));
+    el('calc-all-btn').addEventListener('click', () => runGuarded(runGenerateCam, 'Menghitung semua operasi…'));
+    el('save-gcode-btn').addEventListener('click', () => runGuarded(exportGcode, 'Menyimpan kode mesin CNC…'));
     el('machine-select').addEventListener('change', () => {
-      if (state.parts.length && state.camResult) runGenerateCam();
+      if (state.parts.length && state.camResult) runGuarded(runGenerateCam, 'Menghitung ulang jalur potong…');
     });
 
     el('mode-path-btn').addEventListener('click', () => {
       state.camViewMode = 'paths';
-      el('mode-path-btn').classList.add('active-chip');
-      el('mode-sim-btn').classList.remove('active-chip');
+      syncCamMode();
       drawCamPreview();
     });
     el('mode-sim-btn').addEventListener('click', () => {
       state.camViewMode = 'sim';
-      el('mode-sim-btn').classList.add('active-chip');
-      el('mode-path-btn').classList.remove('active-chip');
+      syncCamMode();
       drawCamPreview();
     });
 
-    el('preview-su-btn').addEventListener('click', async () => {
-      try {
-        const nextVisible = !state.previewVisible;
-        await callHost('toggle_preview', {
-          visible: nextVisible,
-          toolpaths: state.camResult ? state.camResult.toolpaths : []
-        });
-        state.previewVisible = nextVisible;
-        el('preview-su-btn').textContent = nextVisible ? 'Hapus pratinjau SketchUp' : 'Pratinjau di SketchUp';
-        setNotice(nextVisible ? 'Pratinjau jalur pisau ditampilkan di SketchUp.' : 'Pratinjau jalur pisau dibersihkan.', false);
-      } catch (err) {
-        setNotice(err.message, true);
-      }
-    });
+    el('preview-su-btn').addEventListener('click', () => runGuarded(async () => {
+      const nextVisible = !state.previewVisible;
+      await callHost('toggle_preview', {
+        visible: nextVisible,
+        toolpaths: state.camResult ? state.camResult.toolpaths : []
+      });
+      state.previewVisible = nextVisible;
+      el('preview-su-btn').textContent = nextVisible ? 'Hapus pratinjau SketchUp' : 'Pratinjau di SketchUp';
+      setNotice(nextVisible ? 'Pratinjau jalur pisau ditampilkan di SketchUp.' : 'Pratinjau jalur pisau dibersihkan.', false);
+    }, 'Mengubah pratinjau di SketchUp…'));
 
     el('tool-form').addEventListener('submit', (e) => {
       e.preventDefault();
-      const id = el('tool-id').value || ('custom_' + Date.now());
-      const item = {
-        id,
-        number: parseInt(el('tool-number').value, 10) || 1,
-        name: el('tool-name').value.trim(),
-        tool_type: el('tool-type').value,
-        diameter_mm: Number(el('tool-dia').value),
-        flutes: 2,
-        v_angle_deg: Number(el('tool-vangle').value) || 0,
-        pass_depth_mm: Number(el('tool-pass').value),
-        stepover_pct: Number(el('tool-stepover').value) || 40,
-        feed_rate_mm_min: Number(el('tool-feed').value),
-        plunge_rate_mm_min: Number(el('tool-plunge').value),
-        spindle_rpm: parseInt(el('tool-rpm').value, 10) || 15000
-      };
-      const idx = state.tools.findIndex((t) => t.id === id);
-      if (idx >= 0) state.tools[idx] = item;
-      else state.tools.push(item);
+      const tool = toolFromForm();
+      if (!tool.name) {
+        setNotice('Isi nama mata pisau sebelum menerapkan.', true);
+        return;
+      }
+      const idx = state.tools.findIndex((t) => t.id === tool.id);
+      if (idx >= 0) state.tools[idx] = tool;
+      else state.tools.push(tool);
+      state.selectedToolId = tool.id;
       renderTools();
-      setNotice(`Mata pisau "${item.name}" diperbarui. Klik Simpan pustaka agar ikut tersimpan di model.`, false);
+      updateToolPreview();
+      setNotice(`Mata pisau "${tool.name}" diperbarui. Klik Simpan pustaka agar ikut tersimpan di model.`, false);
     });
   }
 
   async function init() {
+    applyTheme(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
     bindEvents();
+    bindPreviewEvents();
+    bindSimEvents();
+    syncCamMode();
+    resetToolForm();
+    el('sim-state-box').hidden = false;
+    el('sim-state-box').textContent = 'Pindai papan, lalu hitung jalur potong untuk memulai simulasi 3D.';
     try {
       const ready = await callHost('panel_ready', {});
       if (ready.model_title) {
@@ -580,8 +1053,11 @@
         state.tools = ready.library.tools || [];
         state.materials = ready.library.materials || [];
         state.material = ready.library.material || 'softwood';
-        el('material-select').value = state.material;
+        if (Array.prototype.some.call(el('material-select').options, (o) => o.value === state.material)) {
+          el('material-select').value = state.material;
+        }
         renderTools();
+        if (state.tools.length) fillToolForm(state.tools[0]);
       }
       updatePrimaryAction();
     } catch (err) {

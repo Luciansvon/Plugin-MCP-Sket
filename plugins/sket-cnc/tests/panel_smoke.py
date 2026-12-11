@@ -166,6 +166,107 @@ def exercise(browser, output: Path, width: int, height: int) -> None:
     page.close()
 
 
+def exercise_features(browser, output: Path) -> None:
+    """Exercise the 3D simulation, live tool preview, and security contracts."""
+    page = browser.new_page(viewport={"width": 1040, "height": 720}, reduced_motion="reduce")
+    errors = []
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    page.add_init_script(HOST_SCRIPT)
+    page.goto(PANEL.as_uri())
+
+    # Public modules must be present and callable before app.js wires the UI.
+    api = page.evaluate("""() => ({
+      kernel: typeof window.SketSimKernel?.createKernel,
+      renderer: typeof window.SketSimRenderer?.createRenderer,
+      player: typeof window.SketSimPlayer?.createPlayer,
+      preview: typeof window.SketToolPreview?.createToolPreview
+    })""")
+    assert api == {"kernel": "function", "renderer": "function", "player": "function", "preview": "function"}, api
+
+    # High-res kernel, backward scrubbing, degenerate tools, double-sided fill.
+    kernel_check = page.evaluate("""() => {
+      const K = window.SketSimKernel;
+      const tp = [{id:'p', sheet_index:0, side:'top', operation:'pocket', label:'Uji',
+        tool_id:'endmill_6', tool_number:2, tool_name:'Pisau 6', spindle_rpm:15000,
+        segments:[{from:[10,10,5], to:[10,10,-5], move_kind:'cut', feed_mm_min:1000},
+                  {from:[10,10,-5], to:[100,10,-5], move_kind:'cut', feed_mm_min:1000}]}];
+      const k = K.createKernel({widthMm:1220, lengthMm:2440, thicknessMm:18, toolpaths:tp, tools:[], doubleSided:true});
+      k.seekToSegment(99, 1);
+      const carved = Array.from(k.topDepths).some(v => v > 0);
+      k.seekToSegment(0, 0);
+      const cleared = Array.from(k.topDepths).every(v => v === 0);
+      const bad = K.createKernel({widthMm:0, lengthMm:10, thicknessMm:0,
+        toolpaths:[], tools:[{tool_type:'v_bit', diameter_mm:0, v_angle_deg:0}], doubleSided:false});
+      return {w:k.gridW, h:k.gridH, typed:k.topDepths.constructor.name, carved, cleared,
+              bottom:!!k.bottomDepths, badFinite:bad.gridW >= 0 && Number.isFinite(bad.gridH)};
+    }""")
+    assert kernel_check["w"] <= 512 and kernel_check["h"] <= 1024, kernel_check
+    assert kernel_check["typed"] == "Uint16Array", kernel_check
+    assert kernel_check["carved"] and kernel_check["cleared"], kernel_check
+    assert kernel_check["bottom"] and kernel_check["badFinite"], kernel_check
+
+    # Renderer fallback must not throw when WebGL is unavailable.
+    render_check = page.evaluate("""() => {
+      const canvas = document.createElement('canvas'); canvas.width = 320; canvas.height = 200;
+      document.body.appendChild(canvas);
+      const original = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {
+        if (kind === 'webgl' || kind === 'experimental-webgl') return null;
+        return original.call(this, kind, ...rest);
+      };
+      try {
+        const r = window.SketSimRenderer.createRenderer(canvas);
+        r.setData(null, []);
+        r.renderFrame({pos:[1,2,3], activeTool:null, currentSegIndex:0, layers:{}});
+        ['iso','top','bottom','front'].forEach(p => r.setCameraPreset(p));
+        const mode = r.mode; r.dispose(); return mode;
+      } finally { HTMLCanvasElement.prototype.getContext = original; canvas.remove(); }
+    }""")
+    assert render_check in ("webgl", "canvas2d"), render_check
+
+    # Tool preview across industry types, including degenerate geometry.
+    tool_check = page.evaluate("""() => {
+      const canvas = document.createElement('canvas'); canvas.width = 220; canvas.height = 240;
+      document.body.appendChild(canvas);
+      const p = window.SketToolPreview.createToolPreview(canvas, {mode:'2d'});
+      const types = ['end_mill','compression','down_cut','forstner','tapered_ball','v_bit','roundover','keyhole','surfacing','drill'];
+      types.forEach(t => p.setTool({tool_type:t, name:t, diameter_mm:6, shank_diameter_mm:6, flute_length_mm:22, v_angle_deg:t==='v_bit'?90:0, tip_radius_mm:3}));
+      p.setTool({tool_type:'v_bit', diameter_mm:0, v_angle_deg:0});
+      p.setMode('3d'); p.setMode('2d'); p.dispose(); canvas.remove(); return types.length;
+    }""")
+    assert tool_check == 10, tool_check
+
+    # Player accepts a CAM-like result and scrubs backward without throwing.
+    player_check = page.evaluate("""() => {
+      const canvas = document.createElement('canvas'); canvas.width = 320; canvas.height = 200;
+      document.body.appendChild(canvas);
+      let hud = null;
+      const p = window.SketSimPlayer.createPlayer({canvas, onHudUpdate: h => { hud = h; }});
+      p.load({sheets:[{sheet_index:0,width_mm:1220,length_mm:2440,thickness_mm:18,pieces:[]}], toolpaths:[], simulation:{}}, {sheetIndex:0, side:'top'});
+      p.seekPercent(50); const mid = hud; p.seekPercent(10); const back = hud;
+      p.stepNext(); p.stepPrev(); p.jumpToNextCollision(); p.setCameraPreset('bottom');
+      p.setLayer('stock', false); p.clear(); p.dispose?.(); canvas.remove();
+      return {mid: !!mid, back: !!back};
+    }""")
+    assert player_check["mid"] and player_check["back"], player_check
+
+    # Real panel wiring: XSS-safe rendering and explicit zero values.
+    page.locator("#scan-selection-btn").click()
+    reply(page, result={"model_title": "Uji Fitur", "part_count": 1, "parts": [
+        {**FIXTURE_PARTS[0], "name": '"><img src=x onerror="window.__xss=1">'}
+    ]})
+    assert page.evaluate("window.__xss === undefined"), "stored XSS in renderParts"
+    page.locator("#tab-tools").click()
+    assert page.locator("#tool-preview-canvas").count() == 1
+    page.locator("#tab-output").click()
+    assert page.locator("#sim-play-btn").count() == 1
+    page.locator("#theme-toggle-btn").click()
+    assert page.evaluate("document.documentElement.dataset.theme") in ("dark", "light")
+    assert not errors, errors
+    page.screenshot(path=output / "features-1040x720.png")
+    page.close()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--browser", type=Path)
@@ -180,6 +281,7 @@ def main() -> None:
         try:
             for w, h in ((1040, 720), (420, 520)):
                 exercise(browser, args.output, w, h)
+            exercise_features(browser, args.output)
         finally:
             browser.close()
     print("SKET_CNC_PANEL_SMOKE_OK at 1040x720 and 420x520")

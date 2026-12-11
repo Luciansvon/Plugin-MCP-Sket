@@ -7,6 +7,7 @@ mod phase2_cam25d;
 mod phase3_advanced;
 mod phase4_surface3d;
 mod post_processor;
+mod sim_engine;
 
 use geom2d::dist3;
 use model::{
@@ -286,6 +287,31 @@ fn generate_cam(request_cmd: &Command) -> Result<GenerateCamResult, JobError> {
         }
     };
 
+    let mut sim_reports = Vec::new();
+    for sheet in sheets.iter() {
+        for side in ["top", "bottom"] {
+            let report = sim_engine::simulate_sheet(sheet, side, &all_passes, &tool_list);
+            sim_reports.push(report.clone());
+            for collision in report.collisions.iter().filter(|c| c.severity == "error") {
+                safety_checks.push(SafetyCheck {
+                    level: "error".to_string(),
+                    code: format!("sim_{}", collision.kind),
+                    message: format!(
+                        "Lembar {} sisi {}: {} pada {} (segmen {}) di X{:.1} Y{:.1} Z{:.1}",
+                        collision.sheet_index + 1,
+                        collision.side,
+                        collision.message,
+                        collision.pass_id,
+                        collision.seg_index,
+                        collision.position_mm[0],
+                        collision.position_mm[1],
+                        collision.position_mm[2]
+                    ),
+                });
+            }
+        }
+    }
+
     let proj = project_name.as_deref().unwrap_or("sket_cnc");
     let gcode_files = generate_gcode_outputs(machine, proj, &all_passes, &summary, ds_enabled);
 
@@ -299,6 +325,7 @@ fn generate_cam(request_cmd: &Command) -> Result<GenerateCamResult, JobError> {
         registration_pins: reg_pins,
         gcode_files,
         dxf_content,
+        sim_reports,
     })
 }
 
@@ -739,7 +766,7 @@ mod tests {
     #[test]
     fn returns_default_tool_library() {
         let lib = default_library_result();
-        assert_eq!(lib.tools.len(), 6);
-        assert_eq!(lib.materials.len(), 4);
+        assert_eq!(lib.tools.len(), 17);
+        assert_eq!(lib.materials.len(), 5);
     }
 }
