@@ -1,4 +1,4 @@
-use crate::geom2d::{bbox_2d, ensure_ccw, offset_polygon, signed_area};
+use crate::geom2d::{bbox_2d, ensure_ccw, fit_circle, offset_polygon, signed_area};
 use crate::model::{
     ChamferConfig, DoubleSidedConfig, RegistrationPin, SafetyCheck, SheetPlacement, ToolSpec,
     ToolpathPass, ToolpathSegment, VCarveConfig,
@@ -20,7 +20,8 @@ pub fn generate_vcarve_for_sheet(
     let tool = effective_tool(tools, &cfg.tool_id, material);
     let half_angle_rad = (tool.v_angle_deg.clamp(15.0, 150.0) * 0.5) * PI / 180.0;
     let tan_half = half_angle_rad.tan().max(0.1);
-    let flat_depth = cfg.flat_depth_mm.max(0.5);
+    let cone_h = (tool.diameter_mm * 0.5) / tan_half;
+    let flat_depth = cfg.flat_depth_mm.max(0.5).min(cone_h);
     let max_offset = flat_depth * tan_half;
     let step = (tool.diameter_mm * 0.12).clamp(0.35, 1.5);
 
@@ -35,7 +36,7 @@ pub fn generate_vcarve_for_sheet(
                 continue;
             }
             let mut segs = Vec::new();
-            let mut offset = step * 0.5;
+            let mut offset = (step * 0.5).min(max_offset);
             let mut rings = 0usize;
             while offset <= max_offset + 1e-4 && rings < 4096 {
                 rings += 1;
@@ -48,12 +49,16 @@ pub fn generate_vcarve_for_sheet(
                 let depth = (offset / tan_half).min(flat_depth);
                 let z = -depth;
                 let s = ring[0];
-                segs.push(ToolpathSegment {
-                    from: [s[0], s[1], safe_z],
-                    to: [s[0], s[1], z],
-                    move_kind: "plunge".to_string(),
-                    feed_mm_min: tool.plunge_rate_mm_min,
-                });
+                let mut z_cursor = 0.5;
+                for &zz in &z_passes(depth, tool.pass_depth_mm) {
+                    segs.push(ToolpathSegment {
+                        from: [s[0], s[1], z_cursor],
+                        to: [s[0], s[1], zz],
+                        move_kind: "plunge".to_string(),
+                        feed_mm_min: tool.plunge_rate_mm_min,
+                    });
+                    z_cursor = zz;
+                }
                 for i in 0..ring.len() {
                     let a = ring[i];
                     let b = ring[(i + 1) % ring.len()];
@@ -106,8 +111,9 @@ pub fn generate_chamfer_for_sheet(
     let tool = effective_tool(tools, &cfg.tool_id, material);
     let half_angle_rad = (tool.v_angle_deg.clamp(15.0, 150.0) * 0.5) * PI / 180.0;
     let tan_half = half_angle_rad.tan().max(0.1);
-    let depth = (cfg.width_mm / tan_half).min(tool.diameter_mm * 0.5);
     let lateral_offset = cfg.width_mm * 0.5;
+    let depth = ((cfg.width_mm + lateral_offset) / tan_half)
+        .min((tool.diameter_mm * 0.5) / tan_half);
 
     let mut passes = Vec::new();
     for piece in &sheet.pieces {
@@ -163,7 +169,7 @@ pub fn generate_chamfer_for_sheet(
 }
 
 pub fn mirror_xy(pt: [f64; 2], sheet_w: f64, sheet_h: f64, flip_axis: &str) -> [f64; 2] {
-    if flip_axis == "y" {
+    if flip_axis.eq_ignore_ascii_case("y") {
         // Flip across horizontal midline (Y mirrored, X stays)
         [pt[0], sheet_h - pt[1]]
     } else {
@@ -189,10 +195,36 @@ pub fn mirror_sheet_for_bottom(sheet: &SheetPlacement, flip_axis: &str) -> Sheet
         for dr in &mut piece.drills {
             dr.center = m(dr.center);
         }
+        for tri in &mut piece.surface_triangles {
+            for v in tri.iter_mut() {
+                let q = m([v[0], v[1]]);
+                v[0] = q[0];
+                v[1] = q[1];
+            }
+            tri.swap(1, 2);
+        }
         piece.v_carve_contours = piece
             .v_carve_contours
             .iter()
             .map(|c| c.iter().map(|&p| m(p)).collect())
+            .collect();
+        // A reflection reverses winding; restore CCW for the CAM offsetters.
+        piece.outline = ensure_ccw(&piece.outline);
+        for h in &mut piece.through_holes {
+            *h = ensure_ccw(h);
+        }
+        for pk in &mut piece.pockets {
+            pk.points = ensure_ccw(&pk.points);
+        }
+        let (lo, _) = bbox_2d(&piece.outline);
+        piece.x_mm = lo[0];
+        piece.y_mm = lo[1];
+        let rings: Vec<&[[f64; 2]]> = std::iter::once(piece.outline.as_slice())
+            .chain(piece.through_holes.iter().map(|h| h.as_slice()))
+            .collect();
+        piece.circle_outlines = rings
+            .into_iter()
+            .filter_map(|r| fit_circle(r))
             .collect();
     }
     mirrored
@@ -222,7 +254,23 @@ pub fn build_registration_pins(
     let part_clear = rad + 3.0;
     let width = sheet.width_mm;
     let length = sheet.length_mm;
-    let axis_is_y = cfg.flip_axis == "y";
+    let axis_raw = cfg.flip_axis.to_ascii_lowercase();
+    if axis_raw != "x" && axis_raw != "y" {
+        return Err(SafetyCheck {
+            level: "error".to_string(),
+            code: "invalid_flip_axis".to_string(),
+            message: "Sumbu balik harus x atau y.".to_string(),
+        });
+    }
+    let axis_is_y = axis_raw == "y";
+    // The pin must pass through the stock and engage the spoilboard.
+    let thickness = sheet
+        .pieces
+        .iter()
+        .map(|p| p.thickness_mm)
+        .fold(0.0f64, f64::max)
+        .max(18.0);
+    let depth_mm = cfg.pin_depth_mm.max(thickness + 2.0);
     let fixed = if axis_is_y { length * 0.5 } else { width * 0.5 };
     let span = if axis_is_y { width } else { length };
     let fixed_limit = if axis_is_y { length } else { width };
@@ -314,7 +362,7 @@ pub fn build_registration_pins(
                 top_xy_mm: top,
                 bottom_xy_mm: mirror_xy(top, width, length, &cfg.flip_axis),
                 diameter_mm: dia,
-                depth_mm: cfg.pin_depth_mm,
+                depth_mm,
             }
         })
         .collect();
@@ -324,7 +372,11 @@ pub fn build_registration_pins(
     // 5 mm hole for a 6 mm pin.
     let exact = tools
         .iter()
-        .filter(|t| t.tool_type == "drill" && (t.diameter_mm - dia).abs() <= 0.05)
+        .filter(|t| {
+            t.tool_type == "drill"
+                && (t.diameter_mm - dia).abs() <= 0.05
+                && t.flute_length_mm >= depth_mm
+        })
         .min_by(|a, b| a.diameter_mm.total_cmp(&b.diameter_mm));
     let (tool, mode) = if let Some(t) = exact {
         (effective_tool(tools, &t.id, material), "peck")
@@ -334,7 +386,8 @@ pub fn build_registration_pins(
             .filter(|t| {
                 matches!(t.tool_type.as_str(), "end_mill" | "compression" | "down_cut")
                     && t.diameter_mm.is_finite()
-                    && t.diameter_mm + 0.6 <= dia
+                    && t.diameter_mm <= dia + 0.05
+                    && t.flute_length_mm >= depth_mm
             })
             .max_by(|a, b| a.diameter_mm.total_cmp(&b.diameter_mm));
         match smaller {
@@ -426,8 +479,58 @@ mod tests {
             pockets: vec![],
             drills: vec![],
             v_carve_contours: vec![],
+            surface_triangles: vec![],
             circle_outlines: vec![],
         }
+    }
+
+    #[test]
+    fn uppercase_flip_axis_y_mirrors_y_not_x() {
+        let sh = test_sheet(vec![part()]);
+        let mirrored = mirror_sheet_for_bottom(&sh, "Y");
+        let p = &mirrored.pieces[0];
+        let (lo, _) = bbox_2d(&p.outline);
+        assert!((lo[0] - 10.0).abs() < 1e-6, "X ikut tercermin: {}", lo[0]);
+        assert!((lo[1] - 2030.0).abs() < 1e-6, "Y tidak tercermin: {}", lo[1]);
+        assert!(signed_area(&p.outline) > 0.0, "winding sisi bawah CW");
+    }
+
+    #[test]
+    fn pin_depth_reaches_spoilboard_and_flute_is_long_enough() {
+        let sh = test_sheet(vec![part()]);
+        let cfg = pin_cfg("y", 6.0);
+        let (pins, pass) =
+            build_registration_pins(&sh, &cfg, &default_tools(), "mdf", 5.0).unwrap();
+        assert!(pins.iter().all(|p| p.depth_mm >= 20.0));
+        let tool = default_tools()
+            .into_iter()
+            .find(|t| t.id == pass.tool_id)
+            .unwrap();
+        assert!(tool.flute_length_mm >= pins[0].depth_mm);
+    }
+
+    #[test]
+    fn chamfer_cuts_the_requested_width() {
+        let sh = test_sheet(vec![part()]);
+        let cfg = ChamferConfig { enabled: true, tool_id: "vbit_90_12".to_string(), width_mm: 2.0 };
+        let passes = generate_chamfer_for_sheet(&sh, "top", &default_tools(), "mdf", &cfg, 5.0);
+        let p = &passes[0];
+        let depth = p.segments.iter().map(|s| s.to[2].min(s.from[2])).fold(0.0f64, f64::min).abs();
+        let actual_w = depth - 1.0; // depth * tan(45) - offset 0.5 * w
+        assert!((actual_w - 2.0).abs() < 0.05, "lebar chamfer {actual_w}");
+    }
+
+    #[test]
+    fn shallow_vcarve_still_emits_segments_within_cone_height() {
+        let mut p = part();
+        p.v_carve_contours.push(vec![[100.0, 100.0], [300.0, 100.0], [300.0, 200.0], [100.0, 200.0]]);
+        let sh = test_sheet(vec![p]);
+        let cfg = VCarveConfig { enabled: true, tool_id: "vbit_60_12".to_string(), flat_depth_mm: 1.0 };
+        let passes = generate_vcarve_for_sheet(&sh, "top", &default_tools(), "mdf", &cfg, 5.0);
+        assert!(!passes.is_empty(), "V-carve menghasilkan 0 segmen");
+        let min_z = passes[0].segments.iter().map(|s| s.to[2].min(s.from[2])).fold(0.0f64, f64::min);
+        let cone_h = 6.0 / (30.0_f64.to_radians().tan());
+        assert!(min_z >= -cone_h - 1e-6, "V-bit menembus bodi");
     }
 
     #[test]
@@ -482,12 +585,12 @@ mod tests {
                 "pin {:?} intrudes into the part", pin.top_xy_mm
             );
         }
-        assert_eq!(pass.tool_id, "endmill_3", "a 5 mm drill cannot cut a 6 mm pin");
-        assert!(
-            pass.segments.iter().any(|s| s.move_kind == "cut"
-                && (s.from[0] - s.to[0]).abs() > 0.01),
-            "6 mm pin must be cut helically with the smaller endmill"
-        );
+        let tool = default_tools()
+            .into_iter()
+            .find(|t| t.id == pass.tool_id)
+            .expect("tool ditemukan");
+        assert!(tool.diameter_mm >= 6.0 - 0.05, "pisau lebih kecil dari lubang pasak");
+        assert!(tool.flute_length_mm >= pins[0].depth_mm, "flute tidak cukup dalam");
     }
 
     #[test]

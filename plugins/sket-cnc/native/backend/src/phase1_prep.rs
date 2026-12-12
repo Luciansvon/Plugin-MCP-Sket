@@ -116,6 +116,7 @@ struct NormalizedInstance {
     pockets: Vec<PocketFeature>,
     drills: Vec<DrillFeature>,
     v_carve_contours: Vec<Vec<[f64; 2]>>,
+    surface_triangles: Vec<[[f64; 3]; 3]>,
     reliefs_added: usize,
 }
 
@@ -199,6 +200,18 @@ fn shift_instance_to_origin(part: &PartSpec, relief: &CornerReliefConfig, instan
         .iter()
         .map(|c| translate_poly(&ensure_ccw(c), dx, dy))
         .collect();
+    let surface_triangles = part
+        .surface_triangles
+        .iter()
+        .map(|tri| {
+            let mut out = *tri;
+            for v in &mut out {
+                v[0] += dx;
+                v[1] += dy;
+            }
+            out
+        })
+        .collect();
 
     let (o_min, o_max) = bbox_2d(&outline_relieved);
     let _ = b_max;
@@ -217,6 +230,7 @@ fn shift_instance_to_origin(part: &PartSpec, relief: &CornerReliefConfig, instan
         pockets,
         drills,
         v_carve_contours,
+        surface_triangles,
         reliefs_added,
     })
 }
@@ -260,6 +274,19 @@ fn rotate_instance_90(inst: &NormalizedInstance) -> NormalizedInstance {
         .iter()
         .map(|c| c.iter().map(|&p| xform(p)).collect())
         .collect();
+    let surface_triangles = inst
+        .surface_triangles
+        .iter()
+        .map(|tri| {
+            let mut out = *tri;
+            for v in &mut out {
+                let p = xform([v[0], v[1]]);
+                v[0] = p[0];
+                v[1] = p[1];
+            }
+            out
+        })
+        .collect();
 
     let (b_min, b_max) = bbox_2d(&rot_outline);
     NormalizedInstance {
@@ -276,6 +303,7 @@ fn rotate_instance_90(inst: &NormalizedInstance) -> NormalizedInstance {
         pockets,
         drills,
         v_carve_contours,
+        surface_triangles,
         reliefs_added: inst.reliefs_added,
     }
 }
@@ -312,6 +340,18 @@ fn translate_instance(inst: &NormalizedInstance, sheet_index: usize, x: f64, y: 
         .iter()
         .map(|c| translate_poly(c, x, y))
         .collect();
+    let surface_triangles = inst
+        .surface_triangles
+        .iter()
+        .map(|tri| {
+            let mut out = *tri;
+            for v in &mut out {
+                v[0] += x;
+                v[1] += y;
+            }
+            out
+        })
+        .collect();
 
     let mut circle_outlines: Vec<CircleFit> = Vec::new();
     if let Some(c) = fit_circle(&outline) {
@@ -340,6 +380,7 @@ fn translate_instance(inst: &NormalizedInstance, sheet_index: usize, x: f64, y: 
         pockets,
         drills,
         v_carve_contours,
+        surface_triangles,
         circle_outlines,
     }
 }

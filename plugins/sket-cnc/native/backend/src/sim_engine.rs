@@ -164,13 +164,14 @@ pub fn simulate_sheet(
     side: &str,
     toolpaths: &[ToolpathPass],
     tools: &[ToolSpec],
+    overcut_mm: f64,
 ) -> SimReport {
     let width = sheet.width_mm;
     let length = sheet.length_mm;
     let dims_ok = width.is_finite() && length.is_finite() && width > 0.0 && length > 0.0;
-    let grid_w: usize = if dims_ok { 64 } else { 1 };
+    let grid_w: usize = if dims_ok { 128 } else { 1 };
     let grid_h: usize = if dims_ok {
-        ((64.0 * (length / width)).round() as usize).clamp(32, 96)
+        ((128.0 * (length / width)).round() as usize).clamp(64, 256)
     } else {
         1
     };
@@ -205,8 +206,11 @@ pub fn simulate_sheet(
 
     let cell_w = width / grid_w as f64;
     let cell_h = length / grid_h as f64;
-    let spoil_z = -thickness_mm - 0.5;
-    let floor_z = -thickness_mm - 1.0;
+    // Intentional overcut (and spoilboard-engaging registration pins) are
+    // allowed; anything deeper is a real spoilboard crash.
+    let allowance = overcut_mm.max(0.0);
+    let spoil_z = -thickness_mm - allowance - 0.5;
+    let floor_z = -thickness_mm - allowance - 1.0;
     let min_cell = cell_w.min(cell_h);
 
     for pass in toolpaths {
@@ -239,6 +243,8 @@ pub fn simulate_sheet(
             .map(|t| matches!(t.tool_type.as_str(), "v_bit" | "tapered_ball"))
             .unwrap_or(false);
 
+        let mut spoil_reported = false;
+        let mut oob_reported = false;
         for (seg_index, seg) in pass.segments.iter().enumerate() {
             let is_rapid = matches!(seg.move_kind.as_str(), "rapid" | "g0" | "G0");
             let len_xy = ((seg.to[0] - seg.from[0]).powi(2) + (seg.to[1] - seg.from[1]).powi(2)).sqrt();
@@ -251,6 +257,8 @@ pub fn simulate_sheet(
             let mut rapid_hit = false;
             let mut shank_hit = false;
             let mut spoil_hit = false;
+            let mut oob_hit = false;
+            let mut oob_pos = seg.from;
             let mut rapid_pos = seg.from;
             let mut shank_pos = seg.from;
             let mut spoil_pos = seg.from;
@@ -263,6 +271,13 @@ pub fn simulate_sheet(
                 let pz = seg.from[2] + (seg.to[2] - seg.from[2]) * t;
                 if !px.is_finite() || !py.is_finite() || !pz.is_finite() {
                     continue;
+                }
+                if pz < 0.0
+                    && (px < -tool_rad || px > width + tool_rad
+                        || py < -tool_rad || py > length + tool_rad)
+                {
+                    oob_hit = true;
+                    oob_pos = [px, py, pz];
                 }
 
                 if pz < spoil_z {
@@ -334,12 +349,21 @@ pub fn simulate_sheet(
                     format!("Pemotongan {:.2} mm melebihi panjang flute/kerucut mata pisau", shank_pos[2]),
                 );
             }
-            if spoil_hit {
+            if oob_hit && !oob_reported {
+                push_collision(
+                    &mut collisions, "sheet_oob", sheet, side, pass, seg_index,
+                    oob_pos, "error",
+                    format!("Pisau keluar lembaran pada ({:.2}, {:.2}) mm", oob_pos[0], oob_pos[1]),
+                );
+                oob_reported = true;
+            }
+            if spoil_hit && !spoil_reported {
                 push_collision(
                     &mut collisions, "spoilboard_hit", sheet, side, pass, seg_index,
                     spoil_pos, "error",
                     format!("Z {:.2} mm menembus spoilboard (batas {:.2} mm)", spoil_pos[2], spoil_z),
                 );
+                spoil_reported = true;
             }
         }
     }
@@ -390,6 +414,7 @@ mod tests {
                 pockets: vec![],
                 drills: vec![],
                 v_carve_contours: vec![],
+                surface_triangles: vec![],
                 circle_outlines: vec![],
             }],
         }
@@ -459,7 +484,7 @@ mod tests {
             seg([100.0, 100.0, -6.0], [110.0, 100.0, -6.0], "cut"),
             seg([100.0, 100.0, -6.2], [110.0, 100.0, -6.2], "rapid"),
         ]);
-        let report = simulate_sheet(&sh, "top", &[p], &[tl]);
+        let report = simulate_sheet(&sh, "top", &[p], &[tl], 0.0);
         let hit = report
             .collisions
             .iter()
@@ -491,7 +516,7 @@ mod tests {
                 // the regression exercises the local tool_z_offset comparison.
                 seg([center, center, -6.0], [center + 0.02, center, 5.0], "rapid"),
             ]);
-            let report = simulate_sheet(&sh, "top", &[p], &[tl]);
+            let report = simulate_sheet(&sh, "top", &[p], &[tl], 0.0);
             assert!(
                 report.collisions.iter().all(|c| c.kind != "rapid_collision"),
                 "{tool_type} retract was falsely flagged: {:?}",
@@ -506,7 +531,7 @@ mod tests {
         let tl = tool("t1", "ball_nose", 12.0, 90.0, "");
         // Vertical plunge into untouched stock must still be an error.
         let down = pass(vec![seg([20.0, 20.0, 2.0], [20.0, 20.0, -6.0], "rapid")]);
-        let report = simulate_sheet(&sh, "top", &[down], &[tl.clone()]);
+        let report = simulate_sheet(&sh, "top", &[down], &[tl.clone()], 0.0);
         let hit = report
             .collisions
             .iter()
@@ -520,7 +545,7 @@ mod tests {
             [30.0, 20.0, -6.0],
             "rapid",
         )]);
-        let report = simulate_sheet(&sh, "top", &[sideways], &[tl.clone()]);
+        let report = simulate_sheet(&sh, "top", &[sideways], &[tl.clone()], 0.0);
         assert!(
             report.collisions.iter().any(|c| c.kind == "rapid_collision"),
             "horizontal rapid through solid stock must be reported"
@@ -535,7 +560,7 @@ mod tests {
             seg([100.0, 100.0, -6.0], [110.0, 100.0, -6.0], "cut"),
             seg([120.0, 100.0, -19.0], [130.0, 100.0, -19.0], "cut"),
         ]);
-        let report = simulate_sheet(&sh, "top", &[p], &[tl]);
+        let report = simulate_sheet(&sh, "top", &[p], &[tl], 0.0);
         assert!(report.collisions.iter().any(|c| c.kind == "shank_gouge"));
         let spoil = report
             .collisions
@@ -550,7 +575,7 @@ mod tests {
         let sh = sheet(0.0, 100.0, 18.0);
         let tl = tool("t1", "end_mill", 6.0, 90.0, "");
         let p = pass(vec![seg([10.0, 10.0, -3.0], [20.0, 10.0, -3.0], "cut")]);
-        let report = simulate_sheet(&sh, "top", &[p], &[tl]);
+        let report = simulate_sheet(&sh, "top", &[p], &[tl], 0.0);
         assert_eq!(report.grid.grid_w, 1);
         assert_eq!(report.grid.grid_h, 1);
         assert_eq!(report.grid.depths_mm.len(), 1);

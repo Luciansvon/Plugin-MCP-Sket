@@ -393,8 +393,13 @@ fn generate_cam(request_cmd: &Command) -> Result<GenerateCamResult, JobError> {
         min_z_mm: (min_z * 100.0).round() / 100.0,
     };
 
+    let sim_overcut_mm = if ds_enabled {
+        ops_25d.overcut_mm.max(2.0)
+    } else {
+        ops_25d.overcut_mm
+    };
     let simulation = if let Some(first_sheet) = sheets.first() {
-        simulate_stock(first_sheet, &all_passes, &tool_list)
+        simulate_stock(first_sheet, &all_passes, &tool_list, sim_overcut_mm)
     } else {
         SimulationGrid {
             sheet_index: 0,
@@ -413,7 +418,7 @@ fn generate_cam(request_cmd: &Command) -> Result<GenerateCamResult, JobError> {
     let mut sim_reports = Vec::new();
     for sheet in sheets.iter() {
         for side in ["top", "bottom"] {
-            let report = sim_engine::simulate_sheet(sheet, side, &all_passes, &tool_list);
+            let report = sim_engine::simulate_sheet(sheet, side, &all_passes, &tool_list, sim_overcut_mm);
             sim_reports.push(report.clone());
             for collision in report.collisions.iter().filter(|c| c.severity == "error") {
                 safety_checks.push(SafetyCheck {

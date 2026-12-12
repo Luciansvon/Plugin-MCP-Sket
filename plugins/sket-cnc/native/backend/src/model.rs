@@ -481,6 +481,7 @@ pub struct PlacedPart {
     pub pockets: Vec<PocketFeature>,
     pub drills: Vec<DrillFeature>,
     pub v_carve_contours: Vec<Vec<[f64; 2]>>,
+    pub surface_triangles: Vec<[[f64; 3]; 3]>,
     pub circle_outlines: Vec<CircleFit>,
 }
 

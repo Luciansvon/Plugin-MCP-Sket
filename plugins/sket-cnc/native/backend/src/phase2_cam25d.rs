@@ -906,9 +906,10 @@ pub fn generate_25d_for_sheet(
         let piece_is_side = piece.side == side;
         let cut_depth = piece.thickness_mm + ops.overcut_mm.max(0.0);
         if ops.overcut_mm > 1.5 {
+            let too_deep = ops.overcut_mm > 5.0;
             safety.push(SafetyCheck {
-                level: "warning".to_string(),
-                code: "excess_overcut".to_string(),
+                level: if too_deep { "error" } else { "warning" }.to_string(),
+                code: if too_deep { "sim_excess_overcut" } else { "excess_overcut" }.to_string(),
                 message: format!(
                     "Kelebihan potong tembus ({:.1} mm) pada {} cukup dalam, pastikan alas korban meja CNC cukup tebal.",
                     ops.overcut_mm, piece.name

@@ -13,12 +13,24 @@ fn barycentric_z(p: [f64; 2], tri: &[[f64; 3]; 3]) -> Option<f64> {
     let v1 = [b[0] - a[0], b[1] - a[1]];
     let v2 = [p[0] - a[0], p[1] - a[1]];
 
+    // Work in a scale-free frame: large sheet coordinates otherwise cancel
+    // the Gram determinant and turn a valid point into a phantom pillar.
+    let scale = v0[0]
+        .abs()
+        .max(v0[1].abs())
+        .max(v1[0].abs())
+        .max(v1[1].abs())
+        .max(v2[0].abs())
+        .max(v2[1].abs())
+        .max(1e-9);
+    let v0 = [v0[0] / scale, v0[1] / scale];
+    let v1 = [v1[0] / scale, v1[1] / scale];
+    let v2 = [v2[0] / scale, v2[1] / scale];
     let dot00 = v0[0] * v0[0] + v0[1] * v0[1];
     let dot01 = v0[0] * v1[0] + v0[1] * v1[1];
     let dot02 = v0[0] * v2[0] + v0[1] * v2[1];
     let dot11 = v1[0] * v1[0] + v1[1] * v1[1];
     let dot12 = v1[0] * v2[0] + v1[1] * v2[1];
-
     let denom = dot00 * dot11 - dot01 * dot01;
     if denom.abs() <= 1e-9 {
         return None;
@@ -36,7 +48,7 @@ fn barycentric_z(p: [f64; 2], tri: &[[f64; 3]; 3]) -> Option<f64> {
 
 /// Generate 3D roughing (Z-level clearing) and finishing (ball-nose raster) passes for parts with surface triangles.
 pub fn generate_3d_surface_passes(
-    parts: &[PartSpec],
+    _parts: &[PartSpec],
     sheet: &SheetPlacement,
     tools: &[ToolSpec],
     material: &str,
@@ -51,33 +63,26 @@ pub fn generate_3d_surface_passes(
     let mut result = Vec::new();
 
     for piece in &sheet.pieces {
-        let Some(src_part) = parts.iter().find(|p| p.id == piece.part_id) else {
-            continue;
-        };
-        if src_part.surface_triangles.is_empty() {
+        // `PlacedPart.surface_triangles` already follows nesting rotation,
+        // translation and bottom-side mirroring; only Z needs re-basing.
+        if piece.surface_triangles.is_empty() {
             continue;
         }
-
-        // Normalize triangle XY into placed piece coordinate frame and Z relative to stock top (Z=0)
-        let mut min_x = f64::INFINITY;
-        let mut min_y = f64::INFINITY;
         let mut max_z = f64::NEG_INFINITY;
-        for tri in &src_part.surface_triangles {
+        for tri in &piece.surface_triangles {
             for v in tri {
-                min_x = min_x.min(v[0]);
-                min_y = min_y.min(v[1]);
                 max_z = max_z.max(v[2]);
             }
         }
-        let tris: Vec<[[f64; 3]; 3]> = src_part
+        if !max_z.is_finite() {
+            continue;
+        }
+        let tris: Vec<[[f64; 3]; 3]> = piece
             .surface_triangles
             .iter()
             .map(|tri| {
                 let mut out = *tri;
                 for v in &mut out {
-                    v[0] = v[0] - min_x + piece.x_mm;
-                    v[1] = v[1] - min_y + piece.y_mm;
-                    // Map highest Z point to 0.0 (top of stock), deeper points negative
                     v[2] = (v[2] - max_z).clamp(-piece.thickness_mm, 0.0);
                 }
                 out
@@ -172,7 +177,13 @@ pub fn generate_3d_surface_passes(
                             }
                         } else if let Some(sx) = span_start.take() {
                             let x0 = piece.x_mm + (sx as f64) * dx;
-                            let x1 = piece.x_mm + (ix as f64) * dx;
+                            // Stop before the first solid cell, never inside it.
+                            let ex = if row_idx % 2 == 0 {
+                                ix.saturating_sub(1)
+                            } else {
+                                (ix + 1).min(nx - 1)
+                            };
+                            let x1 = piece.x_mm + (ex as f64) * dx;
                             if (x1 - x0).abs() > 0.2 {
                                 rough_segs.push(ToolpathSegment {
                                     from: [x0, py, safe_z],
@@ -342,6 +353,7 @@ pub fn simulate_stock(
     sheet: &SheetPlacement,
     toolpaths: &[ToolpathPass],
     tools: &[ToolSpec],
+    overcut_mm: f64,
 ) -> SimulationGrid {
-    crate::sim_engine::simulate_sheet(sheet, "top", toolpaths, tools).grid
+    crate::sim_engine::simulate_sheet(sheet, "top", toolpaths, tools, overcut_mm).grid
 }
