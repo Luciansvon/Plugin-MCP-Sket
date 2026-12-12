@@ -87,7 +87,10 @@ pub fn generate_vcarve_for_sheet(
 
             if !segs.is_empty() {
                 passes.push(ToolpathPass {
-                    id: format!("vcarve_s{}_{}_{}", sheet.sheet_index, piece.part_id, c_idx),
+                    id: format!(
+                        "vcarve_s{}_{side}_{}_{}_{}",
+                        sheet.sheet_index, piece.part_id, piece.instance_index, c_idx
+                    ),
                     sheet_index: sheet.sheet_index,
                     side: side.to_string(),
                     operation: "v_carve".to_string(),

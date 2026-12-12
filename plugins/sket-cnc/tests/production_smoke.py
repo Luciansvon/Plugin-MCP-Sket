@@ -42,6 +42,7 @@ def run(backend, directory, name, parts, **settings):
     assert not errors, (name, errors)
     files = result["gcode_files"]
     assert files and len({entry["filename_hint"] for entry in files}) == len(files), name
+    assert len({op["id"] for op in result["toolpaths"]}) == len(result["toolpaths"]), name
     assert result["summary"]["total_segments"] == sum(
         len(item["segments"]) for item in result["toolpaths"]
     )
@@ -58,6 +59,8 @@ def run(backend, directory, name, parts, **settings):
 def check_gcode(program, safe_z):
     pos = {}
     spindle = False
+    exact_path = False
+    work_offset_reset = False
     for index, raw in enumerate(program.splitlines(), 1):
         assert raw.isascii() and len(raw) <= 78
         assert not any(char in raw for char in "?!~")
@@ -70,6 +73,12 @@ def check_gcode(program, safe_z):
             assert not restart or int(restart[1]) == index + 1
             continue
         words = line.split()
+        if "G61" in words:
+            exact_path = True
+        if "G64" in words:
+            exact_path = False
+        if words[0] == "G92.1":
+            work_offset_reset = True
         if words[0] == "M3":
             assert pos.get("Z", -math.inf) >= safe_z
             assert float(words[1][1:]) > 0
@@ -83,6 +92,7 @@ def check_gcode(program, safe_z):
             destination = {word[0]: float(word[1:]) for word in words[1:]}
             assert all(math.isfinite(value) for value in destination.values())
             if words[0] == "G0":
+                assert exact_path and work_offset_reset
                 if "Z" in destination:
                     assert len(destination) == 1
                     assert "Z" not in pos or destination["Z"] > pos["Z"]
@@ -148,10 +158,13 @@ def main():
     assert any(seg["from"] == [x, y, end[2]] and seg["to"] == end
                and seg["move_kind"] == "cut" for seg in profile["segments"])
 
-    four = run(backend, output, "T4-multisheet", [panel("Large", 1000, 1000, 4)])
+    large = panel("Large", 1000, 1000, 4)
+    large["drills"] = [{"center": [500, 500], "diameter_mm": 8, "depth_mm": 10, "side": "top"}]
+    four = run(backend, output, "T4-multisheet", [large])
     assert len(four["sheets"]) == len(four["gcode_files"]) == 2
     assert all(f"_lembar{i}" in item["filename_hint"]
                for i, item in enumerate(four["gcode_files"], 1))
+    assert sum(op["operation"] == "drill" for op in four["toolpaths"]) == 4
 
     two_sided = {**rectangular, "through_holes": [[[50, 50], [75, 50], [75, 75], [50, 75]]]}
     result = run(backend, output, "T5-flip-and-release", [two_sided], double_sided={

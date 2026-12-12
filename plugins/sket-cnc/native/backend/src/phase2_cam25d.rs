@@ -129,7 +129,7 @@ pub fn default_tools() -> Vec<ToolSpec> {
             stepover_pct: 100.0,
             feed_rate_mm_min: 600.0,
             plunge_rate_mm_min: 250.0,
-            spindle_rpm: 10000,
+            spindle_rpm: 4500,
             shank_diameter_mm: 6.0,
             flute_length_mm: 30.0,
             cut_direction: "upcut".to_string(),
@@ -147,7 +147,7 @@ pub fn default_tools() -> Vec<ToolSpec> {
             stepover_pct: 100.0,
             feed_rate_mm_min: 550.0,
             plunge_rate_mm_min: 220.0,
-            spindle_rpm: 9000,
+            spindle_rpm: 3800,
             shank_diameter_mm: 8.0,
             flute_length_mm: 35.0,
             cut_direction: "upcut".to_string(),
@@ -398,11 +398,19 @@ pub fn effective_tool(tools: &[ToolSpec], tool_id: &str, material_id: &str) -> T
     if let Some(entry) = compression_hpl_entry(&base, material_id) {
         pass_depth_mm = pass_depth_mm.max(entry);
     }
+    // Existing SketchUp models can carry the old factory RPM values.
+    let ceiling = match (base.tool_type.as_str(), base.id.as_str()) {
+        ("drill", "drill_5") => 4500,
+        ("drill", "drill_8") => 3800,
+        ("forstner", "forstner_15") => 2400,
+        ("forstner", "forstner_35") => 1200,
+        _ => base.spindle_rpm,
+    };
     ToolSpec {
         pass_depth_mm,
         feed_rate_mm_min: (base.feed_rate_mm_min * mat.feed_multiplier).max(150.0),
         plunge_rate_mm_min: (base.plunge_rate_mm_min * mat.feed_multiplier).max(80.0),
-        spindle_rpm: ((base.spindle_rpm as f64) * mat.rpm_multiplier)
+        spindle_rpm: ((base.spindle_rpm.min(ceiling) as f64) * mat.rpm_multiplier)
             .round()
             .max(min_rpm as f64) as u32,
         ..base
@@ -1058,7 +1066,10 @@ pub fn generate_25d_for_sheet(
                 });
             } else {
                 drill_passes.push(ToolpathPass {
-                    id: format!("drill_s{}_{}_{}", sheet.sheet_index, piece.part_id, d_idx),
+                    id: format!(
+                        "drill_s{}_{side}_{}_{}_{}",
+                        sheet.sheet_index, piece.part_id, piece.instance_index, d_idx
+                    ),
                     sheet_index: sheet.sheet_index,
                     side: side.to_string(),
                     operation: "drill".to_string(),
@@ -1098,7 +1109,10 @@ pub fn generate_25d_for_sheet(
             );
             if !segs.is_empty() {
                 pocket_passes.push(ToolpathPass {
-                    id: format!("pocket_s{}_{}_{}", sheet.sheet_index, piece.part_id, p_idx),
+                    id: format!(
+                        "pocket_s{}_{side}_{}_{}_{}",
+                        sheet.sheet_index, piece.part_id, piece.instance_index, p_idx
+                    ),
                     sheet_index: sheet.sheet_index,
                     side: side.to_string(),
                     operation: "pocket".to_string(),
@@ -1155,8 +1169,8 @@ pub fn generate_25d_for_sheet(
                     if !segs.is_empty() {
                         inside_passes.push(ToolpathPass {
                             id: format!(
-                                "inside_s{}_{}_{}",
-                                sheet.sheet_index, piece.part_id, h_idx
+                                "inside_s{}_{}_{}_{}",
+                                sheet.sheet_index, piece.part_id, piece.instance_index, h_idx
                             ),
                             sheet_index: sheet.sheet_index,
                             side: side.to_string(),
@@ -1325,6 +1339,30 @@ mod tool_library_tests {
         let acrylic = super::effective_tool(&tools, "endmill_6", "acrylic");
         let soft = super::effective_tool(&tools, "endmill_6", "softwood");
         assert!(acrylic.spindle_rpm < soft.spindle_rpm);
+    }
+
+    #[test]
+    fn legacy_factory_presets_are_limited_when_loaded_from_a_model() {
+        let mut tools = default_tools();
+        for (id, legacy, ceiling) in [
+            ("drill_5", 10000, 4500),
+            ("drill_8", 9000, 3800),
+            ("forstner_15", 9000, 2400),
+            ("forstner_35", 7000, 1200),
+        ] {
+            tools
+                .iter_mut()
+                .find(|tool| tool.id == id)
+                .unwrap()
+                .spindle_rpm = legacy;
+            for material in super::default_materials() {
+                let effective = super::effective_tool(&tools, id, &material.id);
+                assert!(effective.spindle_rpm <= ceiling);
+                let chipload = effective.plunge_rate_mm_min
+                    / (effective.spindle_rpm * effective.flutes) as f64;
+                assert!(chipload >= 0.02, "{id} {}: {chipload}", material.id);
+            }
+        }
     }
 
     #[test]

@@ -41,6 +41,8 @@ struct Writer {
     xy: Option<[f64; 2]>,
     z: Option<f64>,
     safe_z: f64,
+    cutting_mode: Option<&'static str>,
+    exact_path: bool,
 }
 
 impl Writer {
@@ -58,9 +60,19 @@ impl Writer {
         self.line(&format!("({})", gcode_comment(text)));
     }
 
+    fn path_mode(&mut self, exact: bool) {
+        if self.exact_path != exact
+            && let Some(cut) = self.cutting_mode
+        {
+            self.line(if exact { "G61" } else { cut });
+            self.exact_path = exact;
+        }
+    }
+
     fn rapid_z(&mut self, z: f64) {
         let z = coord(z);
         if self.z != Some(z) {
+            self.path_mode(true);
             self.line(&format!("G0 Z{}", fmt_coord(z)));
             self.z = Some(z);
         }
@@ -69,6 +81,7 @@ impl Writer {
     fn rapid_xy(&mut self, xy: [f64; 2]) {
         let xy = xy.map(coord);
         if self.xy != Some(xy) {
+            self.path_mode(true);
             self.line(&format!("G0 X{} Y{}", fmt_coord(xy[0]), fmt_coord(xy[1])));
             self.xy = Some(xy);
         }
@@ -83,6 +96,7 @@ impl Writer {
         }
         match self.z {
             Some(current_z) if z < current_z => {
+                self.path_mode(true);
                 self.line(&format!("G1 Z{} F{:.3}", fmt_coord(z), plunge_feed));
                 self.z = Some(z);
             }
@@ -93,6 +107,7 @@ impl Writer {
     fn cut(&mut self, to: [f64; 3], feed: f64) {
         let [x, y, z] = to.map(coord);
         if self.xy != Some([x, y]) || self.z != Some(z) {
+            self.path_mode(self.xy == Some([x, y]));
             self.line(&format!(
                 "G1 X{} Y{} Z{} F{:.3}",
                 fmt_coord(x),
@@ -361,6 +376,12 @@ fn render_side(
         xy: None,
         z: None,
         safe_z: coord(safe_z),
+        cutting_mode: match machine {
+            "mach3" => Some("G64"),
+            "linuxcnc" => Some("G64 P0.05"),
+            _ => None,
+        },
+        exact_path: true,
     };
     let side_label = if side == "bottom" {
         "Sisi Bawah"
@@ -378,10 +399,10 @@ fn render_side(
     ));
 
     w.line("G21 G90 G17 G94 G54");
+    w.line("G92.1");
     match machine {
-        "mach3" => w.line("G40 G49 G80 G91.1 G64"),
-        "linuxcnc" => w.line("G40 G49 G80 G64 P0.05"),
-        _ => w.line("G40 G49 G80"),
+        "mach3" => w.line("G40 G49 G80 G91.1 G61"),
+        _ => w.line("G40 G49 G80 G61"),
     }
     w.rapid_z(safe_z);
 

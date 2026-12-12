@@ -548,6 +548,17 @@ mod tests {
     #[test]
     fn test_sim_tool_z_offset_profiles() {
         let flat = tool("t1", "end_mill", 6.0, 90.0, "");
+        for kind in [
+            "end_mill",
+            "compression",
+            "down_cut",
+            "forstner",
+            "surfacing",
+            "keyhole",
+        ] {
+            let t = tool("t1", kind, 12.0, 90.0, "");
+            assert_eq!(tool_z_offset(&t, 5.75), Some(0.0), "{kind}");
+        }
         let ball = tool("t1", "ball_nose", 12.0, 90.0, "");
         let vbit = tool("t1", "v_bit", 12.0, 90.0, "");
         let drill = tool("t1", "drill", 12.0, 90.0, "");

@@ -2,7 +2,31 @@
 
 Catatan bukti uji untuk pengaya **Sket CNC** (`sket_cnc` v0.1.0). Semua pemeriksaan berikut dijalankan secara lokal di luar SketchUp Desktop.
 
-## Ringkasan Pengujian Terukur
+## Perbaikan Audit `51ad2b7`
+
+Paket Windows x64 sudah lolos pengujian lokal untuk instalasi uji. Rilis produksi menunggu regresi job TA asli, verifikasi SketchUp Desktop, dan *air-cut* pada pengendali yang dipakai.
+
+| Pemeriksaan | Hasil yang diamati |
+| --- | --- |
+| Unit test Rust `--release --locked` | 57 lulus, 0 gagal |
+| Ruby pada salinan instalasi dengan worker Windows | 29 tes, 180 asersi, 0 gagal, 0 dilewati. Roundtrip scan fixture → CAM → dua file berhasil. |
+| panel Chromium | 1040×720 dan 420×520 lulus. Rust/JS diuji terhadap geometri 11 profil mata pisau. WebGL memakai rumus kernel yang sama. |
+| Smoke biner rilis | 10 skenario dari audit dibuat ulang dengan data sintetis. T7 memeriksa dua dialek, Mach3 dan LinuxCNC. T8 membuktikan kuantitas nol ditolak. |
+| Paket dan audit repositori | 6 tes packaging lulus. Dua build RBZ menghasilkan hash yang sama dengan 21 anggota terverifikasi. Audit bersama B.I.M.A-DEV-INFRA pada pin `07ab3086` menghasilkan 0 temuan. |
+
+Bukti lokal berada di `plugins/sket-cnc/artifacts/pr30-smoke/`. Log utama adalah `rust-release.log`, `ruby-installed.log`, `production.log`, `rbz-build.log`, dan `dev-infra/combined/result.json`.
+
+Pengujian offline monorepo mencatat kegagalan di suite Rust pengaya StressTest. Log ada di `ecosystem-offline.log`. Pengujian Sket CNC dan pemasangan 21 berkas ke direktori uji lulus secara terpisah.
+
+Pada fixture T1, jarak antarjalur tengah pahat D6 minimal 6,5 mm dan sisi luar pisau tetap berada di dalam lembar. Untuk menjaga jarak tersebut, CAM dapat memakai celah dan margin efektif lebih besar sesuai diameter pisau. T4 menghasilkan dua program untuk dua lembar. T5 memakai flip `Y`, mengerjakan lubang tembus di sisi atas, lalu menyelesaikan potong keliling di sisi bawah. T9 menghasilkan 10 program unik untuk 100 part pada 10 lembar. T10 menghasilkan lintasan kasar dan perapian dari 9.800 segitiga.
+
+Eksportir memakai tinggi aman dalam koordinat kerja `G54`, menghapus offset sementara lewat `G92.1`, dan memakai `G61` untuk perpindahan cepat. Perintah parkir `G53` perlu koordinat mesin target yang diketahui. Penanda `RESTART` menunjukkan lokasi operasi dalam program. Pemulihan setelah gangguan memerlukan pemeriksaan posisi, offset, dan status pengendali. [Manual LinuxCNC tentang sistem koordinat](https://linuxcnc.org/docs/html/gcode/coordinates.html) · [Referensi Mach3Mill](https://www.machsupport.com/ftp/Docs/Mach3Mill_1.84.pdf)
+
+`produk-TAa.nc` yang tersedia adalah keluaran lama. Regenerasi produksi masih memerlukan input CAM asli dan `sket_cnc_independent_sim.py` dari audit. Smoke lokal memeriksa keluaran biner untuk fixture sintetis. Pengukuran kecepatan potong dan beban serpih pada 85 kombinasi alat dan material memerlukan data mata pisau dan pengendali bengkel.
+
+Empat preset bor bawaan memakai batas RPM yang diperbarui saat CAM membaca pengaturan lama dari model. Batas ini diterapkan pada ID preset bawaan.
+
+## Bukti Sebelum Perbaikan Audit
 
 1. **Uji Mesin Hitung Cepat (Rust)**:
    - Perintah: `cargo test --locked --manifest-path plugins/sket-cnc/native/backend/Cargo.toml`
