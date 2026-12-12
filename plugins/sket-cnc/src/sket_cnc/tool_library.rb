@@ -130,11 +130,12 @@ module BimaPlugin_sket_cnc
         saved_json = model.get_attribute(DICT, 'tools_json')
         if saved_json.is_a?(String) && !saved_json.empty?
           parsed = JSON.parse(saved_json)
-          tools = merge_missing_defaults(parsed) if parsed.is_a?(Array) && !parsed.empty?
+          tools = merge_missing_defaults(validate_tools!(parsed)) if parsed.is_a?(Array) && !parsed.empty?
         end
         saved_mat = model.get_attribute(DICT, 'material')
         material = saved_mat if saved_mat.is_a?(String) && !saved_mat.empty?
       end
+      tools = validate_tools!(tools)
       { 'tools' => tools, 'materials' => defaults['materials'] || fallback_materials, 'material' => material }
     rescue JSON::ParserError
       { 'tools' => fallback_tools, 'materials' => fallback_materials, 'material' => 'softwood' }
@@ -157,16 +158,25 @@ module BimaPlugin_sket_cnc
     end
 
     def finite_number(value, label)
-      number = value.to_f
+      number = Float(value)
       raise ArgumentError, "#{label} harus angka finite." unless number.finite?
 
       number
+    rescue ArgumentError, TypeError
+      raise ArgumentError, "#{label} harus angka finite."
+    end
+
+    def integer_number(value, label)
+      number = finite_number(value, label)
+      raise ArgumentError, "#{label} harus bilangan bulat." unless number == number.to_i
+
+      number.to_i
     end
 
     def validate_tools!(tools)
       raise ArgumentError, 'Daftar mata pisau harus berupa array.' unless tools.is_a?(Array) && !tools.empty?
 
-      tools.each_with_index.map do |t, idx|
+      normalized = tools.each_with_index.map do |t, idx|
         raise ArgumentError, 'Format mata pisau tidak valid.' unless t.is_a?(Hash)
 
         dia = finite_number(t.fetch('diameter_mm', 6.0), 'Diameter pisau')
@@ -177,26 +187,34 @@ module BimaPlugin_sket_cnc
         flute = finite_number(t.fetch('flute_length_mm', (dia * 3.5).clamp(12.0, 45.0)), 'Panjang flute')
         raise ArgumentError, 'Diameter, batang, dan flute harus lebih dari 0.' if dia <= 0.0 || shank <= 0.0 || flute <= 0.0
         raise ArgumentError, 'Kedalaman dan kecepatan pisau harus lebih dari 0.' if pass_d <= 0.0 || feed <= 0.0 || plunge <= 0.0
+        id = t['id'].to_s.strip
 
         {
-          'id' => t['id'].to_s.empty? ? "tool_#{idx + 1}" : t['id'].to_s,
-          'number' => t.fetch('number', idx + 1).to_i.clamp(1, 99),
+          'id' => id.empty? ? "tool_#{idx + 1}" : id,
+          'number' => integer_number(t.fetch('number', idx + 1), 'Nomor pisau').clamp(1, 99),
           'name' => t['name'].to_s.strip.empty? ? "Pisau #{idx + 1}" : t['name'].to_s.strip,
           'tool_type' => %w[end_mill ball_nose v_bit drill compression down_cut forstner tapered_ball roundover keyhole surfacing].include?(t['tool_type'].to_s) ? t['tool_type'].to_s : 'end_mill',
           'diameter_mm' => dia,
-          'flutes' => t.fetch('flutes', 2).to_i.clamp(1, 8),
-          'v_angle_deg' => t.fetch('v_angle_deg', 90.0).to_f.clamp(0.0, 180.0),
+          'flutes' => integer_number(t.fetch('flutes', 2), 'Jumlah flute').clamp(1, 8),
+          'v_angle_deg' => finite_number(t.fetch('v_angle_deg', 90.0), 'Sudut V').clamp(0.0, 180.0),
           'pass_depth_mm' => pass_d,
-          'stepover_pct' => t.fetch('stepover_pct', 40.0).to_f.clamp(5.0, 100.0),
+          'stepover_pct' => finite_number(t.fetch('stepover_pct', 40.0), 'Stepover').clamp(5.0, 100.0),
           'feed_rate_mm_min' => feed,
           'plunge_rate_mm_min' => plunge,
-          'spindle_rpm' => t.fetch('spindle_rpm', 15000).to_i.clamp(1000, 30000),
+          'spindle_rpm' => integer_number(t.fetch('spindle_rpm', 15000), 'RPM spindle').clamp(1000, 30_000),
           'shank_diameter_mm' => shank,
           'flute_length_mm' => flute,
           'cut_direction' => %w[upcut downcut compression straight].include?(t['cut_direction'].to_s) ? t['cut_direction'].to_s : 'upcut',
-          'tip_radius_mm' => [t.fetch('tip_radius_mm', 0.0).to_f, 0.0].max
+          'tip_radius_mm' => [finite_number(t.fetch('tip_radius_mm', 0.0), 'Radius ujung'), 0.0].max
         }
       end
+
+      ids = normalized.map { |tool| tool['id'] }
+      numbers = normalized.map { |tool| tool['number'] }
+      raise ArgumentError, 'ID mata pisau harus unik.' unless ids.uniq.length == ids.length
+      raise ArgumentError, 'Nomor mata pisau harus unik.' unless numbers.uniq.length == numbers.length
+
+      normalized
     end
   end
 end

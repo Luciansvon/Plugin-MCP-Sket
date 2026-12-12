@@ -12,8 +12,9 @@ module BimaPlugin_sket_cnc
     MESSAGE_LIMIT = 32 * 1024 * 1024 unless const_defined?(:MESSAGE_LIMIT, false)
     BINARY_LIMIT = 16 * 1024 * 1024 unless const_defined?(:BINARY_LIMIT, false)
     TIMEOUT_SECONDS = 60.0 unless const_defined?(:TIMEOUT_SECONDS, false)
+    REAP_TIMEOUT_SECONDS = 1.0 unless const_defined?(:REAP_TIMEOUT_SECONDS, false)
     TARGET = 'x86_64-pc-windows-msvc' unless const_defined?(:TARGET, false)
-    JOB_FILES = %w[worker.exe request.json response.json].freeze unless const_defined?(:JOB_FILES, false)
+    JOB_FILES = %w[worker.exe request.json response.json response.json.tmp].freeze unless const_defined?(:JOB_FILES, false)
 
     class Error < StandardError
       attr_reader :code
@@ -76,8 +77,8 @@ module BimaPlugin_sket_cnc
 
       raise Error.new('backend_process_failed', 'Proses Rust berhenti sebelum mengembalikan hasil.') unless status&.success?
 
-      raw = File.binread(output, MESSAGE_LIMIT + 1)
-      response = JSON.parse(raw) if raw && raw.bytesize <= MESSAGE_LIMIT
+      raw = read_response_file(output)
+      response = JSON.parse(raw)
       if response.is_a?(Hash) && response['schema_version'] == SCHEMA_VERSION && response['job_id'] == job_id
         return response['result'] if response['state'] == 'succeeded' && response['result'].is_a?(Hash)
 
@@ -194,6 +195,20 @@ module BimaPlugin_sket_cnc
       payload
     end
 
+    def read_response_file(path)
+      size = File.size(path)
+      if size > MESSAGE_LIMIT
+        raise Error.new('response_too_large', 'Respons penghitungan melebihi batas backend.')
+      end
+
+      raw = File.binread(path, MESSAGE_LIMIT + 1)
+      if raw.bytesize > MESSAGE_LIMIT
+        raise Error.new('response_too_large', 'Respons penghitungan melebihi batas backend.')
+      end
+
+      raw
+    end
+
     def request_stop(reason)
       return if @job.stop_reason
 
@@ -216,6 +231,8 @@ module BimaPlugin_sket_cnc
       else
         failed!('backend_process_failed', 'Proses Rust berhenti sebelum mengembalikan hasil.')
       end
+    rescue Error => error
+      failed!(error.code, error.message)
     rescue JSON::ParserError, SystemCallError, IOError, TypeError
       failed!('invalid_response', 'Respons dari proses Rust gagal dibaca.')
     ensure
@@ -224,8 +241,8 @@ module BimaPlugin_sket_cnc
     end
 
     def apply_response!
-      raw = File.binread(File.join(@job.directory, 'response.json'), MESSAGE_LIMIT + 1)
-      response = JSON.parse(raw) if raw && raw.bytesize <= MESSAGE_LIMIT
+      raw = read_response_file(File.join(@job.directory, 'response.json'))
+      response = JSON.parse(raw)
       if response.is_a?(Hash) && response['schema_version'] == SCHEMA_VERSION && response['job_id'] == @job.id
         if response['state'] == 'succeeded' && response['result'].is_a?(Hash)
           @job.state = 'succeeded'
@@ -258,9 +275,18 @@ module BimaPlugin_sket_cnc
       @timer = nil
     end
 
-    # Kumpulkan child yang baru saja dikill supaya worker.exe tidak bocor/zombie.
-    def reap(pid)
-      Process.waitpid(pid)
+    # Tunggu sebentar setelah kill, lalu pindahkan reap ke thread agar timer UI tidak macet.
+    def reap(pid, timeout_seconds: REAP_TIMEOUT_SECONDS)
+      deadline = now + Float(timeout_seconds)
+      loop do
+        waited = Process.waitpid2(pid, Process::WNOHANG)
+        return waited.first if waited
+        break if now >= deadline
+
+        sleep(0.01)
+      end
+      Process.detach(pid)
+      nil
     rescue SystemCallError
       nil
     end
@@ -270,12 +296,20 @@ module BimaPlugin_sket_cnc
     end
 
     def cleanup(directory)
+      return unless directory
+
       JOB_FILES.each do |name|
-        File.unlink(File.join(directory, name))
-      rescue Errno::ENOENT
-        next
+        begin
+          File.unlink(File.join(directory, name))
+        rescue SystemCallError
+          next
+        end
       end
-      Dir.rmdir(directory)
+      begin
+        Dir.rmdir(directory)
+      rescue SystemCallError
+        nil
+      end
     rescue SystemCallError
       nil
     end

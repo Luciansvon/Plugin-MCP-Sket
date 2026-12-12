@@ -107,16 +107,55 @@ module BimaPlugin_sket_cnc
 
     # Terapkan matriks 4x4 lengkap; pembagian oleh t[15] menangani skala homogen.
     def transform_point(matrix, point)
-      x = point[0].to_f
-      y = point[1].to_f
-      z = point[2].to_f
+      x, y, z = point.first(3).map { |value| Float(value) }
       w = matrix[3] * x + matrix[7] * y + matrix[11] * z + matrix[15]
       w = 1.0 if w.abs < 1e-12
-      [
+      transformed = [
         (matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12]) / w,
         (matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13]) / w,
         (matrix[2] * x + matrix[6] * y + matrix[10] * z + matrix[14]) / w
       ].map { |value| value * MM_PER_INCH }
+      raise ArgumentError, 'Koordinat papan harus bernilai finite.' unless transformed.all?(&:finite?)
+
+      transformed
+    rescue ArgumentError, TypeError
+      raise ArgumentError, 'Koordinat papan harus bernilai finite.'
+    end
+
+    # Normal bidang memakai inverse transpose agar tetap tegak lurus setelah
+    # rotasi dan skala nonuniform pada grup atau komponen induk.
+    def transform_normal(matrix, normal)
+      values = matrix.first(16).map { |value| Float(value) }
+      nx, ny, nz = normal.first(3).map { |value| Float(value) }
+      raise ArgumentError, 'Orientasi bidang harus bernilai finite.' unless (values + [nx, ny, nz]).all?(&:finite?)
+
+      a, b, c = values[0], values[4], values[8]
+      d, e, f = values[1], values[5], values[9]
+      g, h, i = values[2], values[6], values[10]
+
+      c00 = e * i - f * h
+      c01 = f * g - d * i
+      c02 = d * h - e * g
+      c10 = c * h - b * i
+      c11 = a * i - c * g
+      c12 = b * g - a * h
+      c20 = b * f - c * e
+      c21 = c * d - a * f
+      c22 = a * e - b * d
+      determinant = a * c00 + b * c01 + c * c02
+      raise ArgumentError, 'Transformasi papan tidak dapat membalik normal bidang.' unless determinant.finite? && determinant.abs > 1e-12
+
+      transformed = [
+        (c00 * nx + c01 * ny + c02 * nz) / determinant,
+        (c10 * nx + c11 * ny + c12 * nz) / determinant,
+        (c20 * nx + c21 * ny + c22 * nz) / determinant
+      ]
+      magnitude = Math.sqrt(transformed.sum { |value| value * value })
+      raise ArgumentError, 'Orientasi bidang harus bernilai finite.' unless magnitude.finite? && magnitude > 1e-12
+
+      transformed.map { |value| value / magnitude }
+    rescue ArgumentError, TypeError
+      raise ArgumentError, 'Orientasi bidang harus bernilai finite.'
     end
 
     def extract_part(entity, index, parent_tr = nil)
@@ -163,11 +202,14 @@ module BimaPlugin_sket_cnc
         [p[u_axis].round(4), p[v_axis].round(4)]
       end
 
+      world_normals = {}
+      faces.each { |face| world_normals[face.object_id] = transform_normal(matrix, face.normal.to_a) }
+
       # Dinding vertikal (|nz| <= 0.05) bukan flat dan bukan bidang 3D.
       flat_faces = []
       sloped_faces = []
       faces.each do |face|
-        nz = face.normal.to_a[thick_axis].abs
+        nz = world_normals.fetch(face.object_id)[thick_axis].abs
         if nz >= 0.92
           flat_faces << face
         elsif nz > 0.05
@@ -186,7 +228,7 @@ module BimaPlugin_sket_cnc
         ring = face.outer_loop.vertices.map { |v| proj2.call(v.position.to_a) }
         next if polygon_area(ring).abs < 2.0
 
-        side = face.normal.to_a[thick_axis] >= 0 ? 'top' : 'bottom'
+        side = world_normals.fetch(face.object_id)[thick_axis] >= 0 ? 'top' : 'bottom'
         depth = side == 'top' ? depth_from_top : depth_from_bottom
         intermediate << { ring: ring, side: side, depth: depth.round(3) }
       end
@@ -206,7 +248,7 @@ module BimaPlugin_sket_cnc
         polygon_area(face.outer_loop.vertices.map { |v| proj2.call(v.position.to_a) }).abs
       end
       if primary_face
-        primary_side = primary_face.normal.to_a[thick_axis] >= 0 ? 'top' : 'bottom'
+        primary_side = world_normals.fetch(primary_face.object_id)[thick_axis] >= 0 ? 'top' : 'bottom'
         outline = primary_face.outer_loop.vertices.map { |v| proj2.call(v.position.to_a) }
         primary_face.loops.each do |lp|
           next if lp.outer?

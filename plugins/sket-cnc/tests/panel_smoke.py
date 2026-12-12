@@ -6,7 +6,7 @@ import os
 import shutil
 from pathlib import Path
 
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import Page, expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 PANEL = ROOT / "src/sket_cnc/ui/index.html"
@@ -375,6 +375,138 @@ def exercise_sim_integration(browser, output: Path) -> None:
     page.close()
 
 
+def check_sket_cnc_simulation(page: Page) -> None:
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on(
+        "console",
+        lambda message: errors.append(message.text) if message.type == "error" else None,
+    )
+    page.add_init_script(
+        """(() => {
+            window.__cncRequests = [];
+            window.__sketSimPlayer = null;
+            Object.defineProperty(window, 'SketSimPlayer', {
+                configurable: true,
+                get() { return this.__sketSimPlayerFactory; },
+                set(factory) {
+                    const createPlayer = factory.createPlayer;
+                    factory.createPlayer = (options) => {
+                        window.__sketSimPlayer = createPlayer(options);
+                        return window.__sketSimPlayer;
+                    };
+                    this.__sketSimPlayerFactory = factory;
+                }
+            });
+            window.sketchup = {
+                cnc_command(payload) {
+                    const request = JSON.parse(payload);
+                    window.__cncRequests.push(request);
+                    const results = {
+                        panel_ready: { model_title: 'Model uji CNC' },
+                        scan_parts: {
+                            model_title: 'Model uji CNC',
+                            parts: [{ id: 'part-1', name: 'Panel', width_mm: 100, height_mm: 50, thickness_mm: 18 }]
+                        },
+                        generate_cam: {
+                            sheets: [{
+                                sheet_index: 0, width_mm: 1000, length_mm: 1000,
+                                pieces: [{ part_id: 'part-1', x_mm: 20, y_mm: 30, width_mm: 100, height_mm: 50, rotated: true }]
+                            }],
+                            tools: [], toolpaths: [], safety_checks: [],
+                            simulation: { width_mm: 1000, length_mm: 1000, thickness_mm: 18 },
+                            summary: { total_sheets: 1, total_operations: 0, estimated_minutes: 0, min_z_mm: 0 }
+                        }
+                    };
+                    setTimeout(() => window.sketCncHost.reply({
+                        id: request.id,
+                        result: results[request.action] || {}
+                    }), 0);
+                }
+            };
+        })();"""
+    )
+    page.goto(PANEL.as_uri())
+    page.wait_for_function("window.__cncRequests.some((request) => request.action === 'panel_ready')")
+
+    profiles = page.evaluate(
+        """() => {
+            const theta = 5.26 * Math.PI / 180;
+            const joinRadius = 2 * Math.cos(theta);
+            const joinZ = 2 * (1 - Math.sin(theta));
+            const tools = [
+                ['end_mill', {}, 5.75, 0],
+                ['ball_nose', {}, 3, 6 - Math.sqrt(27)],
+                ['v_bit', { v_angle_deg: 90 }, 3, 3],
+                ['drill', {}, 3, 3 / Math.tan(59 * Math.PI / 180)],
+                ['compression', {}, 5.75, 0],
+                ['down_cut', {}, 5.75, 0],
+                ['forstner', {}, 5.75, 0],
+                ['tapered_ball', { tip_radius_mm: 2, v_angle_deg: 5.26 }, 3, joinZ + (3 - joinRadius) / Math.tan(theta)],
+                ['roundover', { tip_radius_mm: 3 }, 5.75, 5.75],
+                ['keyhole', {}, 5.75, 0],
+                ['surfacing', {}, 5.75, 0]
+            ];
+            return tools.map(([tool_type, extra, radius, expected]) => {
+                const tool = { tool_type, diameter_mm: 12, ...extra };
+                const actual = window.SketSimKernel.toolZOffset(tool, radius);
+                const rings = typeof window.SketSimRenderer.toolRings === 'function'
+                    ? window.SketSimRenderer.toolRings(tool, 6, 20) : [];
+                const ring = rings.find((item) => Math.abs(item.r - radius) < 1e-9);
+                return { tool_type, actual, expected, webgl: ring && ring.dz };
+            });
+        }"""
+    )
+    for profile in profiles:
+        assert abs(profile["actual"] - profile["expected"]) < 1e-6, profile
+    for profile in profiles:
+        assert abs(profile["webgl"] - profile["expected"]) < 1e-6, profile
+    tapered_slopes = page.evaluate(
+        """() => {
+            const tool = { tool_type: 'tapered_ball', diameter_mm: 12, tip_radius_mm: 2, v_angle_deg: 5.26 };
+            const theta = tool.v_angle_deg * Math.PI / 180;
+            const joinRadius = tool.tip_radius_mm * Math.cos(theta);
+            const epsilon = 1e-4;
+            const offset = window.SketSimKernel.toolZOffset;
+            const atJoin = offset(tool, joinRadius);
+            return [
+                (atJoin - offset(tool, joinRadius - epsilon)) / epsilon,
+                (offset(tool, joinRadius + epsilon) - atJoin) / epsilon
+            ];
+        }"""
+    )
+    assert abs(tapered_slopes[0] - tapered_slopes[1]) < 0.1, tapered_slopes
+
+    page.locator("#scan-selection-btn").evaluate("button => button.click()")
+    page.wait_for_function(
+        "document.querySelector('#notice').textContent.includes('1 papan siap ditata.')"
+    )
+    page.locator("#calc-all-btn").evaluate("button => button.click()")
+    page.wait_for_function(
+        "window.__sketSimPlayer && window.__sketSimPlayer.getKernel() && window.__sketSimPlayer.getState().ready"
+    )
+    assert page.evaluate("window.__sketSimPlayer.getState().focusPartId") is None
+
+    page.locator("#sim-focus-part-select").evaluate(
+        """select => {
+            select.value = 'part-1';
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+        }"""
+    )
+    page.wait_for_function(
+        "window.__sketSimPlayer.getKernel().focusPiece.width_mm === 100"
+    )
+    dimensions = page.evaluate(
+        """() => {
+            const piece = window.__sketSimPlayer.getKernel().focusPiece;
+            return [piece.width_mm, piece.height_mm];
+        }"""
+    )
+    assert dimensions == [100, 50], dimensions
+    assert not errors, errors
+    print("PASS Sket CNC 11 tool profiles, WebGL profile parity, rotated focus dimensions, and whole-sheet null focus.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--browser", type=Path)
@@ -391,6 +523,9 @@ def main() -> None:
                 exercise(browser, args.output, w, h)
             exercise_features(browser, args.output)
             exercise_sim_integration(browser, args.output)
+            parity_page = browser.new_page(viewport={"width": 1040, "height": 720})
+            check_sket_cnc_simulation(parity_page)
+            parity_page.close()
         finally:
             browser.close()
     print("SKET_CNC_PANEL_SMOKE_OK at 1040x720 and 420x520")

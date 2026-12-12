@@ -433,6 +433,10 @@ class SketCncTest < Minitest::Test
     %w[backend_status scan_parts list_tools save_tools nest_and_dxf generate_cam export_files toggle_preview].each do |name|
       assert_includes tool_names, name
     end
+    %w[save_tools generate_cam].each do |name|
+      material = spec[:tools].find { |tool| tool[:name] == name }[:parameters][:material]
+      assert_includes material, 'plywood_hpl'
+    end
   end
 
   def test_model_scanner_extracts_panel_pocket_drill_and_3d_triangles
@@ -466,6 +470,15 @@ class SketCncTest < Minitest::Test
 
     reloaded = BimaPlugin_sket_cnc::ToolLibrary.load(model)
     assert_equal 'hardwood', reloaded['material']
+
+    hpl = BimaPlugin_sket_cnc::ToolLibrary.save(
+      model,
+      tools: lib['tools'],
+      material: 'plywood_hpl',
+      manage_operation: false
+    )
+    assert_equal 'plywood_hpl', hpl['material']
+    assert_equal 'plywood_hpl', BimaPlugin_sket_cnc::ToolLibrary.load(model)['material']
   end
 
   def test_default_tool_library_has_seventeen_furniture_bits
@@ -618,6 +631,85 @@ class SketCncTest < Minitest::Test
     end
   end
 
+  def test_exporter_rejects_windows_devices_ads_and_device_prefixes
+    Dir.mktmpdir('sket-cnc-windows-path-') do |dir|
+      invalid_paths = [
+        File.join(dir, 'CON.txt'), File.join(dir, 'PRN.nc'), File.join(dir, 'AUX.tap'),
+        File.join(dir, 'NUL.ngc'), File.join(dir, 'COM1.nc'), File.join(dir, 'COM9.nc'),
+        File.join(dir, 'LPT1.nc'), File.join(dir, 'LPT9.nc'), File.join(dir, 'part.nc:stream'),
+        '//?/C:/temp/part.nc', '//./C:/temp/part.nc'
+      ]
+
+      invalid_paths.each do |path|
+        error = assert_raises(ArgumentError, path) do
+          BimaPlugin_sket_cnc::Exporter.validate_target!(path, BimaPlugin_sket_cnc::Exporter::GCODE_EXTENSIONS)
+        end
+        assert_match(/Windows|perangkat|ADS|khusus/i, error.message)
+      end
+    end
+  end
+
+  def test_exporter_checks_symlink_ancestors_before_creating_directories
+    Dir.mktmpdir('sket-cnc-symlink-order-') do |dir|
+      parent_link = File.join(dir, 'linked_dir')
+      target = File.join(parent_link, 'new_folder', 'sheet.dxf')
+      mkdir_called = false
+
+      File.stub(:symlink?, ->(path) { path == parent_link }) do
+        FileUtils.stub(:mkdir_p, ->(*) { mkdir_called = true }) do
+          assert_raises(ArgumentError) do
+            BimaPlugin_sket_cnc::Exporter.validate_target!(target, BimaPlugin_sket_cnc::Exporter::DXF_EXTENSIONS)
+          end
+        end
+      end
+
+      refute mkdir_called
+    end
+  end
+
+  def test_exporter_writes_every_rust_sheet_and_side_to_a_distinct_hint_name
+    Dir.mktmpdir('sket-cnc-multisheet-') do |dir|
+      files = [
+        { 'sheet_index' => 0, 'side' => 'top', 'filename_hint' => 'lemari_lembar1_sisi_atas.nc', 'line_count' => 1, 'content' => "TOP 1\n" },
+        { 'sheet_index' => 0, 'side' => 'bottom', 'filename_hint' => 'lemari_lembar1_sisi_bawah.nc', 'line_count' => 1, 'content' => "BOTTOM 1\n" },
+        { 'sheet_index' => 1, 'side' => 'top', 'filename_hint' => 'lemari_lembar2_sisi_atas.nc', 'line_count' => 1, 'content' => "TOP 2\n" },
+        { 'sheet_index' => 1, 'side' => 'bottom', 'filename_hint' => 'lemari_lembar2_sisi_bawah.nc', 'line_count' => 1, 'content' => "BOTTOM 2\n" }
+      ]
+
+      result = BimaPlugin_sket_cnc::Exporter.export_gcode(
+        base_path: File.join(dir, 'lemari_lembar1_sisi_atas.nc'), gcode_files: files
+      )
+
+      expected = %w[
+        lemari_lembar1_sisi_atas.nc lemari_lembar1_sisi_bawah.nc
+        lemari_lembar2_sisi_atas.nc lemari_lembar2_sisi_bawah.nc
+      ]
+      assert_equal expected, result['files'].map { |item| File.basename(item['path']) }
+      assert_equal ["TOP 1\n", "BOTTOM 1\n", "TOP 2\n", "BOTTOM 2\n"], result['files'].map { |item| File.binread(item['path']) }
+
+      custom = BimaPlugin_sket_cnc::Exporter.export_gcode(
+        base_path: File.join(dir, 'potong.nc'), gcode_files: files.first(2)
+      )
+      assert_equal %w[potong_lembar1_sisi_atas.nc potong_lembar1_sisi_bawah.nc],
+                   custom['files'].map { |item| File.basename(item['path']) }
+    end
+  end
+
+  def test_exporter_rejects_duplicate_filename_hints_before_writing
+    Dir.mktmpdir('sket-cnc-duplicate-hint-') do |dir|
+      base = File.join(dir, 'lemari_lembar1_sisi_atas.nc')
+      files = [
+        { 'side' => 'top', 'filename_hint' => 'lemari_lembar1_sisi_atas.nc', 'content' => "TOP\n" },
+        { 'side' => 'bottom', 'filename_hint' => 'lemari_lembar1_sisi_atas.nc', 'content' => "BOTTOM\n" }
+      ]
+
+      assert_raises(ArgumentError) do
+        BimaPlugin_sket_cnc::Exporter.export_gcode(base_path: base, gcode_files: files)
+      end
+      refute File.exist?(base)
+    end
+  end
+
   def test_dialog_export_ignores_html_input_and_honors_safety_gate
     Dir.mktmpdir('sket-cnc-dialog-') do |dir|
       chosen = File.join(dir, 'from_dialog.nc')
@@ -682,6 +774,37 @@ class SketCncTest < Minitest::Test
     end
   end
 
+  def test_ecosystem_bridge_caches_nest_and_cam_results_for_export
+    BimaPlugin_sket_cnc::EcosystemBridge.register!
+    spec = $BIMA_SKETCHUP_MCP_REGISTRY_QUEUE.find { |item| item[:id] == 'sket_cnc' }
+    nest_tool = spec[:tools].find { |tool| tool[:name] == 'nest_and_dxf' }
+    cam_tool = spec[:tools].find { |tool| tool[:name] == 'generate_cam' }
+    nest = { 'dxf_content' => "0\nNEST\n" }
+    cam = { 'gcode_files' => [{ 'side' => 'top', 'filename_hint' => 'bridge.nc', 'content' => "G21\n" }], 'safety_checks' => [] }
+    tools = BimaPlugin_sket_cnc::ToolLibrary.fallback_tools
+    materials = BimaPlugin_sket_cnc::ToolLibrary.fallback_materials
+    model = Sketchup::Model.new
+
+    BimaPlugin_sket_cnc::Backend.stub(:run_sync, lambda { |command|
+      case command['operation']
+      when 'default_tool_library'
+        { 'tools' => tools, 'materials' => materials }
+      when 'nest_and_dxf'
+        nest
+      when 'generate_cam'
+        cam
+      else
+        flunk "unexpected backend operation #{command['operation']}"
+      end
+    }) do
+      nest_tool[:handler].call(model, { 'parts' => [{ 'id' => 'part_1' }] })
+      assert_same nest, BimaPlugin_sket_cnc::DialogController.last_nest
+
+      cam_tool[:handler].call(model, { 'parts' => [{ 'id' => 'part_1' }] })
+      assert_same cam, BimaPlugin_sket_cnc::DialogController.last_cam
+    end
+  end
+
   def test_scanner_blind_pocket_is_not_through_cut_and_walls_are_flat
     model = build_box_model(inner_ring: true, floor_z: 10.0, floor_normal: [0, 0, 1])
     part = BimaPlugin_sket_cnc::ModelScanner.scan(model, scope: 'auto').fetch('parts').first
@@ -713,6 +836,38 @@ class SketCncTest < Minitest::Test
     assert_in_delta 36.0, part['thickness_mm'], 0.1
   end
 
+  def test_scanner_transforms_face_normals_into_world_axes
+    model = build_box_model(inner_ring: true, floor_z: 10.0)
+    panel = model.entities.to_a.first
+    panel.transformation = Geom::Transformation.new([
+      1, 0, 0, 0,
+      0, 0, 1, 0,
+      0, -1, 0, 0,
+      0, 0, 0, 1
+    ])
+
+    part = BimaPlugin_sket_cnc::ModelScanner.scan(model, scope: 'auto').fetch('parts').first
+
+    assert_equal 1, part['pockets'].length
+    assert_equal 'bottom', part['pockets'].first['side']
+    assert_in_delta 8.0, part['pockets'].first['depth_mm'], 0.05
+  end
+
+  def test_scanner_transforms_normals_with_inverse_transpose_for_nonuniform_scale
+    matrix = Geom::Transformation.new([
+      2, 0, 0, 0,
+      0, 1, 0, 0,
+      0, 0, 1, 0,
+      0, 0, 0, 1
+    ]).to_a
+
+    normal = BimaPlugin_sket_cnc::ModelScanner.transform_normal(matrix, [1, 0, 1])
+
+    assert_in_delta 1.0 / Math.sqrt(5.0), normal[0], 1e-9
+    assert_in_delta 0.0, normal[1], 1e-9
+    assert_in_delta 2.0 / Math.sqrt(5.0), normal[2], 1e-9
+  end
+
   def test_merge_missing_defaults_assigns_unique_numbers
     custom = (1..6).map do |i|
       { 'id' => "custom_#{i}", 'number' => i, 'name' => "Custom #{i}", 'tool_type' => 'end_mill',
@@ -737,12 +892,104 @@ class SketCncTest < Minitest::Test
     end
   end
 
+  def test_tool_library_uses_strict_float_parsing_and_rejects_duplicate_ids_and_numbers
+    base = BimaPlugin_sket_cnc::ToolLibrary.fallback_tools.take(2).map(&:dup)
+    malformed = base.first.merge('diameter_mm' => '6mm')
+    assert_raises(ArgumentError) do
+      BimaPlugin_sket_cnc::ToolLibrary.validate_tools!([malformed])
+    end
+
+    duplicate_ids = base.map(&:dup)
+    duplicate_ids[1]['id'] = duplicate_ids[0]['id']
+    assert_raises(ArgumentError) do
+      BimaPlugin_sket_cnc::ToolLibrary.validate_tools!(duplicate_ids)
+    end
+
+    duplicate_numbers = base.map(&:dup)
+    duplicate_numbers[1]['number'] = duplicate_numbers[0]['number']
+    assert_raises(ArgumentError) do
+      BimaPlugin_sket_cnc::ToolLibrary.validate_tools!(duplicate_numbers)
+    end
+  end
+
+  def test_backend_checks_response_file_size_before_reading
+    error = File.stub(:size, ->(_path) { BimaPlugin_sket_cnc::Backend::MESSAGE_LIMIT + 1 }) do
+      File.stub(:binread, ->(*) { flunk 'oversized response must not be read' }) do
+        assert_raises(BimaPlugin_sket_cnc::Backend::Error) do
+          BimaPlugin_sket_cnc::Backend.read_response_file('response.json')
+        end
+      end
+    end
+    assert_equal 'response_too_large', error.code
+  end
+
+  def test_backend_reports_oversized_async_response_without_reading_it
+    Dir.mktmpdir('sket-cnc-large-response-') do |dir|
+      job_dir = File.join(dir, 'job')
+      Dir.mkdir(job_dir)
+      job = BimaPlugin_sket_cnc::Backend::Job.new(
+        id: 'large-response', directory: job_dir, pid: 4242, state: 'running'
+      )
+      BimaPlugin_sket_cnc::Backend.instance_variable_set(:@job, job)
+
+      File.stub(:size, ->(_path) { BimaPlugin_sket_cnc::Backend::MESSAGE_LIMIT + 1 }) do
+        File.stub(:binread, ->(*) { flunk 'oversized response must not be read' }) do
+          BimaPlugin_sket_cnc::Backend.finish(true)
+        end
+      end
+
+      assert_equal 'failed', job.state
+      assert_equal 'response_too_large', job.detail['code']
+    end
+  end
+
+  def test_backend_reap_is_nonblocking_and_bounded
+    waited = []
+    Process.stub(:waitpid2, ->(pid, flags) { waited << [pid, flags]; [pid, nil] }) do
+      assert_equal 4242, BimaPlugin_sket_cnc::Backend.reap(4242)
+    end
+    assert_equal [[4242, Process::WNOHANG]], waited
+
+    detached = []
+    Process.stub(:waitpid2, ->(_pid, _flags) { nil }) do
+      Process.stub(:detach, ->(pid) { detached << pid }) do
+        assert_nil BimaPlugin_sket_cnc::Backend.reap(9898, timeout_seconds: 0)
+      end
+    end
+    assert_equal [9898], detached
+  end
+
+  def test_backend_cleanup_attempts_other_files_after_a_locked_file
+    Dir.mktmpdir('sket-cnc-cleanup-') do |dir|
+      BimaPlugin_sket_cnc::Backend::JOB_FILES.each do |name|
+        File.binwrite(File.join(dir, name), name)
+      end
+      original_unlink = File.method(:unlink)
+      attempted = []
+
+      File.stub(:unlink, lambda { |path|
+        name = File.basename(path)
+        attempted << name
+        raise Errno::EACCES if name == 'worker.exe'
+
+        original_unlink.call(path)
+      }) do
+        BimaPlugin_sket_cnc::Backend.cleanup(dir)
+      end
+
+      assert_equal BimaPlugin_sket_cnc::Backend::JOB_FILES, attempted
+      assert File.file?(File.join(dir, 'worker.exe'))
+      assert_equal ['worker.exe'], Dir.children(dir)
+      original_unlink.call(File.join(dir, 'worker.exe'))
+    end
+  end
+
   def test_backend_reaps_killed_worker
     waited = []
-    Process.stub(:waitpid, ->(pid) { waited << pid; pid }) do
-      BimaPlugin_sket_cnc::Backend.reap(4242)
+    Process.stub(:waitpid2, ->(pid, flags) { waited << [pid, flags]; [pid, nil] }) do
+      assert_equal 4242, BimaPlugin_sket_cnc::Backend.reap(4242)
     end
-    assert_equal [4242], waited
+    assert_equal [[4242, Process::WNOHANG]], waited
   end
 
   def test_live_backend_roundtrip_when_binary_built

@@ -419,11 +419,10 @@
         for (var i = 0; i < sheet.pieces.length; i++) {
           var p = sheet.pieces[i];
           if (!p || String(p.part_id || p.id) !== focusPartId) continue;
-          var rotated = !!p.rotated;
           focusPiece = {
             x_mm: finite(p.x_mm, 0), y_mm: finite(p.y_mm, 0),
-            width_mm: finite(rotated ? p.height_mm : p.width_mm, 0),
-            height_mm: finite(rotated ? p.width_mm : p.height_mm, 0)
+            width_mm: finite(p.width_mm, 0),
+            height_mm: finite(p.height_mm, 0)
           };
           originX = focusPiece.x_mm;
           originY = focusPiece.y_mm;

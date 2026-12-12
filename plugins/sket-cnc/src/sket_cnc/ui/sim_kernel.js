@@ -17,45 +17,55 @@
   }
   function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
-  // Mirrors Rust sim_engine::tool_z_offset with every profile used by the UI.
-  // Degenerate diameter / v_angle always return a finite number (usually 0).
-  function quarterRound(outerR, edge, r) {
-    var e = clamp(edge, 0, outerR);
-    var x = clamp(r - (outerR - e), 0, e);
-    return e - Math.sqrt(Math.max(0, e * e - x * x));
-  }
+  // Mirrors Rust sim_engine::tool_z_offset for every supported tool profile.
   function toolZOffset(tool, radialDistMm) {
     var t = tool && typeof tool === 'object' ? tool : {};
-    var r = Math.max(0, finite(radialDistMm, 0));
     var dia = finite(t.diameter_mm, finite(t.diameter, finite(t.dia, 0)));
     if (!(dia > 0) || !isFinite(dia)) return 0;
     var radius = dia * 0.5;
+    var r = clamp(finite(radialDistMm, 0), 0, radius);
     var type = String(t.tool_type || t.type || t.kind || 'end_mill').toLowerCase();
-    var vAngle = finite(t.v_angle_deg, finite(t.v_angle, 90));
-    if (!(vAngle > 0 && vAngle < 180)) vAngle = 90; // guard 0/180 and NaN
-    var tipR = clamp(finite(t.tip_radius_mm, finite(t.tip_radius, radius * 0.25)), 0, radius);
+    if (type === 'vbit' || type === 'v' || type === 'vcarve' || type === 'v-carve') type = 'v_bit';
+    else if (type === 'ball' || type === 'ballnose') type = 'ball_nose';
+    else if (type === 'taperedball') type = 'tapered_ball';
+    else if (type === 'downcut') type = 'down_cut';
     var out = 0;
-    if (type === 'v_bit' || type === 'vbit' || type === 'v' || type === 'vcarve' || type === 'v-carve') {
-      var tan = Math.tan(vAngle * 0.5 * Math.PI / 180);
-      out = isFinite(tan) && tan > 0 ? r / Math.max(0.01, tan) : 0;
+    if (type === 'v_bit') {
+      var vAngle = finite(t.v_angle_deg, finite(t.v_angle, 90));
+      if (!(vAngle > 0)) vAngle = 90;
+      var coneTan = Math.tan(clamp(vAngle, 15, 150) * 0.5 * Math.PI / 180);
+      out = isFinite(coneTan) && coneTan > 0 ? r / coneTan : 0;
     } else if (type === 'drill') {
       var dtan = Math.tan(59 * Math.PI / 180);
       out = isFinite(dtan) && dtan > 0 ? r / dtan : 0;
-    } else if (type === 'ball_nose' || type === 'ball' || type === 'ballnose') {
+    } else if (type === 'ball_nose') {
       out = r >= radius ? radius : radius - Math.sqrt(Math.max(0, radius * radius - r * r));
-    } else if (type === 'tapered_ball' || type === 'taperedball') {
-      if (r <= tipR) out = quarterRound(tipR, tipR, r);
-      else {
-        var ttan = Math.tan(clamp(vAngle, 5, 175) * 0.5 * Math.PI / 180);
-        out = isFinite(ttan) && ttan > 0 ? Math.min(radius, (r - tipR) / ttan) : 0;
+    } else if (type === 'tapered_ball') {
+      var sideAngle = finite(t.v_angle_deg, finite(t.v_angle, 5.26));
+      if (!(sideAngle > 0)) sideAngle = 5.26;
+      var theta = clamp(sideAngle, 0.5, 45) * Math.PI / 180;
+      var sideTan = Math.tan(theta);
+      var tipR = finite(t.tip_radius_mm, finite(t.tip_radius, 0));
+      if (tipR > 0 && isFinite(tipR) && sideTan > 0 && isFinite(sideTan)) {
+        tipR = Math.min(tipR, radius);
+        var joinR = tipR * Math.cos(theta);
+        var joinZ = tipR * (1 - Math.sin(theta));
+        out = r <= joinR
+          ? tipR - Math.sqrt(Math.max(0, tipR * tipR - r * r))
+          : joinZ + (r - joinR) / sideTan;
+      } else {
+        out = sideTan > 0 && isFinite(sideTan) ? r / sideTan : 0;
       }
     } else if (type === 'roundover') {
-      out = quarterRound(radius, Math.min(radius, Math.max(0.3, radius * 0.45)), r);
-    } else if (type === 'forstner') {
-      out = quarterRound(radius, Math.min(0.4, radius * 0.15), r);
-    } else if (type === 'compression' || type === 'down_cut' || type === 'downcut') {
-      out = quarterRound(radius, Math.min(0.5, radius * 0.2), r);
-    } else if (type === 'keyhole' || type === 'surfacing' || type === 'end_mill') {
+      var roundTip = finite(t.tip_radius_mm, finite(t.tip_radius, 0));
+      if (roundTip > 0 && isFinite(roundTip)) {
+        roundTip = Math.min(roundTip, radius);
+        out = r <= roundTip
+          ? roundTip - Math.sqrt(Math.max(0, roundTip * roundTip - r * r))
+          : roundTip + (r - roundTip);
+      }
+    } else if (type === 'end_mill' || type === 'compression' || type === 'down_cut' ||
+      type === 'forstner' || type === 'surfacing' || type === 'keyhole') {
       out = 0;
     }
     return isFinite(out) ? Math.max(0, out) : 0;

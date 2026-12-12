@@ -35,7 +35,7 @@ module BimaPlugin_sket_cnc
           tool('save_tools', 'Simpan daftar mata pisau dan bahan pilihan ke model.',
                writes_model: true,
                tools: 'Array definisi mata pisau.',
-               material: 'softwood, hardwood, mdf, atau acrylic.') do |model, args|
+               material: 'softwood, hardwood, mdf, acrylic, atau plywood_hpl.') do |model, args|
             ToolLibrary.save(
               model,
               tools: args.fetch('tools'),
@@ -48,18 +48,20 @@ module BimaPlugin_sket_cnc
                sheet: 'Setelan ukuran lembaran {width_mm, length_mm, gap_mm, border_margin_mm}.',
                corner_relief: 'Setelan coakan sudut {mode: none|dogbone|t_bone, tool_diameter_mm}.') do |model, args|
             parts = resolve_parts(model, args)
-            Backend.run_sync({
+            result = Backend.run_sync({
               'operation' => 'nest_and_dxf',
               'parts' => parts,
               'sheet' => args.fetch('sheet', {}),
               'corner_relief' => args.fetch('corner_relief', {})
             })
+            DialogController.remember_nest(result)
+            result
           end,
           tool('generate_cam', 'Hitung seluruh jalur potong 2.5D/3D, simulasi, dan kode mesin GRBL/Mach3/LinuxCNC.',
                parts: 'Daftar part (opsional; otomatis memindai jika kosong).',
                sheet: 'Setelan lembaran.',
                corner_relief: 'Setelan coakan sudut.',
-               material: 'softwood, hardwood, mdf, atau acrylic.',
+               material: 'softwood, hardwood, mdf, acrylic, atau plywood_hpl.',
                ops_25d: 'Setelan potong keliling, kantong, bor, tab, ramp.',
                v_carve: 'Opsi ukir V {enabled, tool_id, flat_depth_mm}.',
                chamfer: 'Opsi talang tepi {enabled, tool_id, width_mm}.',
@@ -70,7 +72,7 @@ module BimaPlugin_sket_cnc
             lib = ToolLibrary.load(model)
             tools = args['tools'].is_a?(Array) && !args['tools'].empty? ? args['tools'] : lib['tools']
             tools = ToolLibrary.validate_tools!(tools) unless tools.empty?
-            Backend.run_sync({
+            result = Backend.run_sync({
               'operation' => 'generate_cam',
               'parts' => parts,
               'sheet' => args.fetch('sheet', {}),
@@ -85,6 +87,8 @@ module BimaPlugin_sket_cnc
               'machine' => args.fetch('machine', 'grbl'),
               'project_name' => ModelScanner.model_label(model)
             })
+            DialogController.remember_cam(result)
+            result
           end,
           tool('export_files', 'Tulis hasil hitungan DXF atau kode mesin CNC ke disk yang dipilih pengguna.',
                kind: 'dxf atau gcode.') do |_model, args|

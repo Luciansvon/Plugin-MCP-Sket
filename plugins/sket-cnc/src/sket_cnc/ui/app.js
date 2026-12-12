@@ -827,12 +827,13 @@
     if (!state.simPlayer || !state.camResult) return;
     state.simCollisions = [];
     const side = el('sim-side-select').value;
+    const focusSelection = el('sim-focus-part-select').value;
     const opts = {
       tools: state.tools,
       material: el('material-select').value,
       sheetIndex: parseNum('sim-sheet-select', 0, 0, 999),
       side,
-      focusPartId: el('sim-focus-part-select').value || 'sheet',
+      focusPartId: focusSelection && focusSelection !== 'sheet' ? focusSelection : null,
       combinedDoubleSided: side === 'both'
     };
     try {

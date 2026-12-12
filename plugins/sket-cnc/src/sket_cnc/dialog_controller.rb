@@ -197,6 +197,14 @@ module BimaPlugin_sket_cnc
       @last_cam
     end
 
+    def remember_nest(result)
+      @last_nest = result
+    end
+
+    def remember_cam(result)
+      @last_cam = result
+    end
+
     def validated_tools(value)
       return [] unless value.is_a?(Array) && !value.empty?
 

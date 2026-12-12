@@ -184,52 +184,25 @@
 
   function toolRings(tool, rCut, fluteLen) {
     var t = tool && typeof tool === 'object' ? tool : {};
-    var type = String(t.tool_type || 'end_mill');
     rCut = clamp(finite(rCut, 3), 0.05, 200);
     fluteLen = clamp(finite(fluteLen, 20), 0.5, 200);
-    var tip = clamp(finite(t.tip_radius_mm, rCut * 0.28), 0, rCut);
-    var vAngle = finite(t.v_angle_deg, 90);
-    if (!isFinite(vAngle) || vAngle <= 0 || vAngle >= 180) vAngle = 90;
-    var rings = [], i, a, th;
-    if (type === 'v_bit') {
-      var h = clamp(rCut / Math.tan(vAngle * Math.PI / 360), 0.05, fluteLen);
-      rings = [{ dz: 0, r: 0.12 }, { dz: h, r: rCut }, { dz: fluteLen, r: rCut }];
-    } else if (type === 'ball_nose') {
-      var br = Math.min(rCut, fluteLen * 0.5);
-      for (i = 0; i <= 5; i++) {
-        a = Math.PI / 2 * (i / 5); // 0 at tip -> pi/2 at full radius: dz increases
-        rings.push({ dz: br - Math.cos(a) * br, r: Math.max(0.1, Math.sin(a) * br) });
-      }
+    var profile = global.SketSimKernel && global.SketSimKernel.toolZOffset;
+    var profileTool = Object.assign({}, t);
+    if (!(finite(profileTool.diameter_mm, finite(profileTool.diameter, finite(profileTool.dia, 0))) > 0)) {
+      profileTool.diameter_mm = rCut * 2;
+    }
+    var rings = [], i;
+    for (i = 0; i <= 24; i++) {
+      var r = rCut * i / 24;
+      var dz = typeof profile === 'function' ? profile(profileTool, r) : 0;
+      rings.push({ dz: clamp(finite(dz, 0), 0, fluteLen), r: r });
+    }
+    if (rings[rings.length - 1].dz < fluteLen) {
       rings.push({ dz: fluteLen, r: rCut });
-    } else if (type === 'tapered_ball') {
-      var tr = clamp(tip, 0.05, Math.min(rCut * 0.95, fluteLen * 0.6));
-      for (i = 0; i <= 4; i++) {
-        a = Math.PI / 2 * (i / 4);
-        rings.push({ dz: tr - Math.cos(a) * tr, r: Math.max(0.1, Math.sin(a) * tr) });
-      }
-      rings.push({ dz: tr + (fluteLen - tr), r: rCut }, { dz: fluteLen, r: rCut });
-    } else if (type === 'drill') {
-      var ch = Math.min(fluteLen * 0.6, rCut * 1.1);
-      rings = [{ dz: 0, r: 0.1 }, { dz: ch, r: rCut }, { dz: fluteLen, r: rCut }];
-    } else if (type === 'roundover') {
-      var rr = Math.max(0.3, rCut * 0.45), rh = Math.min(fluteLen, rr);
-      for (i = 0; i <= 5; i++) {
-        th = Math.PI / 2 * (i / 5);
-        rings.push({ dz: rh - Math.cos(th) * rh, r: rr + (rCut - rr) * Math.sin(th) });
-      }
-      rings.push({ dz: fluteLen, r: rCut });
-    } else if (type === 'keyhole') {
-      var neck = Math.max(0.3, rCut * 0.45), headH = Math.min(fluteLen * 0.4, rCut * 0.9);
-      rings = [{ dz: 0, r: rCut * 0.9 }, { dz: headH, r: rCut },
-        { dz: Math.min(fluteLen, headH + 0.2), r: neck }, { dz: fluteLen, r: neck }];
-    } else if (type === 'forstner' || type === 'surfacing' || type === 'compression' || type === 'down_cut' || type === 'downcut') {
-      rings = [{ dz: 0, r: rCut * 0.96 }, { dz: Math.min(0.25, fluteLen), r: rCut }, { dz: fluteLen, r: rCut }];
-    } else {
-      rings = [{ dz: 0, r: rCut * 0.98 }, { dz: Math.min(0.2, fluteLen), r: rCut }, { dz: fluteLen, r: rCut }];
     }
     rings = rings.filter(function (r) { return isFinite(r.dz) && isFinite(r.r) && r.r >= 0; });
     rings.forEach(function (r) { r.dz = clamp(r.dz, 0, fluteLen); });
-    rings.sort(function (a, b) { return a.dz - b.dz; }); // dz never decreases for any profile
+    rings.sort(function (a, b) { return a.dz - b.dz || a.r - b.r; });
     return rings;
   }
 
@@ -703,5 +676,5 @@
     return api;
   }
 
-  global.SketSimRenderer = { createRenderer: createRenderer };
+  global.SketSimRenderer = { createRenderer: createRenderer, toolRings: toolRings };
 })(typeof window !== 'undefined' ? window : this);
