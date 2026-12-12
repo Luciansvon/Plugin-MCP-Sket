@@ -27,7 +27,7 @@ pub fn clean_polygon(pts: &[[f64; 2]]) -> Vec<[f64; 2]> {
     let mut out: Vec<[f64; 2]> = Vec::with_capacity(pts.len());
     for &p in pts {
         if !p[0].is_finite() || !p[1].is_finite() {
-            continue;
+            return Vec::new();
         }
         if let Some(last) = out.last() {
             if dist(p, *last) <= EPS {
@@ -80,28 +80,32 @@ pub fn fit_circle(pts: &[[f64; 2]]) -> Option<CircleFit> {
         return None;
     }
     let n = cleaned.len();
-    let p1 = cleaned[0];
-    let p2 = cleaned[n / 3];
-    let p3 = cleaned[(2 * n) / 3];
+    let origin = cleaned[0];
+    let local = |p: [f64; 2]| [p[0] - origin[0], p[1] - origin[1]];
+    let p2 = local(cleaned[n / 3]);
+    let p3 = local(cleaned[(2 * n) / 3]);
 
-    let d = 2.0 * (p1[0] * (p2[1] - p3[1]) + p2[0] * (p3[1] - p1[1]) + p3[0] * (p1[1] - p2[1]));
+    let d = 2.0 * (p2[0] * p3[1] - p3[0] * p2[1]);
     if d.abs() <= 1e-6 {
         return None;
     }
-    let p1_sq = p1[0] * p1[0] + p1[1] * p1[1];
     let p2_sq = p2[0] * p2[0] + p2[1] * p2[1];
     let p3_sq = p3[0] * p3[0] + p3[1] * p3[1];
 
-    let cx = (p1_sq * (p2[1] - p3[1]) + p2_sq * (p3[1] - p1[1]) + p3_sq * (p1[1] - p2[1])) / d;
-    let cy = (p1_sq * (p3[0] - p2[0]) + p2_sq * (p1[0] - p3[0]) + p3_sq * (p2[0] - p1[0])) / d;
-    let radius = dist([cx, cy], p1);
+    let cx = (p2_sq * p3[1] - p3_sq * p2[1]) / d;
+    let cy = (p3_sq * p2[0] - p2_sq * p3[0]) / d;
+    let radius = cx.hypot(cy);
     if radius <= 0.1 || !radius.is_finite() {
         return None;
     }
     let tol = (radius * 0.015).clamp(0.05, 0.35);
-    if cleaned.iter().all(|p| (dist([cx, cy], *p) - radius).abs() <= tol) {
+    let max_chord = 2.0 * radius * (2.5 * std::f64::consts::PI / n as f64).sin();
+    if cleaned.iter().enumerate().all(|(i, &p)| {
+        (dist([cx, cy], local(p)) - radius).abs() <= tol
+            && dist(p, cleaned[(i + 1) % n]) <= max_chord + tol
+    }) {
         Some(CircleFit {
-            center: [cx, cy],
+            center: [cx + origin[0], cy + origin[1]],
             radius_mm: radius,
         })
     } else {
@@ -110,11 +114,9 @@ pub fn fit_circle(pts: &[[f64; 2]]) -> Option<CircleFit> {
 }
 
 /// Offset a closed CCW polygon by `delta_mm` (>0 outward, <0 inward).
-/// Uses miter-clamped vertex offset and validates area preservation.
+/// Round the exposed corners and intersect the overlapping offset edges.
 pub fn offset_polygon(pts: &[[f64; 2]], delta_mm: f64) -> Option<Vec<[f64; 2]>> {
-    if !delta_mm.is_finite()
-        || pts.iter().any(|p| !p[0].is_finite() || !p[1].is_finite())
-    {
+    if !delta_mm.is_finite() || pts.iter().any(|p| !p[0].is_finite() || !p[1].is_finite()) {
         return None;
     }
     let ccw = ensure_ccw(pts);
@@ -127,6 +129,11 @@ pub fn offset_polygon(pts: &[[f64; 2]], delta_mm: f64) -> Option<Vec<[f64; 2]>> 
     }
 
     let mut out = Vec::with_capacity(n);
+    let mut starts = Vec::with_capacity(n);
+    let radius = delta_mm.abs();
+    // Round to a radial chord error below 0.01 mm.
+    let arc_step = (2.0 * (1.0 - 0.009 / radius).clamp(-1.0, 1.0).acos())
+        .clamp(0.005, std::f64::consts::FRAC_PI_2);
     for i in 0..n {
         let prev = ccw[(i + n - 1) % n];
         let curr = ccw[i];
@@ -137,28 +144,60 @@ pub fn offset_polygon(pts: &[[f64; 2]], delta_mm: f64) -> Option<Vec<[f64; 2]>> 
         let l1 = (e1[0] * e1[0] + e1[1] * e1[1]).sqrt();
         let l2 = (e2[0] * e2[0] + e2[1] * e2[1]).sqrt();
         if l1 <= EPS || l2 <= EPS {
-            continue;
+            return None;
         }
+        starts.push(out.len());
         // Outward normals for CCW polygon: (dy, -dx)
         let n1 = [e1[1] / l1, -e1[0] / l1];
         let n2 = [e2[1] / l2, -e2[0] / l2];
 
-        let bis = [n1[0] + n2[0], n1[1] + n2[1]];
-        let bis_len = (bis[0] * bis[0] + bis[1] * bis[1]).sqrt();
-        if bis_len <= 1e-6 {
-            out.push([curr[0] + n1[0] * delta_mm, curr[1] + n1[1] * delta_mm]);
+        let cross = n1[0] * n2[1] - n1[1] * n2[0];
+        let dot = n1[0] * n2[0] + n1[1] * n2[1];
+        if dot < -0.999_999 {
+            return None;
+        }
+        if cross * delta_mm > EPS {
+            let angle = (delta_mm * n1[1]).atan2(delta_mm * n1[0]);
+            let turn = cross.atan2(dot);
+            let steps = (turn.abs() / arc_step).ceil().max(1.0) as usize;
+            for step in 0..=steps {
+                let a = angle + turn * step as f64 / steps as f64;
+                out.push([curr[0] + radius * a.cos(), curr[1] + radius * a.sin()]);
+            }
         } else {
-            let unit = [bis[0] / bis_len, bis[1] / bis_len];
-            let cos_half = (unit[0] * n1[0] + unit[1] * n1[1]).max(0.25);
-            // shortcut: miter dipotong sejauh radius pisau agar puncak sudut tajam
-            // tidak menabrak komponen tetangga. Upgrade ke arc-join penuh bila
-            // nesting memakai celah < 2 * diameter pisau.
-            let miter = (delta_mm / cos_half).clamp(-delta_mm.abs(), delta_mm.abs());
-            out.push([curr[0] + unit[0] * miter, curr[1] + unit[1] * miter]);
+            let miter = delta_mm / (1.0 + dot);
+            let point = [
+                curr[0] + (n1[0] + n2[0]) * miter,
+                curr[1] + (n1[1] + n2[1]) * miter,
+            ];
+            // A local intersection beyond an adjacent edge requires polygon
+            // clipping. A single-ring result there would silently create a loop.
+            if dist(
+                point,
+                [curr[0] + n1[0] * delta_mm, curr[1] + n1[1] * delta_mm],
+            ) >= l1.min(l2)
+            {
+                return None;
+            }
+            out.push(point);
         }
     }
 
-    if out.len() < 3 {
+    for i in 0..n {
+        let next = (i + 1) % n;
+        let a = out[if next == 0 {
+            out.len() - 1
+        } else {
+            starts[next] - 1
+        }];
+        let b = out[starts[next]];
+        let edge = [ccw[next][0] - ccw[i][0], ccw[next][1] - ccw[i][1]];
+        if (b[0] - a[0]) * edge[0] + (b[1] - a[1]) * edge[1] < -EPS {
+            return None;
+        }
+    }
+    let out = clean_polygon(&out);
+    if out.len() < 3 || signed_area(&out) <= 0.0 {
         return None;
     }
     if delta_mm < 0.0 {
@@ -199,33 +238,63 @@ mod audit_tests {
     #[test]
     fn scanline_skips_non_finite_polygon() {
         let poly = [[0.0, 0.0], [f64::INFINITY, 1.0], [1.0, 0.0]];
-        assert!(scanline_x_intervals(&poly, 0.5).is_empty());
+        assert!(raster_x_intervals(&poly, &[0.5])[0].is_empty());
+    }
+
+    #[test]
+    fn raster_boundary_rounding_uses_the_same_half_open_rule() {
+        let poly = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let spans = raster_x_intervals(&poly, &[-1e-14, 0.0, 5.0, 10.0 - 1e-14, 10.0]);
+        assert_eq!(
+            spans,
+            [
+                vec![(0.0, 10.0)],
+                vec![(0.0, 10.0)],
+                vec![(0.0, 10.0)],
+                vec![],
+                vec![]
+            ]
+        );
     }
 }
 
-pub fn scanline_x_intervals(poly: &[[f64; 2]], scan_y: f64) -> Vec<(f64, f64)> {
-    let n = poly.len();
-    if n < 3 {
-        return Vec::new();
+/// Intersect an ascending sequence of rows with the polygon's active edges.
+pub fn raster_x_intervals(poly: &[[f64; 2]], rows: &[f64]) -> Vec<Vec<(f64, f64)>> {
+    const EDGE_EPS: f64 = 1e-9;
+    if poly.len() < 3 || poly.iter().flatten().any(|v| !v.is_finite()) {
+        return vec![Vec::new(); rows.len()];
     }
+    let mut edges: Vec<_> = poly
+        .iter()
+        .zip(poly.iter().cycle().skip(1))
+        .filter_map(|(&a, &b)| {
+            let (low, high) = if a[1] < b[1] { (a, b) } else { (b, a) };
+            (high[1] - low[1] > EDGE_EPS).then_some((low, high))
+        })
+        .collect();
+    edges.sort_by(|a, b| a.0[1].total_cmp(&b.0[1]));
+    let mut pending = edges.into_iter().peekable();
+    let mut active: Vec<([f64; 2], [f64; 2])> = Vec::new();
     let mut xs = Vec::new();
-    for i in 0..n {
-        let a = poly[i];
-        let b = poly[(i + 1) % n];
-        if !a[0].is_finite() || !a[1].is_finite() || !b[0].is_finite() || !b[1].is_finite() {
-            continue;
-        }
-        if (a[1] <= scan_y && b[1] > scan_y) || (b[1] <= scan_y && a[1] > scan_y) {
-            let t = (scan_y - a[1]) / (b[1] - a[1]);
-            xs.push(a[0] + t * (b[0] - a[0]));
-        }
-    }
-    xs.sort_by(|a, b| a.total_cmp(b));
-    let mut spans = Vec::new();
-    for pair in xs.chunks_exact(2) {
-        if pair[1] - pair[0] > 0.05 {
-            spans.push((pair[0], pair[1]));
-        }
-    }
-    spans
+    rows.iter()
+        .map(|&y| {
+            if !y.is_finite() {
+                return Vec::new();
+            }
+            let limit = y + EDGE_EPS;
+            while pending.peek().is_some_and(|(lo, _)| lo[1] <= limit) {
+                active.extend(pending.next());
+            }
+            active.retain(|(_, hi)| hi[1] > limit);
+            xs.clear();
+            xs.extend(active.iter().map(|(a, b)| {
+                let t = (y - a[1]).max(0.0) / (b[1] - a[1]);
+                a[0] + t * (b[0] - a[0])
+            }));
+            xs.sort_by(f64::total_cmp);
+            xs.chunks_exact(2)
+                .filter_map(|pair| (pair[1] - pair[0] > 0.05).then_some((pair[0], pair[1])))
+                .collect()
+        })
+        .collect()
 }

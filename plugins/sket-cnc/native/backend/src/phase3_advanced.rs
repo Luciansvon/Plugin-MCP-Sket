@@ -21,7 +21,10 @@ pub fn generate_vcarve_for_sheet(
     let half_angle_rad = (tool.v_angle_deg.clamp(15.0, 150.0) * 0.5) * PI / 180.0;
     let tan_half = half_angle_rad.tan().max(0.1);
     let cone_h = (tool.diameter_mm * 0.5) / tan_half;
-    let flat_depth = cfg.flat_depth_mm.max(0.5).min(cone_h);
+    let flat_depth = cfg.flat_depth_mm.min(cone_h).min(tool.flute_length_mm);
+    if flat_depth <= 0.0 {
+        return Vec::new();
+    }
     let max_offset = flat_depth * tan_half;
     let step = (tool.diameter_mm * 0.12).clamp(0.35, 1.5);
 
@@ -36,6 +39,7 @@ pub fn generate_vcarve_for_sheet(
                 continue;
             }
             let mut segs = Vec::new();
+            let max_offset = max_offset.min(piece.thickness_mm * tan_half);
             let mut offset = (step * 0.5).min(max_offset);
             let mut rings = 0usize;
             while offset <= max_offset + 1e-4 && rings < 4096 {
@@ -49,25 +53,25 @@ pub fn generate_vcarve_for_sheet(
                 let depth = (offset / tan_half).min(flat_depth);
                 let z = -depth;
                 let s = ring[0];
-                let mut z_cursor = 0.5;
-                for &zz in &z_passes(depth, tool.pass_depth_mm) {
+                let mut z_cursor = safe_z;
+                for cutting_z in z_passes(depth, tool.pass_depth_mm) {
                     segs.push(ToolpathSegment {
                         from: [s[0], s[1], z_cursor],
-                        to: [s[0], s[1], zz],
+                        to: [s[0], s[1], cutting_z],
                         move_kind: "plunge".to_string(),
                         feed_mm_min: tool.plunge_rate_mm_min,
                     });
-                    z_cursor = zz;
-                }
-                for i in 0..ring.len() {
-                    let a = ring[i];
-                    let b = ring[(i + 1) % ring.len()];
-                    segs.push(ToolpathSegment {
-                        from: [a[0], a[1], z],
-                        to: [b[0], b[1], z],
-                        move_kind: "cut".to_string(),
-                        feed_mm_min: tool.feed_rate_mm_min,
-                    });
+                    z_cursor = cutting_z;
+                    for i in 0..ring.len() {
+                        let a = ring[i];
+                        let b = ring[(i + 1) % ring.len()];
+                        segs.push(ToolpathSegment {
+                            from: [a[0], a[1], cutting_z],
+                            to: [b[0], b[1], cutting_z],
+                            move_kind: "cut".to_string(),
+                            feed_mm_min: tool.feed_rate_mm_min,
+                        });
+                    }
                 }
                 segs.push(ToolpathSegment {
                     from: [s[0], s[1], z],
@@ -75,7 +79,10 @@ pub fn generate_vcarve_for_sheet(
                     move_kind: "rapid".to_string(),
                     feed_mm_min: 3000.0,
                 });
-                offset += step;
+                if offset >= max_offset {
+                    break;
+                }
+                offset = (offset + step).min(max_offset);
             }
 
             if !segs.is_empty() {
@@ -112,8 +119,8 @@ pub fn generate_chamfer_for_sheet(
     let half_angle_rad = (tool.v_angle_deg.clamp(15.0, 150.0) * 0.5) * PI / 180.0;
     let tan_half = half_angle_rad.tan().max(0.1);
     let lateral_offset = cfg.width_mm * 0.5;
-    let depth = ((cfg.width_mm + lateral_offset) / tan_half)
-        .min((tool.diameter_mm * 0.5) / tan_half);
+    let depth =
+        ((cfg.width_mm + lateral_offset) / tan_half).min((tool.diameter_mm * 0.5) / tan_half);
 
     let mut passes = Vec::new();
     for piece in &sheet.pieces {
@@ -152,7 +159,10 @@ pub fn generate_chamfer_for_sheet(
         }
         if !segs.is_empty() {
             passes.push(ToolpathPass {
-                id: format!("chamfer_s{}_{}_{}", sheet.sheet_index, piece.part_id, piece.instance_index),
+                id: format!(
+                    "chamfer_s{}_{}_{}",
+                    sheet.sheet_index, piece.part_id, piece.instance_index
+                ),
                 sheet_index: sheet.sheet_index,
                 side: side.to_string(),
                 operation: "chamfer".to_string(),
@@ -222,10 +232,7 @@ pub fn mirror_sheet_for_bottom(sheet: &SheetPlacement, flip_axis: &str) -> Sheet
         let rings: Vec<&[[f64; 2]]> = std::iter::once(piece.outline.as_slice())
             .chain(piece.through_holes.iter().map(|h| h.as_slice()))
             .collect();
-        piece.circle_outlines = rings
-            .into_iter()
-            .filter_map(|r| fit_circle(r))
-            .collect();
+        piece.circle_outlines = rings.into_iter().filter_map(|r| fit_circle(r)).collect();
     }
     mirrored
 }
@@ -246,7 +253,8 @@ pub fn build_registration_pins(
         return Err(SafetyCheck {
             level: "error".to_string(),
             code: "invalid_pin_dimensions".to_string(),
-            message: "Diameter dan kedalaman pasak penentu posisi harus positif dan finite.".to_string(),
+            message: "Diameter dan kedalaman pasak penentu posisi harus positif dan finite."
+                .to_string(),
         });
     }
     let rad = dia * 0.5;
@@ -274,8 +282,11 @@ pub fn build_registration_pins(
     let fixed = if axis_is_y { length * 0.5 } else { width * 0.5 };
     let span = if axis_is_y { width } else { length };
     let fixed_limit = if axis_is_y { length } else { width };
-    if !span.is_finite() || !fixed.is_finite() || span <= 2.0 * edge_clear
-        || fixed < edge_clear || fixed > fixed_limit - edge_clear
+    if !span.is_finite()
+        || !fixed.is_finite()
+        || span <= 2.0 * edge_clear
+        || fixed < edge_clear
+        || fixed > fixed_limit - edge_clear
     {
         return Err(SafetyCheck {
             level: "error".to_string(),
@@ -306,14 +317,19 @@ pub fn build_registration_pins(
         return Err(SafetyCheck {
             level: "error".to_string(),
             code: "no_room_for_pins".to_string(),
-            message: "Tidak ditemukan tiga posisi pasak yang bebas dari papan dan tepi lembaran.".to_string(),
+            message: "Tidak ditemukan tiga posisi pasak yang bebas dari papan dan tepi lembaran."
+                .to_string(),
         });
     }
 
     // Pick positions beyond the centre so their 180° mirrors cannot coincide
     // with another pin. Fall back to any free positions if the upper half is full.
     let upper: Vec<f64> = free.iter().copied().filter(|&v| v > span * 0.52).collect();
-    let pool = if upper.len() >= 3 { upper } else { free.clone() };
+    let pool = if upper.len() >= 3 {
+        upper
+    } else {
+        free.clone()
+    };
     let separation = dia + 4.0;
     let mut chosen: Vec<f64> = Vec::new();
     for &v in pool.iter().rev() {
@@ -384,8 +400,10 @@ pub fn build_registration_pins(
         let smaller = tools
             .iter()
             .filter(|t| {
-                matches!(t.tool_type.as_str(), "end_mill" | "compression" | "down_cut")
-                    && t.diameter_mm.is_finite()
+                matches!(
+                    t.tool_type.as_str(),
+                    "end_mill" | "compression" | "down_cut"
+                ) && t.diameter_mm.is_finite()
                     && t.diameter_mm <= dia + 0.05
                     && t.flute_length_mm >= depth_mm
             })
@@ -398,7 +416,8 @@ pub fn build_registration_pins(
                     code: "pin_tool_unavailable".to_string(),
                     message: format!(
                         "Tidak ada mata bor {} mm dan tidak ada endmill yang lebih kecil untuk lubang pasak Ø{:.2} mm.",
-                        cfg.pin_diameter_mm.round(), dia
+                        cfg.pin_diameter_mm.round(),
+                        dia
                     ),
                 });
             }
@@ -491,7 +510,11 @@ mod tests {
         let p = &mirrored.pieces[0];
         let (lo, _) = bbox_2d(&p.outline);
         assert!((lo[0] - 10.0).abs() < 1e-6, "X ikut tercermin: {}", lo[0]);
-        assert!((lo[1] - 2030.0).abs() < 1e-6, "Y tidak tercermin: {}", lo[1]);
+        assert!(
+            (lo[1] - 2030.0).abs() < 1e-6,
+            "Y tidak tercermin: {}",
+            lo[1]
+        );
         assert!(signed_area(&p.outline) > 0.0, "winding sisi bawah CW");
     }
 
@@ -512,10 +535,19 @@ mod tests {
     #[test]
     fn chamfer_cuts_the_requested_width() {
         let sh = test_sheet(vec![part()]);
-        let cfg = ChamferConfig { enabled: true, tool_id: "vbit_90_12".to_string(), width_mm: 2.0 };
+        let cfg = ChamferConfig {
+            enabled: true,
+            tool_id: "vbit_90_12".to_string(),
+            width_mm: 2.0,
+        };
         let passes = generate_chamfer_for_sheet(&sh, "top", &default_tools(), "mdf", &cfg, 5.0);
         let p = &passes[0];
-        let depth = p.segments.iter().map(|s| s.to[2].min(s.from[2])).fold(0.0f64, f64::min).abs();
+        let depth = p
+            .segments
+            .iter()
+            .map(|s| s.to[2].min(s.from[2]))
+            .fold(0.0f64, f64::min)
+            .abs();
         let actual_w = depth - 1.0; // depth * tan(45) - offset 0.5 * w
         assert!((actual_w - 2.0).abs() < 0.05, "lebar chamfer {actual_w}");
     }
@@ -523,12 +555,25 @@ mod tests {
     #[test]
     fn shallow_vcarve_still_emits_segments_within_cone_height() {
         let mut p = part();
-        p.v_carve_contours.push(vec![[100.0, 100.0], [300.0, 100.0], [300.0, 200.0], [100.0, 200.0]]);
+        p.v_carve_contours.push(vec![
+            [100.0, 100.0],
+            [300.0, 100.0],
+            [300.0, 200.0],
+            [100.0, 200.0],
+        ]);
         let sh = test_sheet(vec![p]);
-        let cfg = VCarveConfig { enabled: true, tool_id: "vbit_60_12".to_string(), flat_depth_mm: 1.0 };
+        let cfg = VCarveConfig {
+            enabled: true,
+            tool_id: "vbit_60_12".to_string(),
+            flat_depth_mm: 1.0,
+        };
         let passes = generate_vcarve_for_sheet(&sh, "top", &default_tools(), "mdf", &cfg, 5.0);
         assert!(!passes.is_empty(), "V-carve menghasilkan 0 segmen");
-        let min_z = passes[0].segments.iter().map(|s| s.to[2].min(s.from[2])).fold(0.0f64, f64::min);
+        let min_z = passes[0]
+            .segments
+            .iter()
+            .map(|s| s.to[2].min(s.from[2]))
+            .fold(0.0f64, f64::min);
         let cone_h = 6.0 / (30.0_f64.to_radians().tan());
         assert!(min_z >= -cone_h - 1e-6, "V-bit menembus bodi");
     }
@@ -537,10 +582,9 @@ mod tests {
     fn pins_are_flip_invariant_and_asymmetric_under_180_degrees() {
         for axis in ["x", "y"] {
             let sh = test_sheet(vec![]);
-            let (pins, _) = build_registration_pins(
-                &sh, &pin_cfg(axis, 6.0), &default_tools(), "mdf", 5.0,
-            )
-            .unwrap();
+            let (pins, _) =
+                build_registration_pins(&sh, &pin_cfg(axis, 6.0), &default_tools(), "mdf", 5.0)
+                    .unwrap();
             assert_eq!(pins.len(), 3);
             for pin in &pins {
                 let m = mirror_xy(pin.top_xy_mm, sh.width_mm, sh.length_mm, axis);
@@ -548,7 +592,8 @@ mod tests {
                     (m[0] - pin.top_xy_mm[0]).abs() < 1e-6
                         && (m[1] - pin.top_xy_mm[1]).abs() < 1e-6,
                     "{axis}: pin {} is not on the mirror axis: {m:?} vs {:?}",
-                    pin.index, pin.top_xy_mm
+                    pin.index,
+                    pin.top_xy_mm
                 );
                 assert!(
                     (pin.bottom_xy_mm[0] - pin.top_xy_mm[0]).abs() < 1e-6
@@ -571,10 +616,8 @@ mod tests {
     #[test]
     fn pins_keep_margin_from_edges_and_parts_and_use_a_6mm_capable_tool() {
         let sh = test_sheet(vec![part()]);
-        let (pins, pass) = build_registration_pins(
-            &sh, &pin_cfg("x", 6.0), &default_tools(), "mdf", 5.0,
-        )
-        .unwrap();
+        let (pins, pass) =
+            build_registration_pins(&sh, &pin_cfg("x", 6.0), &default_tools(), "mdf", 5.0).unwrap();
         let clear = 3.0 + 3.0; // pin radius + 3 mm part clearance
         for pin in &pins {
             let (x, y) = (pin.top_xy_mm[0], pin.top_xy_mm[1]);
@@ -582,29 +625,34 @@ mod tests {
             assert!(y >= 3.0 + 2.0 && y <= sh.length_mm - 3.0 - 2.0);
             assert!(
                 x < 10.0 - clear || x > 610.0 + clear || y < 10.0 - clear || y > 410.0 + clear,
-                "pin {:?} intrudes into the part", pin.top_xy_mm
+                "pin {:?} intrudes into the part",
+                pin.top_xy_mm
             );
         }
         let tool = default_tools()
             .into_iter()
             .find(|t| t.id == pass.tool_id)
             .expect("tool ditemukan");
-        assert!(tool.diameter_mm >= 6.0 - 0.05, "pisau lebih kecil dari lubang pasak");
-        assert!(tool.flute_length_mm >= pins[0].depth_mm, "flute tidak cukup dalam");
+        assert!(
+            tool.diameter_mm >= 6.0 - 0.05,
+            "pisau lebih kecil dari lubang pasak"
+        );
+        assert!(
+            tool.flute_length_mm >= pins[0].depth_mm,
+            "flute tidak cukup dalam"
+        );
     }
 
     #[test]
     fn exact_drill_is_used_and_missing_tool_is_an_error() {
         let sh = test_sheet(vec![]);
-        let (_, pass) = build_registration_pins(
-            &sh, &pin_cfg("x", 5.0), &default_tools(), "mdf", 5.0,
-        )
-        .unwrap();
+        let (_, pass) =
+            build_registration_pins(&sh, &pin_cfg("x", 5.0), &default_tools(), "mdf", 5.0).unwrap();
         assert_eq!(pass.tool_id, "drill_5");
 
         let only_big = vec![default_tools()[7].clone()]; // drill_8
-        let err = build_registration_pins(&sh, &pin_cfg("x", 6.0), &only_big, "mdf", 5.0)
-            .unwrap_err();
+        let err =
+            build_registration_pins(&sh, &pin_cfg("x", 6.0), &only_big, "mdf", 5.0).unwrap_err();
         assert_eq!(err.level, "error");
         assert_eq!(err.code, "pin_tool_unavailable");
     }

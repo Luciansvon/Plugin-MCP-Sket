@@ -1,5 +1,5 @@
 use crate::geom2d::{
-    bbox_2d, dist, ensure_ccw, fit_circle, offset_polygon, scanline_x_intervals, signed_area,
+    bbox_2d, dist, ensure_ccw, fit_circle, offset_polygon, raster_x_intervals, signed_area,
 };
 use crate::model::{
     MaterialPreset, Ops25dConfig, PlacedPart, SafetyCheck, SheetPlacement, ToolLibraryResult,
@@ -366,6 +366,17 @@ pub fn default_library_result() -> ToolLibraryResult {
     }
 }
 
+fn compression_hpl_entry(tool: &ToolSpec, material: &str) -> Option<f64> {
+    if material != "plywood_hpl" || tool.tool_type != "compression" {
+        return None;
+    }
+    match tool.id.as_str() {
+        "comp_6" => Some(6.0),
+        "comp_8" => Some(8.0),
+        _ => None,
+    }
+}
+
 pub fn effective_tool(tools: &[ToolSpec], tool_id: &str, material_id: &str) -> ToolSpec {
     let base = tools
         .iter()
@@ -384,10 +395,8 @@ pub fn effective_tool(tools: &[ToolSpec], tool_id: &str, material_id: &str) -> T
         _ => 3000,
     };
     let mut pass_depth_mm = (base.pass_depth_mm * mat.pass_depth_multiplier).max(0.4);
-    if mat.id == "plywood_hpl" && matches!(base.tool_type.as_str(), "compression" | "down_cut") {
-        // The up-cut flutes start 5-7 mm above the tip; a shallow first pass
-        // tears the HPL laminate instead of cutting it.
-        pass_depth_mm = pass_depth_mm.max(7.0);
+    if let Some(entry) = compression_hpl_entry(&base, material_id) {
+        pass_depth_mm = pass_depth_mm.max(entry);
     }
     ToolSpec {
         pass_depth_mm,
@@ -403,11 +412,20 @@ pub fn effective_tool(tools: &[ToolSpec], tool_id: &str, material_id: &str) -> T
 pub fn z_passes(total_depth: f64, pass_depth: f64) -> Vec<f64> {
     // Cap the pass count: an unbounded depth/step ratio used to allocate an
     // arbitrarily large segment list (OOM on malformed payloads).
-    let depth = total_depth.max(0.1).min(100_000.0);
+    if !total_depth.is_finite() || total_depth <= 0.0 {
+        return Vec::new();
+    }
+    let depth = total_depth.min(100_000.0);
     let step = pass_depth.max(0.25).min(100_000.0);
     let count = ((depth / step).ceil().max(1.0) as usize).clamp(1, 4096);
     (1..=count)
-        .map(|i| -((depth * (i as f64) / (count as f64)).min(depth)))
+        .map(|i| {
+            if i == count {
+                -depth
+            } else {
+                -(step * i as f64).min(depth)
+            }
+        })
         .collect()
 }
 
@@ -444,6 +462,27 @@ pub fn build_profile_segments(
     if !perim.is_finite() || perim <= 1e-3 {
         return Vec::new();
     }
+    let mut rotated = Vec::new();
+    let closed_poly = if ramp_len > 1.0 {
+        let longest = edge_lens.iter().enumerate().fold(0, |best, (i, &length)| {
+            if length > edge_lens[best] + 1e-6 {
+                i
+            } else {
+                best
+            }
+        });
+        rotated.extend_from_slice(&closed_poly[longest..]);
+        rotated.extend_from_slice(&closed_poly[..longest]);
+        edge_lens.rotate_left(longest);
+        let mut s = 0.0;
+        for (start, length) in edge_start_s.iter_mut().zip(&edge_lens) {
+            *start = s;
+            s += length;
+        }
+        &rotated
+    } else {
+        closed_poly
+    };
 
     // The cutter centre must skirt the tab by its radius on each side: the
     // material left standing is tab_width wide, not tab_width + tool diameter.
@@ -496,8 +535,9 @@ pub fn build_profile_segments(
         feed_mm_min: 3000.0,
     });
 
-    let mut prev_z: f64 = 0.5;
-    for &z_target in &passes {
+    let mut prev_z: f64 = 1.5;
+    let mut end_xy = start;
+    for (pass_index, &z_target) in passes.iter().enumerate() {
         // Any pass deeper than the tab height must keep the bridges standing;
         // cutting them on the penultimate pass leaves the part loose.
         let intervals: &[(f64, f64)] = if z_target < tab_z - 1e-6 {
@@ -512,37 +552,37 @@ pub fn build_profile_segments(
         let mut s_cursor = 0.0;
         let e0_len = edge_lens[0].max(1e-3);
         let p1 = closed_poly[1];
-        if ramp_len > 1.0 && e0_len > 2.0 {
-            // dz / dxy must stay under tan(10 deg); the plunge speed is the
-            // feed projected onto Z, so the feed is capped as well.
-            let dz = (prev_z.min(1.5) - z_target).max(0.0);
-            let needed = dz / 10.0_f64.to_radians().tan();
-            let ramp_frac = (needed.max(ramp_len) / e0_len).clamp(0.0, 1.0);
+        let dz = (prev_z - z_target).max(0.0);
+        let needed = (dz / 9.9_f64.to_radians().tan()).max(ramp_len);
+        let uninterrupted = intervals
+            .first()
+            .map_or(e0_len, |&(entry, _)| e0_len.min(entry));
+        let ramp_exit = if ramp_len > 1.0 && needed <= uninterrupted {
+            let ramp_frac = needed / e0_len;
             let rx = start[0] + (p1[0] - start[0]) * ramp_frac;
             let ry = start[1] + (p1[1] - start[1]) * ramp_frac;
             let dxy = (ramp_frac * e0_len).max(1e-3);
             let angle = dz.atan2(dxy);
             let feed_cap = tool.plunge_rate_mm_min / angle.sin().max(1e-3);
-            let ramp_feed = tool
-                .feed_rate_mm_min
-                .min(feed_cap)
-                .max(tool.plunge_rate_mm_min);
+            let ramp_feed = tool.feed_rate_mm_min.min(feed_cap);
             segs.push(ToolpathSegment {
-                from: [start[0], start[1], prev_z.min(1.5)],
+                from: [start[0], start[1], prev_z],
                 to: [rx, ry, z_target],
                 move_kind: "ramp".to_string(),
                 feed_mm_min: ramp_feed,
             });
             cur_pt = [rx, ry];
             s_cursor = ramp_frac * e0_len;
+            Some(cur_pt)
         } else {
             segs.push(ToolpathSegment {
-                from: [start[0], start[1], prev_z.min(1.5)],
+                from: [start[0], start[1], prev_z],
                 to: [start[0], start[1], z_target],
                 move_kind: "plunge".to_string(),
                 feed_mm_min: tool.plunge_rate_mm_min,
             });
-        }
+            None
+        };
 
         // Walk every edge including edge 0. Tab state survives vertices so a
         // tab straddling a corner is not raised/lowered twice at the vertex.
@@ -640,12 +680,38 @@ pub fn build_profile_segments(
             cur_pt = b;
             s_cursor = s1;
         }
+        if let Some(exit) = ramp_exit {
+            // The ramp left a wedge on edge 0. Clean its tab-free run at
+            // target depth, then lift before returning to the next pass.
+            segs.push(ToolpathSegment {
+                from: [start[0], start[1], z_target],
+                to: [exit[0], exit[1], z_target],
+                move_kind: "cut".to_string(),
+                feed_mm_min: tool.feed_rate_mm_min,
+            });
+            if pass_index + 1 < passes.len() {
+                segs.push(ToolpathSegment {
+                    from: [exit[0], exit[1], z_target],
+                    to: [exit[0], exit[1], safe_z],
+                    move_kind: "rapid".to_string(),
+                    feed_mm_min: 3000.0,
+                });
+                segs.push(ToolpathSegment {
+                    from: [start[0], start[1], safe_z],
+                    to: [start[0], start[1], z_target],
+                    move_kind: "plunge".to_string(),
+                    feed_mm_min: tool.plunge_rate_mm_min,
+                });
+            } else {
+                end_xy = exit;
+            }
+        }
         prev_z = z_target;
     }
 
     segs.push(ToolpathSegment {
-        from: [start[0], start[1], prev_z],
-        to: [start[0], start[1], safe_z],
+        from: [end_xy[0], end_xy[1], prev_z],
+        to: [end_xy[0], end_xy[1], safe_z],
         move_kind: "rapid".to_string(),
         feed_mm_min: 3000.0,
     });
@@ -670,14 +736,15 @@ pub fn build_pocket_segments(
 
     if strategy == "raster" {
         let (b_min, b_max) = bbox_2d(&wall_loop);
+        let rows: Vec<_> = (0..10_000)
+            .map(|i| b_min[1] + step * (i as f64 + 0.5))
+            .take_while(|&y| y <= b_max[1] - step * 0.25)
+            .collect();
+        let intervals = raster_x_intervals(&wall_loop, &rows);
         for &z in &passes {
-            let mut y = b_min[1] + step * 0.5;
             let mut dir_right = true;
-            let mut rows = 0usize;
-            while y <= b_max[1] - step * 0.25 && rows < 10_000 {
-                rows += 1;
-                let spans = scanline_x_intervals(&wall_loop, y);
-                for (x0, x1) in spans {
+            for (&y, spans) in rows.iter().zip(&intervals) {
+                for &(x0, x1) in spans {
                     let (sx, ex) = if dir_right { (x0, x1) } else { (x1, x0) };
                     segs.push(ToolpathSegment {
                         from: [sx, y, safe_z],
@@ -699,19 +766,10 @@ pub fn build_pocket_segments(
                     });
                 }
                 dir_right = !dir_right;
-                y += step;
             }
             // Final wall cleanup pass
             segs.extend(build_profile_segments(
-                &wall_loop,
-                -z,
-                tool,
-                safe_z,
-                0.0,
-                0,
-                0.0,
-                0.0,
-                0.0,
+                &wall_loop, -z, tool, safe_z, 0.0, 0, 0.0, 0.0, 0.0,
             ));
         }
         return segs;
@@ -773,7 +831,11 @@ pub fn build_drill_segments(
     safe_z: f64,
 ) -> Vec<ToolpathSegment> {
     let mut segs = Vec::new();
-    let can_orbit = hole_dia > tool.diameter_mm + 0.6 && tool.tool_type != "drill";
+    let can_orbit = hole_dia > tool.diameter_mm + 0.05
+        && matches!(
+            tool.tool_type.as_str(),
+            "end_mill" | "down_cut" | "compression"
+        );
     let effective_mode = if mode == "helical" && can_orbit {
         "helical"
     } else {
@@ -783,29 +845,44 @@ pub fn build_drill_segments(
     if effective_mode == "helical" {
         let steps_per_turn = 32usize;
         // Polygon vertices must lie on the hole wall, not inside it.
-        let orbit_r = (((hole_dia - tool.diameter_mm) * 0.5).max(0.2))
+        let orbit_r = ((hole_dia - tool.diameter_mm) * 0.5)
             / (std::f64::consts::PI / steps_per_turn as f64).cos();
-        let turns = ((depth_mm.max(0.1) / tool.pass_depth_mm.max(0.5)).ceil().max(1.0) as usize)
-            .clamp(1, 1024);
-        let total_steps = (turns * steps_per_turn).min(16_384);
+        let chord = 2.0 * orbit_r * (std::f64::consts::PI / steps_per_turn as f64).sin();
+        // A small orbit needs a shallower pitch to keep Z under control.
+        let pitch_limit = chord * steps_per_turn as f64 * 9.0_f64.to_radians().tan();
+        let turns = (depth_mm / tool.pass_depth_mm.min(pitch_limit))
+            .ceil()
+            .max(1.0) as usize;
+        if turns > 1024 {
+            return segs;
+        }
+        let total_steps = turns * steps_per_turn;
         let sx = center[0] + orbit_r;
         let sy = center[1];
         segs.push(ToolpathSegment {
             from: [sx, sy, safe_z],
-            to: [sx, sy, 0.5],
-            move_kind: "rapid".to_string(),
-            feed_mm_min: 3000.0,
+            to: [sx, sy, 0.0],
+            move_kind: "plunge".to_string(),
+            feed_mm_min: tool.plunge_rate_mm_min,
         });
-        let mut prev = [sx, sy, 0.5];
+        let dz = depth_mm / total_steps as f64;
+        let feed = tool
+            .feed_rate_mm_min
+            .min(tool.plunge_rate_mm_min * chord.hypot(dz) / dz);
+        let mut prev = [sx, sy, 0.0];
         for i in 1..=total_steps {
             let ang = TAU * ((i % steps_per_turn) as f64) / (steps_per_turn as f64);
             let z = -depth_mm * (i as f64) / (total_steps as f64);
-            let next = [center[0] + orbit_r * ang.cos(), center[1] + orbit_r * ang.sin(), z];
+            let next = [
+                center[0] + orbit_r * ang.cos(),
+                center[1] + orbit_r * ang.sin(),
+                z,
+            ];
             segs.push(ToolpathSegment {
                 from: prev,
                 to: next,
                 move_kind: "cut".to_string(),
-                feed_mm_min: tool.feed_rate_mm_min,
+                feed_mm_min: feed,
             });
             prev = next;
         }
@@ -870,15 +947,16 @@ pub fn generate_25d_for_sheet(
     tools: &[ToolSpec],
     material: &str,
     ops: &Ops25dConfig,
+    cut_outside_profiles: bool,
     safety: &mut Vec<SafetyCheck>,
 ) -> Vec<ToolpathPass> {
     let tool = effective_tool(tools, &ops.profile_tool_id, material);
-    let drill_tool = tools
-        .iter()
-        .find(|t| t.tool_type == "drill")
-        .map(|t| effective_tool(tools, &t.id, material))
-        .unwrap_or_else(|| tool.clone());
-
+    let hpl_entry = compression_hpl_entry(&tool, material);
+    let ramp_length = if hpl_entry.is_some() {
+        0.0
+    } else {
+        ops.ramp_length_mm
+    };
     if tool.pass_depth_mm > tool.diameter_mm * 1.5 {
         safety.push(SafetyCheck {
             level: "warning".to_string(),
@@ -903,7 +981,6 @@ pub fn generate_25d_for_sheet(
     let mut outside_passes = Vec::new();
 
     for piece in &sheet.pieces {
-        let piece_is_side = piece.side == side;
         let cut_depth = piece.thickness_mm + ops.overcut_mm.max(0.0);
         if ops.overcut_mm > 1.5 {
             let too_deep = ops.overcut_mm > 5.0;
@@ -922,31 +999,64 @@ pub fn generate_25d_for_sheet(
             if dr.side != side {
                 continue;
             }
-            if dr.diameter_mm + 0.05 < drill_tool.diameter_mm && dr.diameter_mm + 0.05 < tool.diameter_mm {
+            let exact_drill = tools
+                .iter()
+                .find(|t| {
+                    matches!(t.tool_type.as_str(), "drill" | "forstner")
+                        && (t.diameter_mm - dr.diameter_mm).abs() <= 0.05
+                })
+                .map(|t| effective_tool(tools, &t.id, material));
+            let (use_tool, drill_mode) = if let Some(exact) = &exact_drill {
+                (exact, "peck")
+            } else if (tool.diameter_mm - dr.diameter_mm).abs() <= 0.05 {
+                (&tool, "peck")
+            } else if tool.diameter_mm + 0.05 < dr.diameter_mm
+                && matches!(
+                    tool.tool_type.as_str(),
+                    "end_mill" | "down_cut" | "compression"
+                )
+            {
+                if ops.drill_mode != "helical" {
+                    safety.push(SafetyCheck {
+                        level: "warning".to_string(),
+                        code: "drill_requires_helix".to_string(),
+                        message: format!(
+                            "Lubang Ø{:.1} mm pada {} memakai heliks agar sesuai diameter.",
+                            dr.diameter_mm, piece.name
+                        ),
+                    });
+                }
+                (&tool, "helical")
+            } else {
                 safety.push(SafetyCheck {
-                    level: "warning".to_string(),
-                    code: "drill_too_small".to_string(),
+                    level: "error".to_string(),
+                    code: "drill_tool_unavailable".to_string(),
                     message: format!(
-                        "Lubang bor {:.1} mm pada {} lebih kecil dari diameter mata pisau/bor.",
-                        dr.diameter_mm, piece.name
+                        "Tidak ada mata bor yang cocok untuk lubang {:.1} mm pada {} dalam mode {}.",
+                        dr.diameter_mm, piece.name, ops.drill_mode
                     ),
                 });
-            }
-            let use_tool = if dr.diameter_mm > drill_tool.diameter_mm + 0.6 {
-                &tool
-            } else {
-                &drill_tool
+                continue;
             };
             let segs = build_drill_segments(
                 dr.center,
                 dr.diameter_mm,
                 dr.depth_mm.min(piece.thickness_mm + ops.overcut_mm),
                 use_tool,
-                &ops.drill_mode,
+                drill_mode,
                 ops.peck_step_mm,
                 ops.safe_z_mm,
             );
-            if !segs.is_empty() {
+            if segs.is_empty() {
+                safety.push(SafetyCheck {
+                    level: "error".to_string(),
+                    code: "drill_path_unavailable".to_string(),
+                    message: format!(
+                        "Lintasan bor Ø{:.1} mm pada {} melewati batas lintasan.",
+                        dr.diameter_mm, piece.name
+                    ),
+                });
+            } else {
                 drill_passes.push(ToolpathPass {
                     id: format!("drill_s{}_{}_{}", sheet.sheet_index, piece.part_id, d_idx),
                     sheet_index: sheet.sheet_index,
@@ -968,7 +1078,8 @@ pub fn generate_25d_for_sheet(
                 continue;
             }
             let (b_min, b_max) = bbox_2d(&pk.points);
-            if (b_max[0] - b_min[0]) < tool.diameter_mm || (b_max[1] - b_min[1]) < tool.diameter_mm {
+            if (b_max[0] - b_min[0]) < tool.diameter_mm || (b_max[1] - b_min[1]) < tool.diameter_mm
+            {
                 safety.push(SafetyCheck {
                     level: "warning".to_string(),
                     code: "pocket_too_narrow".to_string(),
@@ -998,11 +1109,20 @@ pub fn generate_25d_for_sheet(
                     spindle_rpm: tool.spindle_rpm,
                     segments: segs,
                 });
+            } else {
+                safety.push(SafetyCheck {
+                    level: "error".to_string(),
+                    code: "pocket_path_unavailable".to_string(),
+                    message: format!(
+                        "Mata pisau tidak dapat membuat lintasan kantong pada {}.",
+                        piece.name
+                    ),
+                });
             }
         }
 
-        // 3. Through holes & 4. Outer profile only once (on piece primary side or top)
-        if piece_is_side || side == "top" {
+        // Drill through-holes once, before flipping the intact sheet.
+        if side == "top" {
             for (h_idx, hole) in piece.through_holes.iter().enumerate() {
                 if let Some(c) = fit_circle(hole) {
                     if c.radius_mm * 2.0 < tool.diameter_mm {
@@ -1026,7 +1146,7 @@ pub fn generate_25d_for_sheet(
                         cut_depth,
                         &tool,
                         ops.safe_z_mm,
-                        ops.ramp_length_mm,
+                        ramp_length,
                         0,
                         0.0,
                         0.0,
@@ -1034,7 +1154,10 @@ pub fn generate_25d_for_sheet(
                     );
                     if !segs.is_empty() {
                         inside_passes.push(ToolpathPass {
-                            id: format!("inside_s{}_{}_{}", sheet.sheet_index, piece.part_id, h_idx),
+                            id: format!(
+                                "inside_s{}_{}_{}",
+                                sheet.sheet_index, piece.part_id, h_idx
+                            ),
                             sheet_index: sheet.sheet_index,
                             side: side.to_string(),
                             operation: "profile_inside".to_string(),
@@ -1046,45 +1169,74 @@ pub fn generate_25d_for_sheet(
                             segments: segs,
                         });
                     }
+                } else {
+                    safety.push(SafetyCheck {
+                        level: "error".to_string(),
+                        code: "hole_path_unavailable".to_string(),
+                        message: format!(
+                            "Mata pisau tidak dapat membuat lintasan lubang tembus pada {}.",
+                            piece.name
+                        ),
+                    });
                 }
             }
-
-            if side == "top" {
-                let offset_dist = match ops.profile_cut_side.as_str() {
-                    "outside" => tool.diameter_mm * 0.5,
-                    "inside" => -tool.diameter_mm * 0.5,
-                    _ => 0.0,
-                };
-                if let Some(prof_poly) = offset_polygon(&piece.outline, offset_dist) {
-                    let segs = build_profile_segments(
-                        &prof_poly,
-                        cut_depth,
-                        &tool,
-                        ops.safe_z_mm,
-                        ops.ramp_length_mm,
-                        ops.tab_count,
-                        ops.tab_width_mm,
-                        ops.tab_height_mm,
-                        ops.overcut_mm,
-                    );
-                    if !segs.is_empty() {
-                        outside_passes.push(ToolpathPass {
-                            id: format!(
-                                "outside_s{}_{}_{}",
-                                sheet.sheet_index, piece.part_id, piece.instance_index
-                            ),
-                            sheet_index: sheet.sheet_index,
-                            side: side.to_string(),
-                            operation: "profile_outside".to_string(),
-                            label: format!("Potong Keliling {} #{}", piece.name, piece.instance_index),
-                            tool_id: tool.id.clone(),
-                            tool_number: tool.number,
-                            tool_name: tool.name.clone(),
-                            spindle_rpm: tool.spindle_rpm,
-                            segments: segs,
-                        });
-                    }
+        }
+        // Release pieces only after the last side has been machined.
+        if cut_outside_profiles {
+            if hpl_entry.is_some_and(|entry| cut_depth < entry) {
+                safety.push(SafetyCheck {
+                    level: "error".to_string(),
+                    code: "compression_entry_too_shallow".to_string(),
+                    message: format!(
+                        "Pilih mata pisau lain untuk {}: panel terlalu tipis untuk zona kompresi.",
+                        piece.name
+                    ),
+                });
+                continue;
+            }
+            let offset_dist = match ops.profile_cut_side.as_str() {
+                "outside" => tool.diameter_mm * 0.5,
+                "inside" => -tool.diameter_mm * 0.5,
+                _ => 0.0,
+            };
+            if let Some(prof_poly) = offset_polygon(&piece.outline, offset_dist) {
+                let segs = build_profile_segments(
+                    &prof_poly,
+                    cut_depth,
+                    &tool,
+                    ops.safe_z_mm,
+                    ramp_length,
+                    ops.tab_count,
+                    ops.tab_width_mm,
+                    ops.tab_height_mm,
+                    ops.overcut_mm,
+                );
+                if !segs.is_empty() {
+                    outside_passes.push(ToolpathPass {
+                        id: format!(
+                            "outside_s{}_{}_{}",
+                            sheet.sheet_index, piece.part_id, piece.instance_index
+                        ),
+                        sheet_index: sheet.sheet_index,
+                        side: side.to_string(),
+                        operation: "profile_outside".to_string(),
+                        label: format!("Potong Keliling {} #{}", piece.name, piece.instance_index),
+                        tool_id: tool.id.clone(),
+                        tool_number: tool.number,
+                        tool_name: tool.name.clone(),
+                        spindle_rpm: tool.spindle_rpm,
+                        segments: segs,
+                    });
                 }
+            } else {
+                safety.push(SafetyCheck {
+                    level: "error".to_string(),
+                    code: "profile_path_unavailable".to_string(),
+                    message: format!(
+                        "Mata pisau tidak dapat membuat lintasan keliling pada {}.",
+                        piece.name
+                    ),
+                });
             }
         }
     }
@@ -1151,8 +1303,10 @@ mod tool_library_tests {
     #[test]
     fn plywood_hpl_compression_pass_clears_upcut_zone() {
         let tools = default_tools();
-        let e = super::effective_tool(&tools, "comp_6", "plywood_hpl");
-        assert!(e.pass_depth_mm >= 7.0, "pass primera {}", e.pass_depth_mm);
+        for (id, min) in [("comp_6", 6.0), ("comp_8", 8.0)] {
+            let tool = super::effective_tool(&tools, id, "plywood_hpl");
+            assert!(-super::z_passes(18.3, tool.pass_depth_mm)[0] >= min);
+        }
     }
 
     #[test]
@@ -1234,9 +1388,13 @@ mod tab_tests {
     fn ramp_angle_and_plunge_speed_are_shop_safe() {
         let t = tool();
         let segs = build_profile_segments(&rect(), 11.3, &t, 5.0, 12.0, 0, 0.0, 0.0, 0.0);
-        let ramp = segs.iter().find(|s| s.move_kind == "ramp").expect("ramp ada");
+        let ramp = segs
+            .iter()
+            .find(|s| s.move_kind == "ramp")
+            .expect("ramp ada");
         let dz = (ramp.to[2] - ramp.from[2]).abs();
-        let dxy = ((ramp.to[0] - ramp.from[0]).powi(2) + (ramp.to[1] - ramp.from[1]).powi(2)).sqrt();
+        let dxy =
+            ((ramp.to[0] - ramp.from[0]).powi(2) + (ramp.to[1] - ramp.from[1]).powi(2)).sqrt();
         let angle = dz.atan2(dxy).to_degrees();
         assert!(angle <= 10.5, "sudut ramp {angle}");
         let len = (dz * dz + dxy * dxy).sqrt();
@@ -1262,8 +1420,8 @@ mod tab_tests {
         assert_eq!(t.tool_type, "drill");
         let segs = build_drill_segments([100.0, 100.0], 6.9, 12.0, &t, "helical", 3.0, 5.0);
         assert!(
-            segs.iter().all(|s| (s.from[0] - s.to[0]).abs() < 1e-6
-                && (s.from[1] - s.to[1]).abs() < 1e-6),
+            segs.iter()
+                .all(|s| (s.from[0] - s.to[0]).abs() < 1e-6 && (s.from[1] - s.to[1]).abs() < 1e-6),
             "bor melakukan gerakan heliks"
         );
     }
@@ -1272,21 +1430,13 @@ mod tab_tests {
     fn tabs_include_edge_zero_keep_height_and_compensate_tool_diameter() {
         // Regression AUD-10: 600x400 rectangle, 4 tabs, 4 mm tab height,
         // 2 mm depth per pass, 6 mm cutter and 6 mm overcut.
-        let segs = build_profile_segments(
-            &rect(), 24.0, &tool(), 5.0, 0.0, 4, 10.0, 4.0, 6.0,
-        );
-        let tabs: Vec<&ToolpathSegment> = segs
-            .iter()
-            .filter(|s| s.move_kind == "tab")
-            .collect();
+        let segs = build_profile_segments(&rect(), 24.0, &tool(), 5.0, 0.0, 4, 10.0, 4.0, 6.0);
+        let tabs: Vec<&ToolpathSegment> = segs.iter().filter(|s| s.move_kind == "tab").collect();
         assert!(!tabs.is_empty(), "no tab segments emitted");
 
         // Edge 0 (Y = 0) tab around s = 250 mm: previously never generated.
         let on_edge0 = tabs.iter().any(|s| {
-            s.from[1].abs() < 1e-6
-                && s.to[1].abs() < 1e-6
-                && s.to[0] > 230.0
-                && s.to[0] < 270.0
+            s.from[1].abs() < 1e-6 && s.to[1].abs() < 1e-6 && s.to[0] > 230.0 && s.to[0] < 270.0
         });
         assert!(on_edge0, "edge 0 has no tab: {tabs:?}");
 
@@ -1305,9 +1455,7 @@ mod tab_tests {
         let traverse = tabs
             .iter()
             .find(|s| {
-                s.from[1].abs() < 1e-6
-                    && s.to[1].abs() < 1e-6
-                    && (s.to[0] - s.from[0]).abs() > 1.0
+                s.from[1].abs() < 1e-6 && s.to[1].abs() < 1e-6 && (s.to[0] - s.from[0]).abs() > 1.0
             })
             .expect("horizontal tab traverse on edge 0");
         assert!(
@@ -1320,10 +1468,7 @@ mod tab_tests {
     fn tab_state_survives_a_polygon_vertex() {
         // One tab centred at s = 1000 spans the corner between edge 1 and 2.
         let segs = build_profile_segments(&rect(), 18.0, &tool(), 5.0, 0.0, 1, 10.0, 4.0, 0.3);
-        let tabs: Vec<&ToolpathSegment> = segs
-            .iter()
-            .filter(|s| s.move_kind == "tab")
-            .collect();
+        let tabs: Vec<&ToolpathSegment> = segs.iter().filter(|s| s.move_kind == "tab").collect();
         let enters_corner = tabs.iter().any(|s| {
             (s.from[0] - 600.0).abs() < 1e-6
                 && (s.to[0] - 600.0).abs() < 1e-6
@@ -1341,7 +1486,10 @@ mod tab_tests {
                 && (s.from[1] - 400.0).abs() < 1e-6
                 && (s.from[2] - s.to[2]).abs() > 1e-6
         });
-        assert!(enters_corner && leaves_corner && !lowers_at_corner, "tab broke at vertex");
+        assert!(
+            enters_corner && leaves_corner && !lowers_at_corner,
+            "tab broke at vertex"
+        );
     }
 
     #[test]

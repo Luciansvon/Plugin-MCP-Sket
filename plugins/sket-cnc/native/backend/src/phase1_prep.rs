@@ -79,21 +79,39 @@ pub fn apply_corner_reliefs(
             continue;
         }
         let sign = if is_internal_cutout { 1.0 } else { -1.0 };
-
-        // Outward normal for a CCW edge is (dy, -dx). The relief is a circular
-        // lobe of radius r + clearance, so the cutter can enter the corner
-        // without leaving a V-notch narrower than its own diameter.
-        let n1 = [u1[1] * sign, -u1[0] * sign];
-        let n2 = [u2[1] * sign, -u2[0] * sign];
-        let a1 = n1[1].atan2(n1[0]);
-        let a2 = n2[1].atan2(n2[0]);
-        let sweep = (a2 - a1 + std::f64::consts::PI).rem_euclid(2.0 * std::f64::consts::PI)
-            - std::f64::consts::PI;
-        let r_arc = r + 0.05;
-        let samples = 5usize;
-        for k in 0..samples {
-            let a = a1 + sweep * (k as f64) / ((samples - 1) as f64);
-            out.push([curr[0] + r_arc * a.cos(), curr[1] + r_arc * a.sin()]);
+        let n1 = [-u1[1] * sign, u1[0] * sign];
+        let n2 = [-u2[1] * sign, u2[0] * sign];
+        let shift = if mode == "dogbone" {
+            let bis = [n1[0] + n2[0], n1[1] + n2[1]];
+            let scale = 0.98 * r / bis[0].hypot(bis[1]);
+            [bis[0] * scale, bis[1] * scale]
+        } else {
+            let n = if l1 >= l2 { n2 } else { n1 };
+            [n[0] * 0.8 * r, n[1] * 0.8 * r]
+        };
+        let center = [curr[0] + shift[0], curr[1] + shift[1]];
+        let radius = r + 0.05;
+        // Select the farther intersection on each adjacent edge, then follow
+        // the exposed part of the circle between them in boundary order.
+        let intersect_edge = |dir: [f64; 2]| {
+            let projection = shift[0] * dir[0] + shift[1] * dir[1];
+            let distance = (shift[0] * dir[1] - shift[1] * dir[0]).abs();
+            projection + (radius * radius - distance * distance).max(0.0).sqrt()
+        };
+        let enter = intersect_edge([-u1[0], -u1[1]]);
+        let leave = intersect_edge(u2);
+        if enter >= l1 * 0.5 || leave >= l2 * 0.5 {
+            out.push(curr);
+            continue;
+        }
+        let a1 = (-u1[1] * enter - shift[1]).atan2(-u1[0] * enter - shift[0]);
+        let a2 = (u2[1] * leave - shift[1]).atan2(u2[0] * leave - shift[0]);
+        let sweep = sign * ((a2 - a1) * sign).rem_euclid(std::f64::consts::TAU);
+        let step = (2.0 * (1.0 - 0.008 / radius).clamp(-1.0, 1.0).acos()).max(0.005);
+        let samples = (sweep.abs() / step).ceil().max(1.0) as usize;
+        for k in 0..=samples {
+            let a = a1 + sweep * k as f64 / samples as f64;
+            out.push([center[0] + radius * a.cos(), center[1] + radius * a.sin()]);
         }
         added += 1;
     }
@@ -120,7 +138,11 @@ struct NormalizedInstance {
     reliefs_added: usize,
 }
 
-fn shift_instance_to_origin(part: &PartSpec, relief: &CornerReliefConfig, instance_index: usize) -> Result<NormalizedInstance, JobError> {
+fn shift_instance_to_origin(
+    part: &PartSpec,
+    relief: &CornerReliefConfig,
+    instance_index: usize,
+) -> Result<NormalizedInstance, JobError> {
     if part.outline.len() < 3 || !part.thickness_mm.is_finite() || part.thickness_mm <= 0.0 {
         return Err(JobError {
             code: "invalid_part",
@@ -308,7 +330,13 @@ fn rotate_instance_90(inst: &NormalizedInstance) -> NormalizedInstance {
     }
 }
 
-fn translate_instance(inst: &NormalizedInstance, sheet_index: usize, x: f64, y: f64, rotated: bool) -> PlacedPart {
+fn translate_instance(
+    inst: &NormalizedInstance,
+    sheet_index: usize,
+    x: f64,
+    y: f64,
+    rotated: bool,
+) -> PlacedPart {
     let outline = translate_poly(&inst.outline, x, y);
     let through_holes: Vec<Vec<[f64; 2]>> = inst
         .through_holes
@@ -544,7 +572,8 @@ pub fn nest_parts(
                 } else {
                     &inst
                 };
-                let placed = translate_instance(chosen, sheet_idx, best_rect.x, best_rect.y, use_rot);
+                let placed =
+                    translate_instance(chosen, sheet_idx, best_rect.x, best_rect.y, use_rot);
                 bin.used_area += signed_area(&placed.outline).abs();
                 bin.placed.push(placed);
                 let used = FreeRect {
@@ -568,11 +597,12 @@ pub fn nest_parts(
                 h: usable_h,
             }];
             let (best_rect, use_rot, _, _) =
-                find_best_rect(&free_rects, &inst, rotated_inst.as_ref(), sheet.gap_mm)
-                    .ok_or(JobError {
+                find_best_rect(&free_rects, &inst, rotated_inst.as_ref(), sheet.gap_mm).ok_or(
+                    JobError {
                         code: "packing_error",
                         message: "Gagal menempatkan papan pada lembaran baru.",
-                    })?;
+                    },
+                )?;
             let chosen = if use_rot {
                 rotated_inst.as_ref().unwrap()
             } else {
@@ -663,7 +693,10 @@ pub fn run_nest_and_dxf(
     relief: &CornerReliefConfig,
 ) -> Result<NestAndDxfResult, JobError> {
     if parts.len() > 200
-        || parts.iter().try_fold(0usize, |sum, p| sum.checked_add(p.qty)) > Some(500)
+        || parts
+            .iter()
+            .try_fold(0usize, |sum, p| sum.checked_add(p.qty))
+            > Some(500)
     {
         return Err(JobError {
             code: "invalid_parameter",
@@ -859,7 +892,12 @@ fn write_lwpolyline(out: &mut String, layer: &str, pts: &[[f64; 2]], handle: usi
         pts.len()
     );
     for p in pts {
-        let _ = write!(out, "10\r\n{}\r\n20\r\n{}\r\n", fmt_num(p[0]), fmt_num(p[1]));
+        let _ = write!(
+            out,
+            "10\r\n{}\r\n20\r\n{}\r\n",
+            fmt_num(p[0]),
+            fmt_num(p[1])
+        );
     }
 }
 
@@ -886,17 +924,23 @@ mod audit_tests {
     #[test]
     fn dogbone_relief_uses_full_tool_radius_arc() {
         let poly = [
-            [0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [10.0, 20.0], [10.0, 10.0], [0.0, 10.0],
+            [0.0, 0.0],
+            [20.0, 0.0],
+            [20.0, 20.0],
+            [10.0, 20.0],
+            [10.0, 10.0],
+            [0.0, 10.0],
         ];
         let (out, added) = apply_corner_reliefs(&poly, "dogbone", 6.0, false);
         assert_eq!(added, 1);
-        let near_max = out
-            .iter()
-            .map(|p| dist(*p, [10.0, 10.0]))
-            .filter(|d| *d < 5.0)
-            .fold(0.0f64, f64::max);
-        assert!(near_max >= 3.04, "relief terlalu sempit: {near_max}");
-        assert!(near_max <= 3.06, "relief terlalu lebar: {near_max}");
+        let shift = (3.0 * 0.98) / 2.0_f64.sqrt();
+        let center = [10.0 - shift, 10.0 + shift];
+        assert!(
+            out.iter()
+                .filter(|p| (dist(**p, center) - 3.05).abs() < 1e-6)
+                .count()
+                > 5
+        );
         assert!(out.iter().all(|p| p[0].is_finite() && p[1].is_finite()));
     }
 

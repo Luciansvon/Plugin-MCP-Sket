@@ -1,35 +1,254 @@
-use crate::model::{CamSummary, GcodeOutput, ToolpathPass};
+use crate::model::{CamSummary, GcodeOutput, SafetyCheck, ToolSpec, ToolpathPass, ToolpathSegment};
+use crate::phase2_cam25d::effective_tool;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 // GRBL and many senders close a comment at the first ')', so labels may not
 // contain parentheses or non-ASCII bytes.
 fn gcode_comment(text: &str) -> String {
-    let safe: String = text
-        .chars()
-        .map(|c| match c {
-            '(' => '[',
-            ')' => ']',
-            'Ø' | 'ø' => 'D',
-            '?' | '!' | '~' => '_', // GRBL realtime command bytes
-            c if c.is_ascii() && !c.is_control() => c,
-            _ => '_',
-        })
-        .collect();
-    // 1 '(' + 76 + 1 ')' stays under GRBL's 80-byte line buffer.
-    safe.chars().take(76).collect()
+    let mut clean = String::with_capacity(text.len().min(69));
+    for c in text.chars() {
+        match c {
+            '(' => clean.push('['),
+            ')' => clean.push(']'),
+            'Ø' | 'ø' => clean.push('D'),
+            '°' => clean.push_str("deg"),
+            '×' => clean.push('x'),
+            '–' | '—' => clean.push('-'),
+            c if c.is_ascii() && !c.is_control() && !matches!(c, '?' | '!' | '~') => clean.push(c),
+            _ => clean.push('_'),
+        }
+        if clean.len() >= 69 {
+            clean.truncate(69);
+            break;
+        }
+    }
+    clean
 }
 
-fn emit_rapid(out: &mut String, to: [f64; 3], current_z: Option<f64>) {
-    if current_z.map_or(true,|z| to[2] > z + 1e-4) {
-        // Retract straight up before any XY travel, otherwise the bit sweeps
-        // diagonally through clamps or stock during the combined rapid.
-        let _ = writeln!(out, "G0 Z{:.3}", to[2]);
-        let _ = writeln!(out, "G0 X{:.3} Y{:.3}", to[0], to[1]);
-    } else if current_z.map_or(true,|z| (z - to[2]).abs() > 1e-4) {
-        let _ = writeln!(out, "G0 X{:.3} Y{:.3} Z{:.3}", to[0], to[1], to[2]);
-    } else {
-        let _ = writeln!(out, "G0 X{:.3} Y{:.3}", to[0], to[1]);
+fn fmt_coord(v: f64) -> String {
+    let v = coord(v);
+    format!("{v:.3}")
+}
+
+fn coord(value: f64) -> f64 {
+    (value * 1000.0).round() / 1000.0 + 0.0
+}
+
+struct Writer {
+    out: String,
+    line_no: usize,
+    xy: Option<[f64; 2]>,
+    z: Option<f64>,
+    safe_z: f64,
+}
+
+impl Writer {
+    fn line(&mut self, text: &str) {
+        self.line_no += 1;
+        // Mach3 accepts at most five digits. Later blocks can omit N.
+        if self.line_no <= 99_999 {
+            let _ = writeln!(self.out, "N{} {}", self.line_no, text);
+        } else {
+            let _ = writeln!(self.out, "{text}");
+        }
     }
+
+    fn comment(&mut self, text: &str) {
+        self.line(&format!("({})", gcode_comment(text)));
+    }
+
+    fn rapid_z(&mut self, z: f64) {
+        let z = coord(z);
+        if self.z != Some(z) {
+            self.line(&format!("G0 Z{}", fmt_coord(z)));
+            self.z = Some(z);
+        }
+    }
+
+    fn rapid_xy(&mut self, xy: [f64; 2]) {
+        let xy = xy.map(coord);
+        if self.xy != Some(xy) {
+            self.line(&format!("G0 X{} Y{}", fmt_coord(xy[0]), fmt_coord(xy[1])));
+            self.xy = Some(xy);
+        }
+    }
+
+    fn travel(&mut self, to: [f64; 3], plunge_feed: f64) {
+        let [x, y, z] = to.map(coord);
+        if self.xy != Some([x, y]) {
+            let clearance = self.safe_z.max(z).max(self.z.unwrap_or(self.safe_z));
+            self.rapid_z(clearance);
+            self.rapid_xy([x, y]);
+        }
+        match self.z {
+            Some(current_z) if z < current_z => {
+                self.line(&format!("G1 Z{} F{:.3}", fmt_coord(z), plunge_feed));
+                self.z = Some(z);
+            }
+            _ => self.rapid_z(z),
+        }
+    }
+
+    fn cut(&mut self, to: [f64; 3], feed: f64) {
+        let [x, y, z] = to.map(coord);
+        if self.xy != Some([x, y]) || self.z != Some(z) {
+            self.line(&format!(
+                "G1 X{} Y{} Z{} F{:.3}",
+                fmt_coord(x),
+                fmt_coord(y),
+                fmt_coord(z),
+                feed
+            ));
+            self.xy = Some([x, y]);
+            self.z = Some(z);
+        }
+    }
+}
+
+fn operation_rank(operation: &str) -> u8 {
+    match operation {
+        "registration_pin" => 0,
+        "drill" => 1,
+        "pocket" => 2,
+        "v_carve" => 3,
+        "chamfer" => 4,
+        "surface_3d_roughing" => 5,
+        "surface_3d_finishing" => 6,
+        "profile_inside" => 7,
+        "profile_outside" => 100,
+        _ => 50,
+    }
+}
+
+fn push_travel(
+    segments: &mut Vec<ToolpathSegment>,
+    from: [f64; 3],
+    to: [f64; 3],
+    safe_z: f64,
+    plunge_feed: f64,
+) {
+    let mut current = from;
+    let mut push = |next, kind: &str, feed| {
+        if current != next {
+            segments.push(ToolpathSegment {
+                from: current,
+                to: next,
+                move_kind: kind.to_string(),
+                feed_mm_min: feed,
+            });
+            current = next;
+        }
+    };
+    let xy_changed = from[..2] != to[..2];
+    if xy_changed {
+        let travel_z = from[2].max(to[2]).max(safe_z);
+        push([from[0], from[1], travel_z], "rapid", 3000.0);
+        push([to[0], to[1], travel_z], "rapid", 3000.0);
+    }
+    if to[2] < from[2] || (xy_changed && to[2] < safe_z.max(from[2])) {
+        push(to, "plunge", plunge_feed);
+    } else {
+        push(to, "rapid", 3000.0);
+    }
+}
+
+/// Put the same order and clearance moves into the simulator and the export.
+pub fn prepare_toolpaths(
+    passes: &mut [ToolpathPass],
+    tools: &[ToolSpec],
+    material: &str,
+    safe_z: f64,
+) -> Vec<SafetyCheck> {
+    let safe_z = coord(safe_z);
+    let mut checks = Vec::new();
+    passes.sort_by_key(|pass| {
+        (
+            pass.sheet_index,
+            pass.side == "bottom",
+            operation_rank(&pass.operation),
+        )
+    });
+    for pass in passes {
+        let tool = effective_tool(tools, &pass.tool_id, material);
+        let mut segments = Vec::with_capacity(pass.segments.len());
+        let mut current = None;
+        let mut error = None;
+        if pass.spindle_rpm == 0 {
+            error = Some(("zero_spindle_rpm", "putaran spindle nol"));
+        }
+        for mut seg in std::mem::take(&mut pass.segments) {
+            if !seg
+                .from
+                .iter()
+                .chain(&seg.to)
+                .all(|v| v.is_finite() && v.abs() <= 1e6)
+                || !seg.feed_mm_min.is_finite()
+                || seg.feed_mm_min <= 0.0
+            {
+                error = Some((
+                    "invalid_motion",
+                    "koordinat atau kecepatan gerak tidak valid",
+                ));
+                break;
+            }
+            seg.from = seg.from.map(coord);
+            seg.to = seg.to.map(coord);
+            let previous = current.unwrap_or([seg.from[0], seg.from[1], safe_z]);
+            if previous != seg.from {
+                if seg.from[2] < 0.0
+                    && (previous[..2] != seg.from[..2] || previous[2] > seg.from[2])
+                {
+                    error = Some((
+                        "discontinuous_cut",
+                        "awal segmen memerlukan gerakan turun yang belum direncanakan",
+                    ));
+                    break;
+                }
+                push_travel(
+                    &mut segments,
+                    previous,
+                    seg.from,
+                    safe_z,
+                    tool.plunge_rate_mm_min,
+                );
+            }
+            current = Some(seg.to);
+            if seg.move_kind == "rapid" {
+                if seg.to[2] < 0.0 && (seg.from[..2] != seg.to[..2] || seg.to[2] < seg.from[2]) {
+                    error = Some(("unsafe_rapid", "gerakan cepat menuju kedalaman potong"));
+                    break;
+                }
+                push_travel(
+                    &mut segments,
+                    seg.from,
+                    seg.to,
+                    safe_z,
+                    tool.plunge_rate_mm_min,
+                );
+            } else if seg.from != seg.to {
+                segments.push(seg);
+            }
+        }
+        if let Some(end) = current {
+            push_travel(
+                &mut segments,
+                end,
+                [end[0], end[1], end[2].max(safe_z)],
+                safe_z,
+                tool.plunge_rate_mm_min,
+            );
+        }
+        pass.segments = segments;
+        if let Some((code, reason)) = error {
+            checks.push(SafetyCheck {
+                level: "error".to_string(),
+                code: code.to_string(),
+                message: format!("{}: {reason}.", pass.label),
+            });
+        }
+    }
+    checks
 }
 
 pub fn generate_gcode_outputs(
@@ -40,166 +259,185 @@ pub fn generate_gcode_outputs(
     double_sided: bool,
     safe_z_mm: f64,
 ) -> Vec<GcodeOutput> {
-    let mut sides = vec!["top"];
-    if double_sided || toolpaths.iter().any(|p| p.side == "bottom") {
-        sides.push("bottom");
+    // A dead spindle would make the machine plunge cold tool into stock.
+    if toolpaths.iter().any(|p| p.spindle_rpm == 0) {
+        return Vec::new();
     }
+
+    let mut buckets: BTreeMap<(usize, String), Vec<&ToolpathPass>> = BTreeMap::new();
+    for pass in toolpaths {
+        buckets
+            .entry((pass.sheet_index, pass.side.clone()))
+            .or_default()
+            .push(pass);
+    }
+    let multi_sheet = summary.total_sheets > 1
+        || buckets
+            .keys()
+            .next()
+            .zip(buckets.keys().next_back())
+            .is_some_and(|(first, last)| first.0 != last.0);
     let clean_proj: String = project_name
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     let base_name = if clean_proj.is_empty() {
         "sket_cnc".to_string()
     } else {
         clean_proj
     };
+    let ext = match machine {
+        "mach3" => "tap",
+        "linuxcnc" => "ngc",
+        _ => "nc",
+    };
 
-    sides
+    let mut outputs: Vec<GcodeOutput> = buckets
         .into_iter()
-        .filter_map(|side| {
-            let side_passes: Vec<&ToolpathPass> =
-                toolpaths.iter().filter(|p| p.side == side).collect();
-            if side_passes.is_empty() {
+        .filter_map(|((sheet_index, side), mut passes)| {
+            if passes.is_empty() {
                 return None;
             }
-            let content = render_side(machine, &base_name, side, &side_passes, summary, safe_z_mm);
-            let ext = match machine {
-                "mach3" => "tap",
-                "linuxcnc" => "ngc",
-                _ => "nc",
-            };
-            let suffix = if side == "bottom" { "_sisi_bawah" } else { "_sisi_atas" };
-            let filename_hint = if double_sided {
-                format!("{base_name}{suffix}.{ext}")
+            passes.sort_by_key(|p| operation_rank(&p.operation));
+            let content = render_side(
+                machine,
+                &base_name,
+                sheet_index,
+                &side,
+                &passes,
+                summary,
+                safe_z_mm,
+            );
+            let sheet_suffix = if multi_sheet {
+                format!("_lembar{}", sheet_index + 1)
             } else {
-                format!("{base_name}.{ext}")
+                String::new()
+            };
+            let side_suffix = if double_sided || side == "bottom" {
+                if side == "bottom" {
+                    "_sisi_bawah"
+                } else {
+                    "_sisi_atas"
+                }
+            } else {
+                ""
             };
             Some(GcodeOutput {
-                side: side.to_string(),
-                filename_hint,
+                side: side.clone(),
+                filename_hint: format!("{base_name}{sheet_suffix}{side_suffix}.{ext}"),
                 machine: machine.to_string(),
                 line_count: content.lines().count(),
                 content,
             })
         })
-        .collect()
+        .collect();
+    outputs.sort_by_key(|o| if o.side == "bottom" { 1 } else { 0 });
+    outputs
 }
 
 fn render_side(
     machine: &str,
     project: &str,
+    sheet_index: usize,
     side: &str,
     passes: &[&ToolpathPass],
     summary: &CamSummary,
     safe_z_mm: f64,
 ) -> String {
-    let park_z = if safe_z_mm.is_finite() && safe_z_mm > 0.0 {
-        safe_z_mm.max(15.0)
-    } else {
-        15.0
-    };
-    let tool_change_z = if safe_z_mm.is_finite() && safe_z_mm > 0.0 {
+    let safe_z = if safe_z_mm.is_finite() && safe_z_mm > 0.0 {
         safe_z_mm
     } else {
-        15.0
+        5.0
     };
-    let mut out = String::with_capacity(8192);
-    let side_label = if side == "bottom" { "Sisi Bawah" } else { "Sisi Atas" };
-    let _ = writeln!(out, "({})", gcode_comment(&format!("Proyek: {project} - {side_label}")));
-    let _ = writeln!(out, "({})", gcode_comment(&format!("Dibuat oleh Sket CNC | Mesin: {machine}")));
-    let _ = writeln!(
-        out,
-        "({})",
-        gcode_comment(&format!(
-            "Perkiraan waktu total: {:.1} menit | Kedalaman Z terdalam: {:.2} mm",
-            summary.estimated_minutes, summary.min_z_mm
-        ))
-    );
+    let mut w = Writer {
+        out: String::with_capacity(8192),
+        line_no: 0,
+        xy: None,
+        z: None,
+        safe_z: coord(safe_z),
+    };
+    let side_label = if side == "bottom" {
+        "Sisi Bawah"
+    } else {
+        "Sisi Atas"
+    };
+    w.comment(&format!(
+        "Proyek: {project} | Lembar {} | {side_label}",
+        sheet_index + 1
+    ));
+    w.comment("Sket CNC - RESTART menandai awal operasi");
+    w.comment(&format!(
+        "Estimasi {:.1} menit | Z terdalam {:.2} mm | Segmen {}",
+        summary.estimated_minutes, summary.min_z_mm, summary.total_segments
+    ));
 
-    let _ = writeln!(out, "G21 G90 G17 G94 G54");
+    w.line("G21 G90 G17 G94 G54");
     match machine {
-        "mach3" => {
-            let _ = writeln!(out, "G40 G49 G80");
-        }
-        "linuxcnc" => {
-            let _ = writeln!(out, "G40 G49 G80 G64 P0.05");
-        }
-        _ => {
-            // GRBL: G20/G95/G55 left over from a previous job are now cleared.
-        }
+        "mach3" => w.line("G40 G49 G80 G91.1 G64"),
+        "linuxcnc" => w.line("G40 G49 G80 G64 P0.05"),
+        _ => w.line("G40 G49 G80"),
     }
-    let _ = writeln!(out, "G0 Z{:.3}", tool_change_z);
+    w.rapid_z(safe_z);
 
     let mut current_tool: Option<u32> = None;
     let mut current_rpm: u32 = 0;
-    let mut current_z: Option<f64> = None;
 
     for pass in passes {
-        let _ = writeln!(
-            out,
-            "({})",
-            gcode_comment(&format!("{} - {}", pass.label, pass.tool_name))
-        );
+        w.comment(&format!("{} - {}", pass.label, pass.tool_name));
+        let op_line = w.line_no + 2;
+        let line_prefix = if op_line <= 99_999 { 'N' } else { 'L' };
+        w.comment(&format!("RESTART {line_prefix}{op_line} {}", pass.label));
         if current_tool != Some(pass.tool_number) {
-            let _ = writeln!(out, "G0 Z{:.3}", tool_change_z);
-            let _ = writeln!(out, "M5");
+            w.rapid_z(safe_z.max(w.z.unwrap_or(safe_z)));
+            w.line("M5");
             match machine {
-                "mach3" => {
-                    let _ = writeln!(out, "T{} M6", pass.tool_number);
-                }
-                "linuxcnc" => {
-                    let _ = writeln!(out, "T{} M6 G43", pass.tool_number);
+                "mach3" | "linuxcnc" => {
+                    w.line(&format!("T{} M6", pass.tool_number));
+                    w.line(&format!("G43 H{}", pass.tool_number));
                 }
                 _ => {
-                    let _ = writeln!(
-                        out,
-                        "({})",
-                        gcode_comment(&format!("Ganti Mata Pisau T{}: {}", pass.tool_number, pass.tool_name))
-                    );
-                    // GRBL has no M6; pause so the operator can change the bit.
-                    let _ = writeln!(out, "M0");
+                    w.comment(&format!(
+                        "Ganti Mata Pisau T{}: {}",
+                        pass.tool_number, pass.tool_name
+                    ));
+                    w.line("M0");
                 }
             }
-            // M5 stopped the spindle, so the next pass must issue M3 again even
-            // when the RPM value did not change.
+            w.xy = None;
+            w.z = None;
+            w.rapid_z(safe_z);
             current_tool = Some(pass.tool_number);
             current_rpm = 0;
         }
         if current_rpm != pass.spindle_rpm {
-            let _ = writeln!(out, "M3 S{}", pass.spindle_rpm);
-            let _ = writeln!(out, "G4 P3");
+            w.rapid_z(safe_z.max(w.z.unwrap_or(safe_z)));
+            w.line(&format!("M3 S{}", pass.spindle_rpm));
+            w.line("G4 P3");
             current_rpm = pass.spindle_rpm;
         }
 
-        let mut last_pos: Option<[f64; 3]> = None;
         for seg in &pass.segments {
-            if last_pos.is_none()
-                || (last_pos.unwrap()[0] - seg.from[0]).abs() > 1e-4
-                || (last_pos.unwrap()[1] - seg.from[1]).abs() > 1e-4
-                || (last_pos.unwrap()[2] - seg.from[2]).abs() > 1e-4
-            {
-                emit_rapid(&mut out, seg.from, current_z);
-                current_z = Some(seg.from[2]);
-            }
+            w.travel(seg.from, seg.feed_mm_min);
             if seg.move_kind == "rapid" {
-                emit_rapid(&mut out, seg.to, current_z);
+                w.travel(seg.to, seg.feed_mm_min);
             } else {
-                let _ = writeln!(
-                    out,
-                    "G1 X{:.3} Y{:.3} Z{:.3} F{:.0}",
-                    seg.to[0], seg.to[1], seg.to[2], seg.feed_mm_min
-                );
+                w.cut(seg.to, seg.feed_mm_min);
             }
-            current_z = Some(seg.to[2]);
-            last_pos = Some(seg.to);
         }
     }
 
-    let _ = writeln!(out, "G0 Z{:.3}", park_z);
-    let _ = writeln!(out, "M5");
-    let _ = writeln!(out, "G0 X0.000 Y0.000");
-    let _ = writeln!(out, "M30");
-    out
+    w.rapid_z(safe_z.max(w.z.unwrap_or(safe_z)));
+    w.line("M5");
+    w.rapid_xy([0.0, 0.0]);
+    w.line("M9");
+    w.line("M30");
+    w.out
 }
 
 #[cfg(test)]
@@ -207,7 +445,26 @@ mod tests {
     use super::*;
     use crate::model::ToolpathSegment;
 
-    fn pass(label: &str, tool: &str, number: u32, rpm: u32, from: [f64; 3], to: [f64; 3]) -> ToolpathPass {
+    fn strip_n(content: &str) -> String {
+        content
+            .lines()
+            .map(|l| {
+                l.split_once(' ')
+                    .filter(|(prefix, _)| prefix.starts_with('N'))
+                    .map_or(l, |(_, rest)| rest)
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn pass(
+        label: &str,
+        tool: &str,
+        number: u32,
+        rpm: u32,
+        from: [f64; 3],
+        to: [f64; 3],
+    ) -> ToolpathPass {
         ToolpathPass {
             id: "p".to_string(),
             sheet_index: 0,
@@ -251,12 +508,18 @@ mod tests {
             [11.0, 21.0, -9.0],
         );
         let out = generate_gcode_outputs("grbl", "produk-TA", &[pass], &summary(), false, 5.0);
-        let g = &out[0].content;
+        let g = strip_n(&out[0].content);
         assert!(g.contains("Keruk Kantong rangka bawah 18mm [9.0mm] - Pisau Rata D6"));
         assert!(!g.contains("(9.0mm)"));
         assert!(g.chars().all(|c| c.is_ascii()));
-        for line in g.lines().filter(|l| l.starts_with('(') || l.starts_with('[')) {
-            assert!(line.starts_with('(') && line.ends_with(')'), "bad comment: {line}");
+        for line in g
+            .lines()
+            .filter(|l| l.starts_with('(') || l.starts_with('['))
+        {
+            assert!(
+                line.starts_with('(') && line.ends_with(')'),
+                "bad comment: {line}"
+            );
             assert_eq!(line.matches('(').count(), 1, "nested comment: {line}");
             assert_eq!(line.matches(')').count(), 1, "nested comment: {line}");
         }
@@ -273,14 +536,18 @@ mod tests {
             [544.170, 675.808, 0.5],
         );
         let out = generate_gcode_outputs("grbl", "produk-TA", &[pass], &summary(), false, 5.0);
-        let motion: Vec<&str> = out[0]
-            .content
+        let stripped = strip_n(&out[0].content);
+        let motion: Vec<&str> = stripped
             .lines()
             .filter(|l| l.starts_with("G0 ") || l.starts_with("G1 "))
             .collect();
         assert_eq!(motion[0], "G0 Z5.000");
         let first_xy = motion.iter().position(|l| l.contains(" X")).unwrap();
-        assert!(motion[..first_xy].iter().all(|l| !l.contains(" X") && !l.contains(" Y")));
+        assert!(
+            motion[..first_xy]
+                .iter()
+                .all(|l| !l.contains(" X") && !l.contains(" Y"))
+        );
         assert!(!motion[first_xy].contains('Z'));
     }
 
@@ -288,12 +555,35 @@ mod tests {
     fn preamble_and_footer_are_machine_safe() {
         let pass = pass("A", "Pisau 6", 2, 15000, [0.0, 0.0, 5.0], [1.0, 0.0, -18.0]);
         for machine in ["grbl", "mach3", "linuxcnc"] {
-            let out = generate_gcode_outputs(machine, "produk-TA", &[pass.clone()], &summary(), false, 25.0);
-            let g = &out[0].content;
+            let out = generate_gcode_outputs(
+                machine,
+                "produk-TA",
+                &[pass.clone()],
+                &summary(),
+                false,
+                25.0,
+            );
+            let g = strip_n(&out[0].content);
             assert!(g.contains("G21 G90 G17 G94 G54"), "{machine}: {g}");
-            assert!(g.lines().all(|l| l.len() <= 80), "{machine}: line too long");
-            assert!(g.lines().any(|l| l == "G0 Z25.000"), "{machine}: safe Z ignored");
-            assert!(g.trim_end().ends_with("M30"), "{machine}: wrong program end");
+            assert!(
+                out[0].content.lines().all(|l| l.len() <= 78),
+                "{machine}: line too long"
+            );
+            assert!(
+                g.lines().any(|l| l == "G0 Z25.000"),
+                "{machine}: safe Z ignored"
+            );
+            assert!(
+                g.trim_end().ends_with("M30"),
+                "{machine}: wrong program end"
+            );
+            if machine == "mach3" {
+                assert!(g.contains("G91.1") && g.contains("G64") && g.contains("G43 H2"));
+            }
+            if machine == "linuxcnc" {
+                assert!(g.contains("G43 H2"));
+                assert!(!g.contains("G53"), "machine origin is not configured");
+            }
         }
     }
 
@@ -304,8 +594,11 @@ mod tests {
             pass("B", "Pisau V", 4, 15000, [2.0, 0.0, 5.0], [3.0, 0.0, -1.0]),
         ];
         let out = generate_gcode_outputs("grbl", "produk-TA", &passes, &summary(), false, 10.0);
-        let g = &out[0].content;
-        assert!(g.contains("G0 Z10.000\nM5"), "no retract before tool change");
+        let g = strip_n(&out[0].content);
+        assert!(
+            g.contains("G0 Z10.000\nM5"),
+            "no retract before tool change"
+        );
         assert!(g.contains("M0"), "GRBL tool change must pause");
         assert_eq!(g.matches("M3 S15000").count(), 2);
     }
@@ -317,10 +610,63 @@ mod tests {
             pass("B", "Pisau 6", 4, 15000, [2.0, 0.0, 5.0], [3.0, 0.0, -1.0]),
         ];
         let out = generate_gcode_outputs("grbl", "produk-TA", &passes, &summary(), false, 5.0);
-        let g = &out[0].content;
+        let g = strip_n(&out[0].content);
         assert_eq!(g.matches("M3 S15000").count(), 2);
         assert!(g.matches("M5").count() >= 2);
         assert!(g.contains("(Ganti Mata Pisau T4: Pisau 6)"));
         assert!(g.contains("G4 P3"));
+    }
+
+    #[test]
+    fn multi_sheet_gets_separate_files_and_profile_outside_last() {
+        let mut a = pass(
+            "Pocket",
+            "Pisau 6",
+            2,
+            15000,
+            [0.0, 0.0, 5.0],
+            [1.0, 0.0, -1.0],
+        );
+        a.sheet_index = 0;
+        let mut profile = pass(
+            "Profile",
+            "Pisau 6",
+            2,
+            15000,
+            [2.0, 0.0, 5.0],
+            [3.0, 0.0, -1.0],
+        );
+        profile.operation = "profile_outside".to_string();
+        profile.sheet_index = 0;
+        let mut b = pass(
+            "Sheet2",
+            "Pisau 6",
+            2,
+            15000,
+            [0.0, 0.0, 5.0],
+            [1.0, 0.0, -1.0],
+        );
+        b.sheet_index = 1;
+        let out =
+            generate_gcode_outputs("grbl", "projek", &[profile, a, b], &summary(), false, 5.0);
+        assert_eq!(out.len(), 2, "multi-sheet harus 2 file .nc");
+        assert!(out.iter().all(|o| o.filename_hint.contains("lembar")));
+        let g = strip_n(&out[0].content);
+        let cut = g.find("G1 X1.000").unwrap();
+        let prof = g.find("(Profile - Pisau").unwrap();
+        assert!(prof > cut, "profile_outside harus terakhir");
+    }
+
+    #[test]
+    fn zero_rpm_and_zero_length_rapid_are_absent() {
+        let mut bad = pass("A", "Pisau 6", 2, 15000, [0.0, 0.0, 5.0], [1.0, 0.0, -1.0]);
+        bad.spindle_rpm = 0;
+        assert!(generate_gcode_outputs("grbl", "p", &[bad], &summary(), false, 5.0).is_empty());
+        let mut p = pass("A", "Pisau 6", 2, 15000, [0.0, 0.0, 5.0], [0.0, 0.0, -1.0]);
+        p.segments[0].move_kind = "rapid".to_string();
+        let content = &generate_gcode_outputs("grbl", "p", &[p], &summary(), false, 5.0)[0].content;
+        let g = strip_n(content);
+        assert!(!g.contains("G0 X0.000 Y0.000 Z"));
+        assert!(content.contains("N10 "), "nomor baris wajib ada");
     }
 }
