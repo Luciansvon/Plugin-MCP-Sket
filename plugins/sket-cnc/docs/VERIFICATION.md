@@ -2,6 +2,15 @@
 
 Catatan bukti uji untuk pengaya **Sket CNC** (`sket_cnc` v0.1.0). Semua pemeriksaan berikut dijalankan secara lokal di luar SketchUp Desktop.
 
+## Perbaikan Tata papan sesudah muat ulang
+
+**13 Desember 2026.** SketchUp 2027 memuat ulang modul Ruby dengan definisi Job lama sehingga konstruksi job menolak parameter `response_path`. Pengujian awal yang hanya memanggil status dan katalog tidak menangkap masalah ini. Sekarang kelas job lama diperbarui saat reload, respons job lama tetap dapat dibaca dan objek job dibuat sebelum proses dimulai.
+
+- Pemindaian memakai batas sisi seberang jika sisi atas memendek akibat lantai coakan ujung dan luas proyeksinya cocok. Sudut terbuka tidak diberi relief internal tambahan. Lantai cembung yang seluruh titiknya berada di tepi disesuaikan dengan profil luar setelah relief. Hasil tetap diperiksa terhadap batas akhir.
+- Uji pada seleksi asli melalui MCP di SketchUp 27.0.277 memindai dan menata 20 papan tanpa sisa. Lembar 1220 x 2440 mm, jarak 8 mm, margin 10 mm, dogbone 6 mm. Tiga kelompok stok terpisah berisi 16 papan 18 mm, dua papan 18,002 mm dan dua papan 9,001 mm. Tidak ada pembulatan untuk menggabungkan stok.
+- Jalur asinkron panel dari dispatch sampai pembacaan dua potong respons diuji di host Ruby tiruan dengan data pemindaian yang sama dan worker dari RBZ. Pengujian juga mencakup 94 tes Rust release, 42 tes Ruby dengan worker, 14 tes I/O, T1 sampai T10 dan 26 regresi. Bukti lokal di `artifacts/audit-1000/hotfix/`.
+- SHA-256 paket uji `5d8d0b310ae2eca0fd86189b952587aa21acdbcf9957db18f5c5e9c17a6a0f90`. Semua 22 berkas terpasang diverifikasi. Uji ini tidak mencakup klik pada HtmlDialog native, CAM proyek asli, ekspor mesin atau pemotongan fisik.
+
 ## Kandidat uji dari audit 5379c5c
 
 **Status 12 Desember 2026. Tahan produksi.** [Rencana terpadu](../../../docs/superpowers/plans/2026-12-12-sket-cnc-5379c5c-audit-terpadu.md) memetakan 199 ID dari dua versi. Hasil di sini hanya mencakup kasus yang dijalankan. Bukti lokal ada di `plugins/sket-cnc/artifacts/audit-1000/` dan tidak disertakan dalam Git.
@@ -75,7 +84,7 @@ Paket Windows x64 sudah lolos pengujian lokal untuk instalasi uji. Rilis produks
 | --- | --- |
 | Unit test Rust `--release --locked` | 57 lulus, 0 gagal |
 | Ruby pada salinan instalasi dengan worker Windows | 31 tes, 203 asersi, 0 gagal, 0 dilewati. Roundtrip worker sinkron serta CAM panel asinkron dengan transfer bertahap lulus. |
-| Panel Chromium | 1040×720 dan 420×520 lulus. Rust/JS diuji terhadap geometri 11 profil mata pisau. WebGL memakai rumus kernel yang sama. |
+| Panel Chromium | 1040Ã—720 dan 420Ã—520 lulus. Rust/JS diuji terhadap geometri 11 profil mata pisau. WebGL memakai rumus kernel yang sama. |
 | Smoke biner rilis | 10 skenario audit dibuat ulang dengan data sintetis. T5 juga menguji stok 12 mm. T7 memeriksa Mach3 dan LinuxCNC. T8 menolak kuantitas nol serta kedalaman potong dan laju ekstrem sebelum ekspor. |
 | Paket dan audit repositori | 6 tes packaging lulus. Dua build RBZ menghasilkan hash yang sama dengan 21 anggota terverifikasi. Audit bersama B.I.M.A-DEV-INFRA pada pin `07ab3086` menghasilkan 0 temuan. |
 
@@ -87,7 +96,7 @@ Sesi pengulangan terhenti saat build RBZ Ecodraft. Build dilanjutkan dari Ecodra
 
 Pada fixture T1, jarak antarjalur tengah pahat D6 minimal 6,5 mm dan sisi luar pisau tetap berada di dalam lembar. Untuk menjaga jarak tersebut, CAM dapat memakai celah dan margin efektif lebih besar sesuai diameter pisau. T4 menghasilkan dua program untuk dua lembar. T5 memakai flip `Y`, mengerjakan lubang tembus di sisi atas, lalu menyelesaikan potong keliling di sisi bawah. T9 menghasilkan 10 program unik untuk 100 part pada 10 lembar. T10 menghasilkan lintasan kasar dan perapian dari 9.800 segitiga.
 
-Eksportir memakai tinggi aman dalam koordinat kerja `G54`, menghapus offset sementara lewat `G92.1`, dan memakai `G61` untuk perpindahan cepat. Perintah parkir `G53` perlu koordinat mesin target yang diketahui. Penanda `RESTART` menunjukkan lokasi operasi dalam program. Pemulihan setelah gangguan memerlukan pemeriksaan posisi, offset, dan status pengendali. [Manual LinuxCNC tentang sistem koordinat](https://linuxcnc.org/docs/html/gcode/coordinates.html) · [Referensi Mach3Mill](https://www.machsupport.com/ftp/Docs/Mach3Mill_1.84.pdf)
+Eksportir memakai tinggi aman dalam koordinat kerja `G54`, menghapus offset sementara lewat `G92.1`, dan memakai `G61` untuk perpindahan cepat. Perintah parkir `G53` perlu koordinat mesin target yang diketahui. Penanda `RESTART` menunjukkan lokasi operasi dalam program. Pemulihan setelah gangguan memerlukan pemeriksaan posisi, offset, dan status pengendali. [Manual LinuxCNC tentang sistem koordinat](https://linuxcnc.org/docs/html/gcode/coordinates.html) Â· [Referensi Mach3Mill](https://www.machsupport.com/ftp/Docs/Mach3Mill_1.84.pdf)
 
 `produk-TAa.nc` yang tersedia adalah keluaran lama. Regenerasi produksi masih memerlukan input CAM asli dan `sket_cnc_independent_sim.py` dari audit. Smoke lokal memeriksa keluaran biner untuk fixture sintetis. Pengukuran kecepatan potong dan beban serpih pada 85 kombinasi alat dan material memerlukan data mata pisau dan pengendali bengkel.
 
@@ -105,7 +114,7 @@ Uji biner tambahan membuktikan pin registrasi stok 12 mm dibuat sedalam 14 mm, s
    - Perintah: `ruby plugins/sket-cnc/tests/test_sket_cnc.rb`
    - Hasil: **17 lulus, 108 asersi, 0 gagal, 0 error, 1 dilewati** (uji roundtrip biner dilewati saat dijalankan langsung dari `src/` sebelum pemasangan biner ke folder terpasang).
 
-3. **Uji Langsung Ruby → Biner Rust Terpasang (Fase 1–4, 3 Pengendali Mesin)**:
+3. **Uji Langsung Ruby â†’ Biner Rust Terpasang (Fase 1â€“4, 3 Pengendali Mesin)**:
    - Pemasangan terisolasi via `python plugins/sket-cnc/scripts/install_local.py --target <temp>` lalu pemanggilan langsung `Backend.run_sync` untuk `grbl`, `mach3`, dan `linuxcnc`:
    - Hasil aktual: `ops=8`, `est=102.8m`, `files=2` (sisi atas & bawah), `pins=3`, `dxf_bytes=2033`, `sim_removed=1.8%`.
 

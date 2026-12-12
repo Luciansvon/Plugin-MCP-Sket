@@ -51,6 +51,27 @@ class ScannerRegressionTest < Minitest::Test
     assert original.valid?
   end
 
+  def test_rebated_ends_do_not_shorten_stock_or_hide_holes
+    model = Sketchup::Model.new
+    group = model.entities.add_group
+    face = lambda do |points, z, direction, holes = []|
+      project = ->(ring) { ring.map { |x, y| [x / 25.4, y / 25.4, z / 25.4] } }
+      group.entities.add(Sketchup::Face.new(normal: [0, 0, direction], outer_pts: project.call(points),
+        inner_loops: holes.map { |h| project.call(h) }))
+    end
+    shape = [[10, 0], [90, 0], [90, 5], [100, 5], [100, 25], [90, 25],
+             [90, 30], [10, 30], [10, 25], [0, 25], [0, 5], [10, 5]]
+    face.call([[10, 0], [90, 0], [90, 30], [10, 30]], 18, 1)
+    face.call(shape, 0, -1, [[[2, 10], [8, 10], [8, 20], [2, 20]]])
+    face.call([[0, 5], [10, 5], [10, 25], [0, 25]], 9, 1)
+    face.call([[90, 5], [100, 5], [100, 25], [90, 25]], 9, 1)
+    model.selection = Sketchup::Selection.new([group])
+    part = BimaPlugin_sket_cnc::ModelScanner.scan(model, scope: 'selection')['parts'].fetch(0)
+    assert_equal shape, part['outline']
+    assert_equal ['top', 'top'], part['pockets'].map { |f| f['side'] }
+    assert_equal 1, part['through_holes'].size
+  end
+
   def test_coplanar_boundary_preserves_reentrant_notch
     rings = [
       [[0, 0], [50, 0], [50, 30], [20, 30], [0, 30]],

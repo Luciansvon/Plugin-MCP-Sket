@@ -28,6 +28,9 @@ module BimaPlugin_sket_cnc
       end
     end
 
+    # SketchUp reloads this module in place. Keep a compatible class, but
+    # replace the pre-response_path schema for newly started jobs.
+    remove_const(:Job) if const_defined?(:Job, false) && !Job.members.include?(:response_path)
     unless const_defined?(:Job, false)
       Job = Struct.new(:id, :owner, :directory, :response_path, :pid, :deadline, :state, :stop_reason, :detail,
                        keyword_init: true)
@@ -133,10 +136,12 @@ module BimaPlugin_sket_cnc
         File.binwrite(program, image)
         File.binwrite(input, request)
         response_path = File.join(directory, "response.json.#{SecureRandom.hex(8)}.tmp")
+        job = Job.new(id: job_id, owner: owner, directory: directory, response_path: response_path,
+                      deadline: now + TIMEOUT_SECONDS, state: 'running')
         pid = Process.spawn([program, program], input, response_path, chdir: directory,
                             in: File::NULL, out: File::NULL, err: File::NULL, close_others: true)
-        @job = Job.new(id: job_id, owner: owner, directory: directory, response_path: response_path, pid: pid,
-                       deadline: now + TIMEOUT_SECONDS, state: 'running')
+        job.pid = pid
+        @job = job
         ensure_timer
         status_of(@job)
       end
@@ -300,7 +305,9 @@ module BimaPlugin_sket_cnc
     end
 
     def apply_response!
-      raw = read_response_file(@job.response_path || File.join(@job.directory, 'response.json'))
+      # A running job from before reload still writes to the legacy filename.
+      path = @job.response_path if @job.respond_to?(:response_path)
+      raw = read_response_file(path || File.join(@job.directory, 'response.json'))
       response = JSON.parse(raw)
       if response.is_a?(Hash) && response['schema_version'] == SCHEMA_VERSION && response['job_id'] == @job.id
         if response['state'] == 'succeeded' && response['result'].is_a?(Hash)

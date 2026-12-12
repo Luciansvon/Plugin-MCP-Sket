@@ -319,6 +319,27 @@ module BimaPlugin_sket_cnc
         primary_side = local_normals.fetch(primary_faces.first.object_id)[thick_axis] * direction >= 0 ? 'top' : 'bottom'
         outline_rings = primary_faces.map { |face| face.outer_loop.vertices.map { |v| proj2.call(v.position.to_a) } }
         outline = joined_boundary(outline_rings)
+        # A rebate can remove both ends from the top face. Use the actual
+        # opposite boundary only when it accounts for the complete stock
+        # and the added area matches the projected rebate floors.
+        bounds = ring_bounds(outline)
+        full = [0.0, width_mm, 0.0, height_mm]
+        covers = ->(box) { box.zip(full).all? { |v, expected| (v - expected).abs <= 0.01 } }
+        unless covers.call(bounds)
+          opposite = boundary_faces - primary_faces
+          if opposite.any?
+            other = joined_boundary(opposite.map { |f| f.outer_loop.vertices.map { |v| proj2.call(v.position.to_a) } })
+            extensions = intermediate.select do |floor|
+              x0, x1, y0, y1 = ring_bounds(floor[:ring])
+              x1 <= bounds[0] || x0 >= bounds[1] || y1 <= bounds[2] || y0 >= bounds[3]
+            end
+            area = polygon_area(outline).abs + extensions.sum { |floor| polygon_area(floor[:ring]).abs }
+            if extensions.any? && covers.call(ring_bounds(other)) && (polygon_area(other).abs - area).abs < 0.01
+              outline = other
+              primary_faces = opposite
+            end
+          end
+        end
         seen_loops = {}
         primary_faces.each do |primary_face|
           primary_face.loops.each do |lp|

@@ -35,6 +35,79 @@ pub fn apply_corner_reliefs(
     tool_diameter_mm: f64,
     is_internal_cutout: bool,
 ) -> (Vec<[f64; 2]>, usize) {
+    relieve_corners(poly, mode, tool_diameter_mm, is_internal_cutout, &[])
+}
+
+fn on_boundary(p: [f64; 2], outline: &[[f64; 2]]) -> bool {
+    outline
+        .iter()
+        .zip(outline.iter().cycle().skip(1))
+        .any(|(a, b)| {
+            let dx = b[0] - a[0];
+            let dy = b[1] - a[1];
+            let length = dx * dx + dy * dy;
+            if length <= 1e-16 {
+                return false;
+            }
+            let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length).clamp(0., 1.);
+            (p[0] - a[0] - t * dx).hypot(p[1] - a[1] - t * dy) <= 1e-7
+        })
+}
+
+// An end rebate can share several edges with the perimeter. An exterior
+// relief removes part of its floor. Intersect the relieved outline with
+// the original convex floor, never adding material outside that floor.
+// Disconnected or otherwise invalid intersections fail validation below.
+fn clip_open_floor(outline: &[[f64; 2]], floor: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    let mut clipped = outline.to_vec();
+    for (a, b) in floor.iter().zip(floor.iter().cycle().skip(1)) {
+        let side = |p: [f64; 2]| (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+        if floor.iter().any(|&p| side(p) < -1e-8) {
+            return Vec::new();
+        }
+        let input = std::mem::take(&mut clipped);
+        for (&u, &v) in input.iter().zip(input.iter().cycle().skip(1)) {
+            let (du, dv) = (side(u), side(v));
+            if (du >= 0.) != (dv >= 0.) {
+                let t = du / (du - dv);
+                clipped.push([u[0] + t * (v[0] - u[0]), u[1] + t * (v[1] - u[1])]);
+            }
+            if dv >= 0. {
+                clipped.push(v);
+            }
+        }
+    }
+    // Clipping an exterior step exactly on a half-plane can leave a
+    // zero-area reversal along that plane. Collapse only runs on the same
+    // clipping line, never a bend on the original outline.
+    for (a, b) in floor.iter().zip(floor.iter().cycle().skip(1)) {
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        let on_line =
+            |p: [f64; 2]| (dx * (p[1] - a[1]) - dy * (p[0] - a[0])).abs() <= 1e-9 * dx.hypot(dy);
+        let n = clipped.len();
+        if n < 3 {
+            return Vec::new();
+        }
+        clipped = (0..n)
+            .filter(|&i| {
+                ![clipped[(i + n - 1) % n], clipped[i], clipped[(i + 1) % n]]
+                    .into_iter()
+                    .all(on_line)
+            })
+            .map(|i| clipped[i])
+            .collect();
+    }
+    clean_polygon(&clipped)
+}
+
+fn relieve_corners(
+    poly: &[[f64; 2]],
+    mode: &str,
+    tool_diameter_mm: f64,
+    is_internal_cutout: bool,
+    stock: &[[f64; 2]],
+) -> (Vec<[f64; 2]>, usize) {
     let ccw = ensure_ccw(poly);
     let n = ccw.len();
     if n < 4 || mode == "none" || tool_diameter_mm <= 0.0 {
@@ -70,7 +143,9 @@ pub fn apply_corner_reliefs(
             cross < -0.85 && dot.abs() < 0.35
         };
 
-        if !target_corner {
+        // No enclosed corner exists where a pocket opens onto the stock
+        // edge. Only relieve closed corners. Validate the final sweep below.
+        if !target_corner || (!stock.is_empty() && on_boundary(curr, stock)) {
             out.push(curr);
             continue;
         }
@@ -201,13 +276,28 @@ fn shift_instance_to_origin(
         })
         .collect();
 
+    let final_outline = translate_poly(&outline_relieved, -o_min[0], -o_min[1]);
     let pockets: Vec<PocketFeature> = part
         .pockets
         .iter()
         .map(|pk| {
-            let shifted = translate_poly(&ensure_ccw(&pk.points), final_dx, final_dy);
-            let (rel, add) =
-                apply_corner_reliefs(&shifted, &relief.mode, relief.tool_diameter_mm, true);
+            let (raw, add) = relieve_corners(
+                &pk.points,
+                &relief.mode,
+                relief.tool_diameter_mm,
+                true,
+                &part.outline,
+            );
+            let mut rel = translate_poly(&raw, final_dx, final_dy);
+            if relief.mode != "none"
+                && add == 0
+                && (3..=32).contains(&rel.len())
+                && pk.points.iter().all(|&v| on_boundary(v, &part.outline))
+                && crate::validation::ring_inside(&part.outline, &pk.points)
+                && !crate::validation::ring_inside(&final_outline, &rel)
+            {
+                rel = clip_open_floor(&final_outline, &rel);
+            }
             reliefs_added += add;
             PocketFeature {
                 points: rel,
@@ -247,7 +337,6 @@ fn shift_instance_to_origin(
         })
         .collect();
 
-    let final_outline = translate_poly(&outline_relieved, -o_min[0], -o_min[1]);
     if relief.mode != "none"
         && through_holes
             .iter()
@@ -1277,5 +1366,72 @@ mod audit_tests {
         );
         let (lo, hi) = bbox_2d(&q.outline);
         assert!((hi[0] - lo[0]).min(hi[1] - lo[1]) < 35.);
+    }
+
+    #[test]
+    fn dogbone_does_not_expand_a_pocket_through_an_open_edge() {
+        let p: PartSpec = serde_json::from_str(
+            r#"{"id":"edge","name":"rail","thickness_mm":18,
+            "outline":[[0,0],[100,0],[100,60],[0,60]],
+            "pockets":[{"points":[[20,0],[80,0],[80,40],[20,40]],"depth_mm":9}]}"#,
+        )
+        .unwrap();
+        let cfg = CornerReliefConfig {
+            mode: "dogbone".into(),
+            tool_diameter_mm: 6.,
+        };
+        let inst = shift_instance_to_origin(&p, &cfg, 1).unwrap();
+        assert_eq!(inst.reliefs_added, 2);
+        assert!(crate::validation::ring_inside(
+            &inst.outline,
+            &inst.pockets[0].points
+        ));
+    }
+
+    #[test]
+    fn open_rebate_keeps_exterior_relief_and_stock_limits() {
+        let mut p: PartSpec = serde_json::from_str(
+            r#"{"id":"rail","name":"rail","thickness_mm":18,
+            "outline":[[0,10],[61,10],[61,0],[180,0],[180,60],[61,60],[61,50],[0,50]],
+            "pockets":[{"points":[[61,10],[0,10],[0,50],[61,50]],"depth_mm":9}]}"#,
+        )
+        .unwrap();
+        let cfg = CornerReliefConfig {
+            mode: "dogbone".into(),
+            tool_diameter_mm: 6.,
+        };
+        let inst = shift_instance_to_origin(&p, &cfg, 1).unwrap();
+        assert_eq!(inst.reliefs_added, 2);
+        let floor = &inst.pockets[0].points;
+        assert!(signed_area(floor) > 2400. && signed_area(floor) < 2440.);
+        assert!(crate::validation::ring_inside(&inst.outline, floor));
+        assert!(crate::validation::ring_inside(&p.pockets[0].points, floor));
+        p.pockets[0].points[1][0] = -1.;
+        assert!(shift_instance_to_origin(&p, &cfg, 1).is_err());
+    }
+
+    #[test]
+    fn rebates_work_at_both_ends_in_either_winding() {
+        let mut p: PartSpec = serde_json::from_str(r#"{"id":"test","name":"test","thickness_mm":18,
+        "outline":[[61,0],[61,10],[0,10],[0,50],[61,50],[61,60],[511,60],[511,50],[572,50],[572,10],[511,10],[511,0]],
+        "pockets":[{"points":[[61,10],[61,50],[0,50],[0,10]],"depth_mm":9,"side":"bottom","kind":"pocket"},
+        {"points":[[511,50],[511,10],[572,10],[572,50]],"depth_mm":9,"side":"bottom","kind":"pocket"}]}"#).unwrap();
+        let cfg = CornerReliefConfig {
+            mode: "dogbone".into(),
+            tool_diameter_mm: 6.,
+        };
+        for _ in 0..2 {
+            let inst = shift_instance_to_origin(&p, &cfg, 1).unwrap();
+            assert_eq!(inst.reliefs_added, 4);
+            assert_eq!(inst.pockets.len(), 2);
+            for pk in &inst.pockets {
+                assert!(signed_area(&pk.points) > 2400. && signed_area(&pk.points) < 2440.);
+                assert!(crate::validation::ring_inside(&inst.outline, &pk.points));
+            }
+            p.outline.reverse();
+            for pk in &mut p.pockets {
+                pk.points.reverse();
+            }
+        }
     }
 }

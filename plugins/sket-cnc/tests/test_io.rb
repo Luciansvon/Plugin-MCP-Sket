@@ -20,6 +20,29 @@ class SketCncIoTest < Minitest::Test
     Backend.instance_variable_set(:@cleanup_attempts, {})
   end
 
+  def test_hot_reload_upgrades_old_job_and_keeps_prior_response_readable
+    previous = Backend.send(:remove_const, :Job)
+    legacy = Struct.new(:id, :owner, :directory, :pid, :deadline, :state, :stop_reason, :detail, keyword_init: true)
+    Backend.const_set(:Job, legacy)
+    Dir.mktmpdir do |dir|
+      job = legacy.new(id: 'old', owner: 'panel', directory: dir, pid: 123, state: 'running')
+      Backend.instance_variable_set(:@job, job)
+      File.binwrite(File.join(dir, 'response.json'), JSON.generate(schema_version: 1, job_id: 'old',
+                                                                state: 'succeeded', result: { ok: true }))
+      load File.expand_path('../src/sket_cnc/backend.rb', __dir__)
+      assert_equal 'new.tmp', Backend::Job.new(response_path: 'new.tmp').response_path
+      Backend.apply_response!
+      assert_equal 'succeeded', job.state
+      assert_equal({ 'ok' => true }, job.detail)
+      upgraded = Backend::Job
+      load File.expand_path('../src/sket_cnc/backend.rb', __dir__)
+      assert_same upgraded, Backend::Job
+    end
+  ensure
+    Backend.send(:remove_const, :Job) if Backend.const_defined?(:Job, false)
+    Backend.const_set(:Job, previous)
+  end
+
   def test_empty_and_nil_size_response_fail_cleanly
     Dir.mktmpdir('sket-cnc-response-') do |dir|
       path = File.join(dir, 'empty.json')
@@ -230,7 +253,7 @@ class SketCncIoTest < Minitest::Test
 
   def test_dxf_byte_count_uses_encoded_utf8_bytes
     Dir.mktmpdir('sket-cnc-dxf-') do |dir|
-      result = Exporter.export_dxf(path: File.join(dir, 'part.dxf'), dxf_content: "0\nØ\n")
+      result = Exporter.export_dxf(path: File.join(dir, 'part.dxf'), dxf_content: "0\nÃ˜\n")
       assert_equal File.binread(result['path']).bytesize, result['bytes']
     end
   end
