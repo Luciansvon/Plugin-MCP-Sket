@@ -5,28 +5,87 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 from pathlib import Path
+from typing import Mapping
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_ID = "sket_cnc"
 LOADER = f"{PLUGIN_ID}.rb"
 TARGET = "x86_64-pc-windows-msvc"
 SOURCE_TYPES = {".rb", ".html", ".css", ".js", ".json", ".png", ".svg", ".jpg", ".jpeg", ".webp", ".woff2"}
+PE_MACHINE_AMD64 = 0x8664
+PE_MAGIC_PE32_PLUS = 0x020B
+MAX_WORKER_BYTES = 16 * 1024 * 1024
+
+
+def _cargo_build_environment(crate: Path, base_env: Mapping[str, str] | None = None) -> tuple[dict[str, str], list[str]]:
+    environment = dict(os.environ if base_env is None else base_env)
+    absolute = crate.resolve()
+    prefixes = dict.fromkeys(
+        (str(absolute), absolute.as_posix(), "native/backend", "./native/backend", ".\\native\\backend")
+    )
+    remap_args = [argument for prefix in prefixes for argument in ("--remap-path-prefix", f"{prefix}=.")]
+
+    if "CARGO_ENCODED_RUSTFLAGS" in environment:
+        encoded_flags = environment["CARGO_ENCODED_RUSTFLAGS"]
+        flags = encoded_flags.split("\x1f") if encoded_flags else []
+    elif "CARGO_BUILD_RUSTFLAGS" in environment:
+        flags = environment["CARGO_BUILD_RUSTFLAGS"].split()
+    elif "RUSTFLAGS" in environment:
+        flags = environment["RUSTFLAGS"].split()
+    else:
+        config = f"target.{TARGET}.rustflags={json.dumps(remap_args)}"
+        return environment, ["--config", config]
+
+    flags.extend(remap_args)
+    environment["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
+    environment.pop("CARGO_BUILD_RUSTFLAGS", None)
+    environment.pop("RUSTFLAGS", None)
+    return environment, []
+
+
+def _validate_windows_x64_pe32_plus(image: bytes) -> None:
+    if len(image) < 0x40 or image[:2] != b"MZ":
+        raise ValueError("Worker tidak memiliki header DOS PE yang valid.")
+
+    pe_offset = struct.unpack_from("<I", image, 0x3C)[0]
+    if (
+        pe_offset < 0x40
+        or pe_offset > len(image) - 26
+        or image[pe_offset : pe_offset + 4] != b"PE\0\0"
+    ):
+        raise ValueError("Worker tidak memiliki header PE yang lengkap.")
+
+    machine = struct.unpack_from("<H", image, pe_offset + 4)[0]
+    optional_header_size = struct.unpack_from("<H", image, pe_offset + 20)[0]
+    optional_header = pe_offset + 24
+    if machine != PE_MACHINE_AMD64:
+        raise ValueError("Worker harus berarsitektur Windows x64 (PE machine 0x8664).")
+    if optional_header_size < 2 or optional_header + optional_header_size > len(image):
+        raise ValueError("Optional header worker PE tidak lengkap.")
+    magic = struct.unpack_from("<H", image, optional_header)[0]
+    if magic != PE_MAGIC_PE32_PLUS:
+        raise ValueError("Worker harus memakai format PE32+ (0x020B).")
 
 
 def worker_bytes() -> bytes:
     crate = ROOT / "native" / "backend"
     target_dir = crate / "target"
+    environment, rustflags_options = _cargo_build_environment(crate)
     subprocess.run(
         ["cargo", "build", "--locked", "--release", "--manifest-path", str(crate / "Cargo.toml"),
-         "--target-dir", str(target_dir), "--target", TARGET],
+         "--target-dir", str(target_dir), "--target", TARGET, *rustflags_options],
         check=True,
+        cwd=ROOT,
+        env=environment,
     )
     binary = target_dir / TARGET / "release" / "sketchup_plugin_backend.exe"
     image = binary.read_bytes()
-    if not image.startswith(b"MZ") or len(image) > 16 * 1024 * 1024:
+    if len(image) > MAX_WORKER_BYTES:
         raise ValueError(f"Worker Windows x64 tidak valid: {binary}")
+    _validate_windows_x64_pe32_plus(image)
     return image
 
 

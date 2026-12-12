@@ -17,16 +17,19 @@ def build(output: Path, members: dict[str, bytes]) -> str:
     with NamedTemporaryFile(dir=output.parent, prefix=".pack-", delete=False) as handle:
         staging = Path(handle.name)
     try:
+        ordered_names = sorted(members)
         with ZipFile(staging, "w") as archive:
-            for name, data in members.items():
+            for name in ordered_names:
+                data = members[name]
                 entry = ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
                 entry.create_system = 3
                 entry.external_attr = 0o100644 << 16
                 archive.writestr(entry, data, compress_type=ZIP_DEFLATED, compresslevel=9)
         with ZipFile(staging) as archive:
-            if archive.namelist() != list(members) or archive.testzip() is not None:
+            if archive.namelist() != ordered_names or archive.testzip() is not None:
                 raise ValueError("Manifest atau CRC paket berbeda.")
-            for name, data in members.items():
+            for name in ordered_names:
+                data = members[name]
                 if archive.read(name) != data:
                     raise ValueError(f"Isi paket berbeda dari sumber: {name}")
         digest = hashlib.sha256(staging.read_bytes()).hexdigest()
