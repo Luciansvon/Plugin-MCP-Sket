@@ -460,7 +460,7 @@ pub fn nest_parts(
     let mut instances = Vec::new();
     let mut total_reliefs = 0usize;
     for part in parts {
-        let qty = part.qty.clamp(1, 500);
+        let qty = part.qty.min(500);
         for idx in 1..=qty {
             let inst = shift_instance_to_origin(part, relief, idx)?;
             total_reliefs += inst.reliefs_added;
@@ -621,6 +621,14 @@ pub fn run_nest_and_dxf(
     sheet: &SheetConfig,
     relief: &CornerReliefConfig,
 ) -> Result<NestAndDxfResult, JobError> {
+    if parts.len() > 200
+        || parts.iter().try_fold(0usize, |sum, p| sum.checked_add(p.qty)) > Some(500)
+    {
+        return Err(JobError {
+            code: "invalid_parameter",
+            message: "Jumlah part atau total instans terlalu banyak.",
+        });
+    }
     let (sheets, unplaced, relief_points_added) = nest_parts(parts, sheet, relief)?;
     let avg_eff = if sheets.is_empty() {
         0.0

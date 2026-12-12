@@ -11,7 +11,8 @@ mod sim_engine;
 
 use geom2d::dist3;
 use model::{
-    Bounds, CamSummary, Command, GenerateCamResult, JobError, Outcome, Request, Response,
+    Bounds, CamSummary, Command, GenerateCamResult, JobError, Outcome, PartSpec, Request, Response,
+    SheetConfig,
     ResponsePayload, SafetyCheck, SimulationGrid, MAX_MESSAGE_BYTES, MAX_POINTS, SCHEMA_VERSION,
 };
 use phase1_prep::{build_dxf, nest_parts, run_nest_and_dxf};
@@ -25,7 +26,7 @@ use post_processor::generate_gcode_outputs;
 use std::error::Error;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 fn measure_bounds(points_mm: &[[f64; 3]]) -> Result<Bounds, JobError> {
@@ -67,17 +68,10 @@ fn measure_bounds(points_mm: &[[f64; 3]]) -> Result<Bounds, JobError> {
     })
 }
 
-fn validate_generate_command(cmd: &Command) -> Result<(), JobError> {
-    let Command::GenerateCam {
-        parts,
-        sheet,
-        tools,
-        ops_25d,
-        ..
-    } = cmd
-    else {
-        return Ok(());
-    };
+fn validate_parts_and_sheet(
+    parts: &[PartSpec],
+    sheet: &SheetConfig,
+) -> Result<(), JobError> {
     let invalid = |code: &'static str, message: &'static str| JobError { code, message };
     if !sheet.width_mm.is_finite()
         || !sheet.length_mm.is_finite()
@@ -92,22 +86,11 @@ fn validate_generate_command(cmd: &Command) -> Result<(), JobError> {
     if !sheet.border_margin_mm.is_finite() || sheet.border_margin_mm < 0.0 {
         return Err(invalid("invalid_parameter", "Margin tepi tidak valid."));
     }
-    if !ops_25d.safe_z_mm.is_finite() || ops_25d.safe_z_mm <= 0.5 || ops_25d.safe_z_mm > 1000.0 {
-        return Err(invalid("invalid_parameter", "Tinggi angkat aman Z harus antara 0.5 dan 1000 mm."));
+    if parts.len() > 200 {
+        return Err(invalid("invalid_parameter", "Jumlah part terlalu banyak."));
     }
-    if !ops_25d.overcut_mm.is_finite() || ops_25d.overcut_mm < 0.0 || ops_25d.overcut_mm > 10.0 {
-        return Err(invalid("invalid_parameter", "Overcut harus antara 0 dan 10 mm."));
-    }
-    if ops_25d.tab_count > 200 {
-        return Err(invalid("invalid_parameter", "Jumlah jembatan penahan terlalu banyak."));
-    }
-    for tool in tools {
-        if !tool.diameter_mm.is_finite() || tool.diameter_mm <= 0.0 || tool.diameter_mm > 500.0 {
-            return Err(invalid("invalid_parameter", "Diameter mata pisau tidak valid."));
-        }
-        if tool.spindle_rpm == 0 || tool.spindle_rpm > 60000 {
-            return Err(invalid("invalid_parameter", "Putaran spindle tidak valid."));
-        }
+    if parts.iter().try_fold(0usize, |sum, p| sum.checked_add(p.qty)) > Some(500) {
+        return Err(invalid("invalid_parameter", "Total instans part terlalu banyak."));
     }
     for part in parts {
         if !part.thickness_mm.is_finite() || part.thickness_mm <= 0.0 || part.thickness_mm > 500.0 {
@@ -119,12 +102,85 @@ fn validate_generate_command(cmd: &Command) -> Result<(), JobError> {
         let finite2 = |p: &[f64; 2]| p.iter().all(|v| v.is_finite() && v.abs() <= 1e5);
         if !part.outline.iter().all(finite2)
             || !part.pockets.iter().all(|p| p.points.iter().all(finite2))
-            || !part.drills.iter().all(|d| finite2(&d.center))
+            || !part.through_holes.iter().all(|h| h.iter().all(finite2))
+            || !part.v_carve_contours.iter().all(|h| h.iter().all(finite2))
+            || !part.surface_triangles.iter().all(|t| {
+                t.iter().all(|v| v.iter().all(|c| c.is_finite() && c.abs() <= 1e5))
+            })
+            || !part.drills.iter().all(|d| {
+                finite2(&d.center)
+                    && d.diameter_mm.is_finite()
+                    && d.diameter_mm > 0.0
+                    && d.depth_mm.is_finite()
+                    && d.depth_mm > 0.0
+            })
         {
             return Err(invalid("invalid_parameter", "Koordinat geometri tidak valid."));
         }
     }
     Ok(())
+}
+
+fn validate_generate_command(cmd: &Command) -> Result<(), JobError> {
+    let invalid = |code: &'static str, message: &'static str| JobError { code, message };
+    match cmd {
+        Command::NestAndDxf { parts, sheet, .. } => validate_parts_and_sheet(parts, sheet),
+        Command::GenerateCam {
+            parts,
+            sheet,
+            tools,
+            ops_25d,
+            v_carve,
+            chamfer,
+            surface_3d,
+            ..
+        } => {
+            validate_parts_and_sheet(parts, sheet)?;
+            if !ops_25d.safe_z_mm.is_finite() || ops_25d.safe_z_mm <= 0.5 || ops_25d.safe_z_mm > 1000.0 {
+                return Err(invalid("invalid_parameter", "Tinggi angkat aman Z harus antara 0.5 dan 1000 mm."));
+            }
+            if !ops_25d.overcut_mm.is_finite() || ops_25d.overcut_mm < 0.0 || ops_25d.overcut_mm > 10.0 {
+                return Err(invalid("invalid_parameter", "Overcut harus antara 0 dan 10 mm."));
+            }
+            if ops_25d.tab_count > 200 {
+                return Err(invalid("invalid_parameter", "Jumlah jembatan penahan terlalu banyak."));
+            }
+            for tool in tools {
+                if !tool.diameter_mm.is_finite() || tool.diameter_mm <= 0.0 || tool.diameter_mm > 500.0
+                    || tool.flutes == 0 || !tool.v_angle_deg.is_finite()
+                    || !tool.stepover_pct.is_finite() || !tool.tip_radius_mm.is_finite()
+                    || !tool.shank_diameter_mm.is_finite() || tool.shank_diameter_mm <= 0.0
+                    || !tool.flute_length_mm.is_finite() || tool.flute_length_mm <= 0.0
+                {
+                    return Err(invalid("invalid_parameter", "Spesifikasi mata pisau tidak valid."));
+                }
+                if tool.spindle_rpm == 0 || tool.spindle_rpm > 60000 {
+                    return Err(invalid("invalid_parameter", "Putaran spindle tidak valid."));
+                }
+            }
+            if let Some(cfg) = v_carve {
+                if cfg.enabled && (!cfg.flat_depth_mm.is_finite() || cfg.flat_depth_mm < 0.0) {
+                    return Err(invalid("invalid_parameter", "Kedalaman V-carve tidak valid."));
+                }
+            }
+            if let Some(cfg) = chamfer {
+                if cfg.enabled && (!cfg.width_mm.is_finite() || cfg.width_mm <= 0.0) {
+                    return Err(invalid("invalid_parameter", "Lebar chamfer tidak valid."));
+                }
+            }
+            if let Some(cfg) = surface_3d {
+                if cfg.enabled
+                    && (!cfg.stock_to_leave_mm.is_finite()
+                        || cfg.stock_to_leave_mm < 0.0
+                        || !cfg.finishing_stepover_pct.is_finite())
+                {
+                    return Err(invalid("invalid_parameter", "Parameter permukaan 3D tidak valid."));
+                }
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
 }
 
 fn generate_cam(request_cmd: &Command) -> Result<GenerateCamResult, JobError> {
@@ -330,6 +386,7 @@ fn generate_cam(request_cmd: &Command) -> Result<GenerateCamResult, JobError> {
         total_sheets: sheets.len(),
         total_parts,
         total_operations: all_passes.len(),
+        total_segments: all_passes.iter().map(|p| p.segments.len()).sum(),
         cut_length_mm: (cut_len * 10.0).round() / 10.0,
         rapid_length_mm: (rapid_len * 10.0).round() / 10.0,
         estimated_minutes: (est_min * 10.0).round() / 10.0,
@@ -377,6 +434,16 @@ fn generate_cam(request_cmd: &Command) -> Result<GenerateCamResult, JobError> {
             }
         }
     }
+
+    safety_checks.sort_by_key(|c| match c.level.as_str() {
+        "error" => 0,
+        "warning" => 1,
+        _ => 2,
+    });
+    let mut seen_safety = std::collections::HashSet::new();
+    safety_checks
+        .retain(|c| seen_safety.insert((c.level.clone(), c.code.clone(), c.message.clone())));
+    safety_checks.truncate(240);
 
     // A safety error means the job must not leave a machinable .nc file. Keep
     // the toolpaths and diagnostics for the UI, but withhold every G-code output.
@@ -458,22 +525,52 @@ fn run(input: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
         );
     }
 
-    let request: Request = serde_json::from_slice(&bytes)?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes)?;
+    let job_id = value.get("job_id").and_then(|v| v.as_str()).unwrap_or("");
+    if value.get("schema_version").and_then(|v| v.as_u64()) != Some(SCHEMA_VERSION as u64) {
+        return write_response(
+            output,
+            &Response {
+                schema_version: SCHEMA_VERSION,
+                job_id,
+                outcome: Outcome::Failed {
+                    error: JobError {
+                        code: "unsupported_schema",
+                        message: "Versi protokol backend tidak cocok.",
+                    },
+                },
+            },
+        );
+    }
+    let request: Request = serde_json::from_value(value)?;
     if request.job_id.len() != 32 || !request.job_id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid job id").into());
     }
 
-    let response = Response {
-        schema_version: SCHEMA_VERSION,
-        job_id: &request.job_id,
-        outcome: solve(&request),
-    };
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(output)?;
-    serde_json::to_writer(&mut file, &response)?;
-    file.write_all(b"\n")?;
+    write_response(
+        output,
+        &Response {
+            schema_version: SCHEMA_VERSION,
+            job_id: &request.job_id,
+            outcome: solve(&request),
+        },
+    )
+}
+
+fn write_response(output: &Path, response: &Response<'_>) -> Result<(), Box<dyn Error>> {
+    let mut tmp_os = output.as_os_str().to_os_string();
+    tmp_os.push(".tmp");
+    let tmp = PathBuf::from(tmp_os);
+    {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&tmp)?;
+        serde_json::to_writer(&mut file, response)?;
+        file.write_all(b"\n")?;
+    }
+    std::fs::rename(&tmp, output)?;
     Ok(())
 }
 
@@ -591,6 +688,60 @@ mod tests {
         big.outline = vec![[0.0, 0.0], [2000.0, 0.0], [2000.0, 400.0], [0.0, 400.0]];
         let res = run_nest_and_dxf(&[big], &SheetConfig::default(), &CornerReliefConfig::default()).unwrap();
         assert_eq!(res.unplaced.len(), 1);
+    }
+
+    #[test]
+    fn validation_rejects_zero_flutes_and_qty_overflow() {
+        let mut p = sample_panel_part();
+        p.qty = 501;
+        let mut tools = default_tools();
+        tools[0].flutes = 0;
+        let cmd = Command::GenerateCam {
+            parts: vec![p],
+            sheet: SheetConfig::default(),
+            corner_relief: CornerReliefConfig::default(),
+            tools,
+            material: "softwood".to_string(),
+            ops_25d: Ops25dConfig::default(),
+            v_carve: None,
+            chamfer: None,
+            double_sided: None,
+            surface_3d: None,
+            machine: "grbl".to_string(),
+            project_name: None,
+        };
+        assert_eq!(validate_generate_command(&cmd).unwrap_err().code, "invalid_parameter");
+    }
+
+    #[test]
+    fn nest_and_dxf_uses_the_shared_validator() {
+        let mut p = sample_panel_part();
+        p.qty = 501;
+        assert!(
+            run_nest_and_dxf(&[p], &SheetConfig::default(), &CornerReliefConfig::default()).is_err()
+        );
+    }
+
+    #[test]
+    fn cam_summary_reports_total_segments() {
+        let mut p = sample_panel_part();
+        p.qty = 1;
+        let cmd = Command::GenerateCam {
+            parts: vec![p],
+            sheet: SheetConfig::default(),
+            corner_relief: CornerReliefConfig::default(),
+            tools: default_tools(),
+            material: "softwood".to_string(),
+            ops_25d: Ops25dConfig::default(),
+            v_carve: None,
+            chamfer: None,
+            double_sided: None,
+            surface_3d: None,
+            machine: "grbl".to_string(),
+            project_name: None,
+        };
+        let res = generate_cam(&cmd).unwrap();
+        assert!(res.summary.total_segments > 0);
     }
 
     #[test]

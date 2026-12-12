@@ -538,6 +538,7 @@ pub struct CamSummary {
     pub total_sheets: usize,
     pub total_parts: usize,
     pub total_operations: usize,
+    pub total_segments: usize,
     pub cut_length_mm: f64,
     pub rapid_length_mm: f64,
     pub estimated_minutes: f64,

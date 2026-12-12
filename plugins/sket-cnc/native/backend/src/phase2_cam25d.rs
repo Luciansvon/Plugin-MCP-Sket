@@ -164,8 +164,8 @@ pub fn default_tools() -> Vec<ToolSpec> {
             pass_depth_mm: 2.0,
             stepover_pct: 60.0,
             feed_rate_mm_min: 500.0,
-            plunge_rate_mm_min: 200.0,
-            spindle_rpm: 9000,
+            plunge_rate_mm_min: 400.0,
+            spindle_rpm: 2400,
             shank_diameter_mm: 8.0,
             flute_length_mm: 18.0,
             cut_direction: "straight".to_string(),
@@ -182,8 +182,8 @@ pub fn default_tools() -> Vec<ToolSpec> {
             pass_depth_mm: 1.5,
             stepover_pct: 60.0,
             feed_rate_mm_min: 400.0,
-            plunge_rate_mm_min: 180.0,
-            spindle_rpm: 7000,
+            plunge_rate_mm_min: 360.0,
+            spindle_rpm: 1200,
             shank_diameter_mm: 10.0,
             flute_length_mm: 16.0,
             cut_direction: "straight".to_string(),
@@ -346,7 +346,7 @@ pub fn default_materials() -> Vec<MaterialPreset> {
             name: "Akrilik".to_string(),
             feed_multiplier: 0.65,
             pass_depth_multiplier: 0.6,
-            rpm_multiplier: 0.8,
+            rpm_multiplier: 0.6,
         },
         MaterialPreset {
             id: "plywood_hpl".to_string(),
@@ -378,11 +378,18 @@ pub fn effective_tool(tools: &[ToolSpec], tool_id: &str, material_id: &str) -> T
         .iter()
         .find(|m| m.id == material_id)
         .unwrap_or(&mats[0]);
+    let min_rpm: u32 = match base.tool_type.as_str() {
+        "forstner" => 800,
+        "drill" => 1200,
+        _ => 3000,
+    };
     ToolSpec {
         pass_depth_mm: (base.pass_depth_mm * mat.pass_depth_multiplier).max(0.4),
         feed_rate_mm_min: (base.feed_rate_mm_min * mat.feed_multiplier).max(150.0),
         plunge_rate_mm_min: (base.plunge_rate_mm_min * mat.feed_multiplier).max(80.0),
-        spindle_rpm: ((base.spindle_rpm as f64) * mat.rpm_multiplier).round().max(3000.0) as u32,
+        spindle_rpm: ((base.spindle_rpm as f64) * mat.rpm_multiplier)
+            .round()
+            .max(min_rpm as f64) as u32,
         ..base
     }
 }
@@ -1117,6 +1124,24 @@ mod tool_library_tests {
         assert_eq!(tools[3].cut_direction, "compression");
         assert_eq!(tools[10].tip_radius_mm, 3.0);
         assert_eq!(tools[15].tip_radius_mm, 3.0);
+    }
+
+    #[test]
+    fn forstner_and_drill_rpm_stay_within_safe_surface_speed() {
+        let tools = default_tools();
+        let f35 = tools.iter().find(|t| t.id == "forstner_35").unwrap();
+        let f15 = tools.iter().find(|t| t.id == "forstner_15").unwrap();
+        assert!(f35.spindle_rpm <= 1200, "forstner_35 {}", f35.spindle_rpm);
+        assert!(f15.spindle_rpm <= 2400, "forstner_15 {}", f15.spindle_rpm);
+        let e35 = super::effective_tool(&tools, "forstner_35", "softwood");
+        let e15 = super::effective_tool(&tools, "forstner_15", "softwood");
+        let drill = super::effective_tool(&tools, "drill_5", "softwood");
+        assert!(e35.spindle_rpm <= 1200);
+        assert!(e15.spindle_rpm <= 2400);
+        assert!(drill.spindle_rpm >= 1200);
+        let acrylic = super::effective_tool(&tools, "endmill_6", "acrylic");
+        let soft = super::effective_tool(&tools, "endmill_6", "softwood");
+        assert!(acrylic.spindle_rpm < soft.spindle_rpm);
     }
 
     #[test]

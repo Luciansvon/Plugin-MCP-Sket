@@ -232,6 +232,7 @@ mod tests {
             total_sheets: 1,
             total_parts: 1,
             total_operations: 1,
+            total_segments: 1,
             cut_length_mm: 1.0,
             rapid_length_mm: 1.0,
             estimated_minutes: 1.0,
