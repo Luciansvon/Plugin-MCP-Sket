@@ -177,6 +177,30 @@
     });
   }
 
+  async function runBackend(action, data) {
+    const start = await callHost(action, data);
+    if (!start.job_id) return start;
+    const jobId = start.job_id;
+    let status = start;
+    while (status.state === 'running' || status.state === 'cancelling') {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      status = await callHost('cnc_job_status', { job_id: jobId });
+    }
+    if (status.state !== 'succeeded') {
+      throw new Error(status.error?.message || 'Penghitungan CNC gagal.');
+    }
+    const chunks = [];
+    for (let index = 0; index < status.chunk_count; index += 1) {
+      const part = await callHost('cnc_job_chunk', { job_id: jobId, index });
+      chunks.push(part.chunk);
+    }
+    return JSON.parse(chunks.join(''));
+  }
+
+  function hasDxf(result) {
+    return result?.has_dxf ?? Boolean(result?.dxf_content);
+  }
+
   window.sketCncHost = {
     reply(msg) {
       const entry = state.pending.get(msg.id);
@@ -205,7 +229,7 @@
     if (!busy) {
       const blocked = hasSafetyError(state.camResult);
       el('nest-btn').disabled = state.parts.length === 0;
-      el('export-dxf-btn').disabled = blocked || (!(state.nestResult && state.nestResult.dxf_content) && !(state.camResult && state.camResult.dxf_content));
+      el('export-dxf-btn').disabled = blocked || (!hasDxf(state.nestResult) && !hasDxf(state.camResult));
       el('preview-su-btn').disabled = blocked || !state.camResult;
       el('save-gcode-btn').disabled = blocked || !state.camResult;
     }
@@ -335,7 +359,7 @@
         enabled: el('ds-enabled').checked,
         flip_axis: el('ds-flip-axis').value,
         pin_diameter_mm: parseNum('ds-pin-dia', 6, 0.5),
-        pin_depth_mm: parseNum('ds-pin-depth', 10, 0)
+        pin_depth_mm: parseNum('ds-pin-depth', 2, 2)
       },
       surface_3d: {
         enabled: el('s3d-enabled').checked,
@@ -900,7 +924,7 @@
     const blocked = hasSafetyError(res);
     el('preview-su-btn').disabled = blocked;
     el('save-gcode-btn').disabled = blocked;
-    el('export-dxf-btn').disabled = blocked || !res.dxf_content;
+    el('export-dxf-btn').disabled = blocked || !hasDxf(res);
     if (blocked) {
       const messages = (res.safety_checks || []).filter(isSafetyError).map((c) => c.message || c.code || 'kesalahan keamanan');
       setNotice(`Ekspor kode mesin ditahan: ${messages.slice(0, 2).join('; ')}. Perbaiki sebelum mengekspor.`, true);
@@ -930,7 +954,7 @@
       });
     }
 
-    const firstCode = res.gcode_files && res.gcode_files[0] ? res.gcode_files[0].content : '';
+    const firstCode = res.gcode_sample || res.gcode_files?.[0]?.content || '';
     el('gcode-sample').textContent = firstCode.split('\n').slice(0, 45).join('\n') || 'Belum ada keluaran.';
     drawCamPreview();
     populateSimControls();
@@ -973,13 +997,13 @@
   }
 
   async function runNest() {
-    const res = await callHost('nest_and_dxf', {
+    const res = await runBackend('nest_and_dxf', {
       parts: state.parts,
       sheet: sheetConfig(),
       corner_relief: cornerReliefConfig()
     });
     state.nestResult = res;
-    el('export-dxf-btn').disabled = !res.dxf_content;
+    el('export-dxf-btn').disabled = !hasDxf(res);
     el('nest-summary').hidden = false;
     el('nest-summary').textContent = `${res.sheets.length} lembar · Efisiensi ${res.efficiency_pct}% · Sisa ${res.waste_pct}% · Coakan sudut ditambahkan: ${res.relief_points_added}`;
     drawSheets(res);
@@ -993,7 +1017,7 @@
       return;
     }
     const adv = advancedConfigs();
-    const res = await callHost('generate_cam', {
+    const res = await runBackend('generate_cam', {
       parts: state.parts,
       sheet: sheetConfig(),
       corner_relief: cornerReliefConfig(),
@@ -1026,8 +1050,7 @@
   }
 
   async function exportDxf() {
-    const content = (state.nestResult && state.nestResult.dxf_content) || (state.camResult && state.camResult.dxf_content);
-    const res = await callHost('export_dxf', { dxf_content: content });
+    const res = await callHost('export_dxf');
     if (!res.cancelled) setNotice(`Berkas DXF tersimpan: ${res.path}`, false);
   }
 
@@ -1036,8 +1059,7 @@
       setNotice('Ekspor kode mesin ditahan karena pemeriksaan keamanan bermasalah.', true);
       return;
     }
-    const files = state.camResult ? state.camResult.gcode_files : [];
-    const res = await callHost('export_gcode', { gcode_files: files });
+    const res = await callHost('export_gcode');
     if (!res.cancelled && res.files) {
       setNotice(`${res.files.length} berkas kode mesin CNC berhasil disimpan.`, false);
     }
@@ -1170,8 +1192,7 @@
     el('preview-su-btn').addEventListener('click', () => runGuarded(async () => {
       const nextVisible = !state.previewVisible;
       await callHost('toggle_preview', {
-        visible: nextVisible,
-        toolpaths: state.camResult ? state.camResult.toolpaths : []
+        visible: nextVisible
       });
       state.previewVisible = nextVisible;
       el('preview-su-btn').textContent = nextVisible ? 'Hapus pratinjau SketchUp' : 'Pratinjau di SketchUp';

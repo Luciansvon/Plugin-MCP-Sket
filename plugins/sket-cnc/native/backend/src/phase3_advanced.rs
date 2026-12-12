@@ -279,8 +279,14 @@ pub fn build_registration_pins(
         .pieces
         .iter()
         .map(|p| p.thickness_mm)
-        .fold(0.0f64, f64::max)
-        .max(18.0);
+        .fold(0.0f64, f64::max);
+    if thickness <= 0.0 {
+        return Err(SafetyCheck {
+            level: "error".to_string(),
+            code: "pin_stock_thickness_unknown".to_string(),
+            message: "Ketebalan lembar tidak tersedia untuk menghitung lubang pasak.".to_string(),
+        });
+    }
     let depth_mm = cfg.pin_depth_mm.max(thickness + 2.0);
     let fixed = if axis_is_y { length * 0.5 } else { width * 0.5 };
     let span = if axis_is_y { width } else { length };
@@ -584,7 +590,7 @@ mod tests {
     #[test]
     fn pins_are_flip_invariant_and_asymmetric_under_180_degrees() {
         for axis in ["x", "y"] {
-            let sh = test_sheet(vec![]);
+            let sh = test_sheet(vec![part()]);
             let (pins, _) =
                 build_registration_pins(&sh, &pin_cfg(axis, 6.0), &default_tools(), "mdf", 5.0)
                     .unwrap();
@@ -648,7 +654,7 @@ mod tests {
 
     #[test]
     fn exact_drill_is_used_and_missing_tool_is_an_error() {
-        let sh = test_sheet(vec![]);
+        let sh = test_sheet(vec![part()]);
         let (_, pass) =
             build_registration_pins(&sh, &pin_cfg("x", 5.0), &default_tools(), "mdf", 5.0).unwrap();
         assert_eq!(pass.tool_id, "drill_5");

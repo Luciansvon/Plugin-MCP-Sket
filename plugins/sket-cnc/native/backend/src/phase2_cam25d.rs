@@ -408,8 +408,10 @@ pub fn effective_tool(tools: &[ToolSpec], tool_id: &str, material_id: &str) -> T
     };
     ToolSpec {
         pass_depth_mm,
-        feed_rate_mm_min: (base.feed_rate_mm_min * mat.feed_multiplier).max(150.0),
-        plunge_rate_mm_min: (base.plunge_rate_mm_min * mat.feed_multiplier).max(80.0),
+        feed_rate_mm_min: (base.feed_rate_mm_min * mat.feed_multiplier)
+            .clamp(1.0, crate::model::MAX_CUT_FEED_MM_MIN),
+        plunge_rate_mm_min: (base.plunge_rate_mm_min * mat.feed_multiplier)
+            .clamp(1.0, crate::model::MAX_PLUNGE_FEED_MM_MIN),
         spindle_rpm: ((base.spindle_rpm.min(ceiling) as f64) * mat.rpm_multiplier)
             .round()
             .max(min_rpm as f64) as u32,
@@ -965,15 +967,16 @@ pub fn generate_25d_for_sheet(
     } else {
         ops.ramp_length_mm
     };
-    if tool.pass_depth_mm > tool.diameter_mm * 1.5 {
+    if tool.pass_depth_mm > (tool.diameter_mm * 1.5).min(tool.flute_length_mm) {
         safety.push(SafetyCheck {
-            level: "warning".to_string(),
+            level: "error".to_string(),
             code: "deep_pass".to_string(),
             message: format!(
                 "Kikisan per lapis ({:.1} mm) melebihi 1,5x diameter mata pisau ({:.1} mm).",
                 tool.pass_depth_mm, tool.diameter_mm
             ),
         });
+        return Vec::new();
     }
     if ops.tab_count == 0 && ops.profile_cut_side == "outside" {
         safety.push(SafetyCheck {

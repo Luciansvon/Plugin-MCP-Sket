@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 pub const SCHEMA_VERSION: u32 = 1;
 pub const MAX_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_POINTS: usize = 100_000;
+pub const MAX_CUT_FEED_MM_MIN: f64 = 10_000.0;
+pub const MAX_PLUNGE_FEED_MM_MIN: f64 = 3_000.0;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -420,7 +422,7 @@ fn default_pin_dia() -> f64 {
     6.0
 }
 fn default_pin_depth() -> f64 {
-    10.0
+    2.0
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

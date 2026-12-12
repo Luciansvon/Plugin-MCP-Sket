@@ -1,3 +1,4 @@
+use crate::geom2d::dist3;
 use crate::model::{CamSummary, GcodeOutput, SafetyCheck, ToolSpec, ToolpathPass, ToolpathSegment};
 use crate::phase2_cam25d::effective_tool;
 use std::collections::BTreeMap;
@@ -228,7 +229,7 @@ pub fn prepare_toolpaths(
                     tool.plunge_rate_mm_min,
                 );
             }
-            current = Some(seg.to);
+            let target = seg.to;
             if seg.move_kind == "rapid" {
                 if seg.to[2] < 0.0 && (seg.from[..2] != seg.to[..2] || seg.to[2] < seg.from[2]) {
                     error = Some(("unsafe_rapid", "gerakan cepat menuju kedalaman potong"));
@@ -242,8 +243,15 @@ pub fn prepare_toolpaths(
                     tool.plunge_rate_mm_min,
                 );
             } else if seg.from != seg.to {
+                let dz = (seg.to[2] - seg.from[2]).abs();
+                if dz > 0.0 {
+                    seg.feed_mm_min = seg
+                        .feed_mm_min
+                        .min(tool.plunge_rate_mm_min * dist3(seg.from, seg.to) / dz);
+                }
                 segments.push(seg);
             }
+            current = Some(target);
         }
         if let Some(end) = current {
             push_travel(

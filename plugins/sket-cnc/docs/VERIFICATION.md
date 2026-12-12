@@ -9,14 +9,14 @@ Paket Windows x64 sudah lolos pengujian lokal untuk instalasi uji. Rilis produks
 | Pemeriksaan | Hasil yang diamati |
 | --- | --- |
 | Unit test Rust `--release --locked` | 57 lulus, 0 gagal |
-| Ruby pada salinan instalasi dengan worker Windows | 29 tes, 180 asersi, 0 gagal, 0 dilewati. Roundtrip scan fixture → CAM → dua file berhasil. |
-| panel Chromium | 1040×720 dan 420×520 lulus. Rust/JS diuji terhadap geometri 11 profil mata pisau. WebGL memakai rumus kernel yang sama. |
+| Ruby pada salinan instalasi dengan worker Windows | 31 tes, 203 asersi, 0 gagal, 0 dilewati. Roundtrip worker sinkron serta CAM panel asinkron dengan transfer bertahap lulus. |
+| Panel Chromium | 1040×720 dan 420×520 lulus. Rust/JS diuji terhadap geometri 11 profil mata pisau. WebGL memakai rumus kernel yang sama. |
 | Smoke biner rilis | 10 skenario dari audit dibuat ulang dengan data sintetis. T7 memeriksa dua dialek, Mach3 dan LinuxCNC. T8 membuktikan kuantitas nol ditolak. |
 | Paket dan audit repositori | 6 tes packaging lulus. Dua build RBZ menghasilkan hash yang sama dengan 21 anggota terverifikasi. Audit bersama B.I.M.A-DEV-INFRA pada pin `07ab3086` menghasilkan 0 temuan. |
 
 Bukti lokal berada di `plugins/sket-cnc/artifacts/pr30-smoke/`. Log utama adalah `rust-release.log`, `ruby-installed.log`, `production.log`, `rbz-build.log`, dan `dev-infra/combined/result.json`.
 
-Pengujian offline monorepo mencatat kegagalan di suite Rust pengaya StressTest. Log ada di `ecosystem-offline.log`. Pengujian Sket CNC dan pemasangan 21 berkas ke direktori uji lulus secara terpisah.
+Percobaan awal pipeline offline monorepo mencatat kegagalan tes *buckling* StressTest. Tes yang sama lulus saat dijalankan sendiri. Log ada di `ecosystem-offline.log` dan `ecosystem-stress-recheck.log`. Pengujian Sket CNC dan pemasangan 21 berkas ke direktori uji lulus secara terpisah.
 
 Pada fixture T1, jarak antarjalur tengah pahat D6 minimal 6,5 mm dan sisi luar pisau tetap berada di dalam lembar. Untuk menjaga jarak tersebut, CAM dapat memakai celah dan margin efektif lebih besar sesuai diameter pisau. T4 menghasilkan dua program untuk dua lembar. T5 memakai flip `Y`, mengerjakan lubang tembus di sisi atas, lalu menyelesaikan potong keliling di sisi bawah. T9 menghasilkan 10 program unik untuk 100 part pada 10 lembar. T10 menghasilkan lintasan kasar dan perapian dari 9.800 segitiga.
 
@@ -25,6 +25,8 @@ Eksportir memakai tinggi aman dalam koordinat kerja `G54`, menghapus offset seme
 `produk-TAa.nc` yang tersedia adalah keluaran lama. Regenerasi produksi masih memerlukan input CAM asli dan `sket_cnc_independent_sim.py` dari audit. Smoke lokal memeriksa keluaran biner untuk fixture sintetis. Pengukuran kecepatan potong dan beban serpih pada 85 kombinasi alat dan material memerlukan data mata pisau dan pengendali bengkel.
 
 Empat preset bor bawaan memakai batas RPM yang diperbarui saat CAM membaca pengaturan lama dari model. Batas ini diterapkan pada ID preset bawaan.
+
+Uji biner tambahan membuktikan pin registrasi stok 12 mm dibuat sedalam 14 mm, sementara kedalaman, laju makan, dan laju turun ekstrem ditolak sebelum ekspor. Panel menjalankan nest/CAM secara asinkron. Dalam uji Ruby 100 part, 10 program lengkap tetap tersedia untuk ekspor dan pratinjau 3,67 MB ditransfer dalam 29 bagian dengan batas 128 KiB per bagian. Pengukuran ini memakai bridge Ruby dengan worker terpasang. Latensi panel native masih memerlukan uji di SketchUp Desktop.
 
 ## Bukti Sebelum Perbaikan Audit
 

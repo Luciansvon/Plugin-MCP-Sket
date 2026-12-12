@@ -710,6 +710,48 @@ class SketCncTest < Minitest::Test
     end
   end
 
+  def test_dialog_cam_runs_async_and_transfers_bounded_preview_chunks
+    controller = BimaPlugin_sket_cnc::DialogController
+    backend = BimaPlugin_sket_cnc::Backend
+    full = {
+      'dxf_content' => 'private-dxf',
+      'gcode_files' => [{ 'filename_hint' => 'test.nc', 'content' => ("G0 Z5\n" * 100_000) }],
+      'toolpaths' => [{ 'label' => "Relief Ø" * 40_000 }],
+      'sim_reports' => [{ 'sheet_index' => 0, 'side' => 'top', 'grid' => [0, 0], 'collisions' => [] }]
+    }
+    start = ->(owner, command) {
+      assert_match(/sket_cnc_panel/, owner)
+      assert_equal 'generate_cam', command['operation']
+      { 'job_id' => 'test', 'state' => 'running' }
+    }
+    backend.stub(:run_sync, ->(*) { flunk 'panel should start an asynchronous job' }) do
+      backend.stub(:start, start) do
+        assert_equal 'running', controller.dispatch(nil, 'generate_cam', {})['state']
+      end
+    end
+    status = { 'job_id' => 'test', 'state' => 'succeeded', 'result' => full }
+    backend.stub(:status, status) do
+      info = controller.dispatch(nil, 'cnc_job_status', { 'job_id' => 'test' })
+      assert_operator info.fetch('chunk_count'), :>, 1
+      chunks = info['chunk_count'].times.map do |index|
+        chunk = controller.dispatch(nil, 'cnc_job_chunk', { 'job_id' => 'test', 'index' => index }).fetch('chunk')
+        assert_operator chunk.bytesize, :<=, controller::PREVIEW_CHUNK_BYTES
+        chunk
+      end
+      preview = JSON.parse(chunks.join)
+      assert_equal full['toolpaths'], preview['toolpaths']
+      assert_equal 45, preview['gcode_sample'].lines.size
+      assert_equal true, preview['has_dxf']
+      refute preview.key?('dxf_content')
+      refute preview['gcode_files'][0].key?('content')
+      refute preview['sim_reports'][0].key?('grid')
+      assert_same full, controller.last_cam
+    end
+  ensure
+    controller&.instance_variable_set(:@panel_job, nil)
+    controller&.remember_cam(nil)
+  end
+
   def test_dialog_export_ignores_html_input_and_honors_safety_gate
     Dir.mktmpdir('sket-cnc-dialog-') do |dir|
       chosen = File.join(dir, 'from_dialog.nc')
@@ -1010,5 +1052,38 @@ class SketCncTest < Minitest::Test
     assert res['sheets'].length >= 1
     assert res['gcode_files'].length == 2
     assert res['registration_pins'].length == 3
+  end
+
+  def test_live_panel_async_roundtrip_when_binary_built
+    controller = BimaPlugin_sket_cnc::DialogController
+    skip('Binary backend belum dibangun.') unless BimaPlugin_sket_cnc::Backend.capabilities['available']
+
+    parts = [{ 'id' => 'panel', 'name' => 'Panel', 'thickness_mm' => 12,
+               'outline' => [[0, 0], [300, 0], [300, 200], [0, 200]] }]
+    start = controller.dispatch(nil, 'generate_cam', { 'parts' => parts })
+    assert_equal 'running', start['state']
+    id = start.fetch('job_id')
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 20
+    loop do
+      status = controller.dispatch(nil, 'cnc_job_status', { 'job_id' => id })
+      if status['state'] == 'succeeded'
+        assert_operator status['chunk_count'], :>, 1
+        chunks = status['chunk_count'].times.map do |index|
+          controller.dispatch(nil, 'cnc_job_chunk', { 'job_id' => id, 'index' => index }).fetch('chunk')
+        end
+        preview = JSON.parse(chunks.join)
+        assert_equal 1, preview['summary']['total_parts']
+        assert preview['has_dxf']
+        assert_match(/M30/, controller.last_cam['gcode_files'].first['content'])
+        refute preview['gcode_files'].first.key?('content')
+        break
+      end
+      flunk(status.inspect) unless status['state'] == 'running' && Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+
+      sleep(0.02)
+    end
+  ensure
+    controller&.cancel_panel_job
+    controller&.remember_cam(nil)
   end
 end

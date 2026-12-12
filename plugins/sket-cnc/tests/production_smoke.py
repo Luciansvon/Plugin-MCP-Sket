@@ -176,6 +176,13 @@ def main():
     assert result["toolpaths"][-1]["side"] == "bottom"
     assert result["toolpaths"][-1]["operation"] == "profile_outside"
 
+    thin = {**two_sided, "thickness_mm": 12}
+    result = run(backend, output, "T5-thin-stock", [thin], double_sided={
+        "enabled": True, "flip_axis": "Y",
+    })
+    assert len(result["gcode_files"]) == 2
+    assert all(pin["depth_mm"] == 14.0 for pin in result["registration_pins"])
+
     curved = panel("Curved", 200, 160)
     curved["outline"] = [[100 + 100 * math.cos(angle), 80 + 80 * math.sin(angle)]
                          for angle in (i * math.tau / 32 for i in range(32))]
@@ -191,6 +198,17 @@ def main():
     result = run(backend, output, "T8-invalid-quantity", [panel("Invalid", 300, 200, 0)])
     assert result["error"]["code"] == "invalid_parameter"
     print("T8-invalid-quantity: rejected before generating any G-code")
+
+    tool = {
+        "id": "endmill_6", "number": 2, "name": "Endmill 6", "tool_type": "end_mill",
+        "diameter_mm": 6, "pass_depth_mm": 3, "feed_rate_mm_min": 1400,
+        "plunge_rate_mm_min": 450, "spindle_rpm": 15000,
+    }
+    for field, value in [("pass_depth_mm", 1000), ("feed_rate_mm_min", 10_000_000),
+                         ("plunge_rate_mm_min", 8000)]:
+        attempt = run(backend, output, f"T8-{field}", [rectangular], tools=[{**tool, field: value}])
+        assert attempt["error"]["code"] == "unsafe_tool_cut_parameters"
+    print("T8-tool-parameters: excessive cut depth, feed and plunge rejected")
 
     result = run(backend, output, "T9-100-parts", [panel("Cabinet", 400, 470, 100)])
     assert len(result["sheets"]) == len(result["gcode_files"]) == 10

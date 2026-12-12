@@ -215,6 +215,21 @@ fn validate_generate_command(cmd: &Command) -> Result<(), JobError> {
                 if tool.spindle_rpm == 0 || tool.spindle_rpm > 60000 {
                     return Err(invalid("invalid_parameter", "Putaran spindle tidak valid."));
                 }
+                let depth_limit = (1.5 * tool.diameter_mm).min(tool.flute_length_mm);
+                if tool.pass_depth_mm <= 0.0
+                    || tool.pass_depth_mm > depth_limit
+                    || !tool.pass_depth_mm.is_finite()
+                    || !tool.feed_rate_mm_min.is_finite()
+                    || !(1.0..=model::MAX_CUT_FEED_MM_MIN).contains(&tool.feed_rate_mm_min)
+                    || !tool.plunge_rate_mm_min.is_finite()
+                    || !(1.0..=model::MAX_PLUNGE_FEED_MM_MIN.min(tool.feed_rate_mm_min))
+                        .contains(&tool.plunge_rate_mm_min)
+                {
+                    return Err(invalid(
+                        "unsafe_tool_cut_parameters",
+                        "Setelan kedalaman per lapis, kecepatan makan, atau kecepatan turun mata pisau melewati batas.",
+                    ));
+                }
             }
             if let Some(cfg) = v_carve {
                 if cfg.enabled && (!cfg.flat_depth_mm.is_finite() || cfg.flat_depth_mm < 0.0) {

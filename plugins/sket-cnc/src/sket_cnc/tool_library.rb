@@ -187,6 +187,9 @@ module BimaPlugin_sket_cnc
         flute = finite_number(t.fetch('flute_length_mm', (dia * 3.5).clamp(12.0, 45.0)), 'Panjang flute')
         raise ArgumentError, 'Diameter, batang, dan flute harus lebih dari 0.' if dia <= 0.0 || shank <= 0.0 || flute <= 0.0
         raise ArgumentError, 'Kedalaman dan kecepatan pisau harus lebih dari 0.' if pass_d <= 0.0 || feed <= 0.0 || plunge <= 0.0
+        if pass_d > [dia * 1.5, flute].min || !feed.between?(1.0, 10_000.0) || !plunge.between?(1.0, [3_000.0, feed].min)
+          raise ArgumentError, 'Setelan kedalaman per lapis, kecepatan makan, atau kecepatan turun mata pisau melewati batas.'
+        end
         id = t['id'].to_s.strip
 
         {

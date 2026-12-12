@@ -386,6 +386,8 @@ def check_sket_cnc_simulation(page: Page) -> None:
         """(() => {
             window.__cncRequests = [];
             window.__sketSimPlayer = null;
+            let previewParts = [];
+            let pending = false;
             Object.defineProperty(window, 'SketSimPlayer', {
                 configurable: true,
                 get() { return this.__sketSimPlayerFactory; },
@@ -418,16 +420,28 @@ def check_sket_cnc_simulation(page: Page) -> None:
                             summary: { total_sheets: 1, total_operations: 0, estimated_minutes: 0, min_z_mm: 0 }
                         }
                     };
+                    let result = results[request.action] || {};
+                    if (request.action === 'generate_cam') {
+                        const preview = JSON.stringify(result);
+                        previewParts = [preview.slice(0, 80), preview.slice(80)];
+                        pending = true;
+                        result = { job_id: 'ui-fixture', state: 'running' };
+                    } else if (request.action === 'cnc_job_status') {
+                        result = pending ? { state: 'running' } : { state: 'succeeded', chunk_count: previewParts.length };
+                        pending = false;
+                    } else if (request.action === 'cnc_job_chunk') {
+                        result = { chunk: previewParts[request.data.index] };
+                    }
                     setTimeout(() => window.sketCncHost.reply({
                         id: request.id,
-                        result: results[request.action] || {}
+                        result
                     }), 0);
                 }
             };
         })();"""
     )
     page.goto(PANEL.as_uri())
-    page.wait_for_function("window.__cncRequests.some((request) => request.action === 'panel_ready')")
+    page.wait_for_function("() => window.__cncRequests.some((request) => request.action === 'panel_ready')")
 
     profiles = page.evaluate(
         """() => {
@@ -478,14 +492,13 @@ def check_sket_cnc_simulation(page: Page) -> None:
     assert abs(tapered_slopes[0] - tapered_slopes[1]) < 0.1, tapered_slopes
 
     page.locator("#scan-selection-btn").evaluate("button => button.click()")
-    page.wait_for_function(
-        "document.querySelector('#notice').textContent.includes('1 papan siap ditata.')"
-    )
+    expect(page.locator("#notice")).to_contain_text("1 papan siap ditata.")
     page.locator("#calc-all-btn").evaluate("button => button.click()")
-    page.wait_for_function(
-        "window.__sketSimPlayer && window.__sketSimPlayer.getKernel() && window.__sketSimPlayer.getState().ready"
-    )
+    expect(page.locator("#view-output")).to_be_visible()
+    assert page.evaluate("() => Boolean(window.__sketSimPlayer?.getKernel() && window.__sketSimPlayer.getState().ready)")
     assert page.evaluate("window.__sketSimPlayer.getState().focusPartId") is None
+    assert page.evaluate("window.__cncRequests.filter((r) => r.action === 'cnc_job_status').length") == 2
+    assert page.evaluate("window.__cncRequests.filter((r) => r.action === 'cnc_job_chunk').map((r) => r.data.index)") == [0, 1]
 
     page.locator("#sim-focus-part-select").evaluate(
         """select => {

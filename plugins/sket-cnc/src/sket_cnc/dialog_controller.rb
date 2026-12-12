@@ -11,6 +11,7 @@ module BimaPlugin_sket_cnc
   module DialogController
     HTML_PATH = File.join(__dir__, 'ui', 'index.html') unless const_defined?(:HTML_PATH, false)
     PREF_KEY = 'Bima_SketCNC_Panel' unless const_defined?(:PREF_KEY, false)
+    PREVIEW_CHUNK_BYTES = 128 * 1024 unless const_defined?(:PREVIEW_CHUNK_BYTES, false)
 
     unless const_defined?(:ModelSelectionWatcher, false)
       class ModelSelectionWatcher < Sketchup::SelectionObserver
@@ -51,7 +52,10 @@ module BimaPlugin_sket_cnc
       @dialog.add_action_callback('cnc_command') do |_ctx, raw_json|
         handle_command(raw_json)
       end
-      @dialog.set_on_closed { detach_observer }
+      @dialog.set_on_closed do
+        cancel_panel_job
+        detach_observer
+      end
       @dialog.set_file(HTML_PATH)
       @dialog.show
       attach_observer
@@ -59,6 +63,7 @@ module BimaPlugin_sket_cnc
     end
 
     def on_reload
+      cancel_panel_job
       detach_observer
       return unless @dialog&.visible?
 
@@ -137,8 +142,8 @@ module BimaPlugin_sket_cnc
           'sheet' => data.fetch('sheet', {}),
           'corner_relief' => data.fetch('corner_relief', {})
         }
-        @last_nest = Backend.run_sync(cmd)
-        @last_nest
+        @last_nest = nil
+        start_panel_job(model, cmd)
       when 'generate_cam'
         cmd = {
           'operation' => 'generate_cam',
@@ -155,13 +160,17 @@ module BimaPlugin_sket_cnc
           'machine' => data.fetch('machine', 'grbl'),
           'project_name' => model ? ModelScanner.model_label(model) : 'sket_cnc'
         }
-        @last_cam = Backend.run_sync(cmd)
-        @last_cam
+        @last_cam = nil
+        start_panel_job(model, cmd)
+      when 'cnc_job_status'
+        panel_job_status(model, data.fetch('job_id'))
+      when 'cnc_job_chunk'
+        panel_job_chunk(model, data.fetch('job_id'), data.fetch('index'))
       when 'toggle_preview'
         if data['visible'] == false
           ViewportPreview.clear(model, manage_operation: true)
         else
-          passes = data['toolpaths'] || @last_cam&.dig('toolpaths')
+          passes = @last_cam&.dig('toolpaths')
           ViewportPreview.show(model, passes, manage_operation: true)
         end
       when 'export_dxf'
@@ -187,6 +196,70 @@ module BimaPlugin_sket_cnc
       else
         raise ArgumentError, "Aksi tidak dikenal: #{action}"
       end
+    end
+
+    def panel_owner(model)
+      "sket_cnc_panel:#{model.object_id}"
+    end
+
+    def start_panel_job(model, command)
+      owner = panel_owner(model)
+      status = Backend.start(owner, command)
+      @panel_job = { id: status.fetch('job_id'), owner: owner, operation: command.fetch('operation') }
+      status
+    end
+
+    def find_panel_job(model, id)
+      job = @panel_job
+      raise ArgumentError, 'Job panel CNC tidak tersedia untuk model ini.' unless job && job[:id] == id && job[:owner] == panel_owner(model)
+
+      job
+    end
+
+    def panel_job_status(model, id)
+      job = find_panel_job(model, id)
+      unless job[:preview]
+        status = Backend.status(job[:owner], id)
+        return status unless status['state'] == 'succeeded'
+
+        result = status.fetch('result')
+        if job[:operation] == 'generate_cam'
+          remember_cam(result)
+        else
+          remember_nest(result)
+        end
+        preview = result.reject { |key| %w[dxf_content gcode_files sim_reports].include?(key) }
+        preview['has_dxf'] = !result['dxf_content'].to_s.empty?
+        if job[:operation] == 'generate_cam'
+          files = result['gcode_files'] || []
+          preview['gcode_files'] = files.map { |file| file.slice('side', 'filename_hint', 'machine', 'line_count') }
+          preview['gcode_sample'] = files.first&.fetch('content', '').to_s.each_line.take(45).join
+          preview['sim_reports'] = (result['sim_reports'] || []).map { |report| report.slice('sheet_index', 'side', 'collisions') }
+        end
+        job[:preview] = JSON.generate(preview, ascii_only: true)
+      end
+      count = (job[:preview].bytesize + PREVIEW_CHUNK_BYTES - 1) / PREVIEW_CHUNK_BYTES
+      { 'job_id' => id, 'state' => 'succeeded', 'chunk_count' => count }
+    end
+
+    def panel_job_chunk(model, id, index)
+      job = find_panel_job(model, id)
+      unless job[:preview] && index.is_a?(Integer) && index >= 0
+        raise ArgumentError, 'Bagian hasil CNC tidak tersedia.'
+      end
+
+      chunk = job[:preview].byteslice(index * PREVIEW_CHUNK_BYTES, PREVIEW_CHUNK_BYTES)
+      raise ArgumentError, 'Bagian hasil CNC tidak tersedia.' if chunk.nil? || chunk.empty?
+
+      { 'chunk' => chunk }
+    end
+
+    def cancel_panel_job
+      job = @panel_job
+      @panel_job = nil
+      Backend.cancel(job[:owner], job[:id]) if job && !job[:preview]
+    rescue Backend::Error
+      nil
     end
 
     def last_nest
