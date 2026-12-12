@@ -74,41 +74,27 @@ pub fn apply_corner_reliefs(
             continue;
         }
 
-        // Direction into the corner material to relieve:
-        // Outward normal for CCW edge: (dy, -dx)
-        let n1 = [u1[1], -u1[0]];
-        let n2 = [u2[1], -u2[0]];
+        if mode != "dogbone" && mode != "t_bone" {
+            out.push(curr);
+            continue;
+        }
         let sign = if is_internal_cutout { 1.0 } else { -1.0 };
 
-        let shift = match mode {
-            "dogbone" => {
-                let dx = (n1[0] + n2[0]) * sign;
-                let dy = (n1[1] + n2[1]) * sign;
-                let dlen = (dx * dx + dy * dy).sqrt().max(1e-6);
-                let dist_c = r * 0.95;
-                [dx / dlen * dist_c, dy / dlen * dist_c]
-            }
-            "t_bone" => {
-                // Shift along the longer adjacent edge normal direction
-                if l1 >= l2 {
-                    [u2[0] * (-sign) * r, u2[1] * (-sign) * r]
-                } else {
-                    [u1[0] * sign * r, u1[1] * sign * r]
-                }
-            }
-            _ => {
-                out.push(curr);
-                continue;
-            }
-        };
-
-        // Insert a compact diamond/loop relief notch at the corner
-        let back = [curr[0] - u1[0] * (r * 0.45), curr[1] - u1[1] * (r * 0.45)];
-        let tip = [curr[0] + shift[0], curr[1] + shift[1]];
-        let ahead = [curr[0] + u2[0] * (r * 0.45), curr[1] + u2[1] * (r * 0.45)];
-        out.push(back);
-        out.push(tip);
-        out.push(ahead);
+        // Outward normal for a CCW edge is (dy, -dx). The relief is a circular
+        // lobe of radius r + clearance, so the cutter can enter the corner
+        // without leaving a V-notch narrower than its own diameter.
+        let n1 = [u1[1] * sign, -u1[0] * sign];
+        let n2 = [u2[1] * sign, -u2[0] * sign];
+        let a1 = n1[1].atan2(n1[0]);
+        let a2 = n2[1].atan2(n2[0]);
+        let sweep = (a2 - a1 + std::f64::consts::PI).rem_euclid(2.0 * std::f64::consts::PI)
+            - std::f64::consts::PI;
+        let r_arc = r + 0.05;
+        let samples = 5usize;
+        for k in 0..samples {
+            let a = a1 + sweep * (k as f64) / ((samples - 1) as f64);
+            out.push([curr[0] + r_arc * a.cos(), curr[1] + r_arc * a.sin()]);
+        }
         added += 1;
     }
 
@@ -654,6 +640,9 @@ pub fn run_nest_and_dxf(
 }
 
 fn fmt_num(v: f64) -> String {
+    if !v.is_finite() || v == 0.0 {
+        return "0".to_string();
+    }
     let s = format!("{v:.4}");
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
@@ -810,6 +799,9 @@ pub fn build_dxf(sheets: &[SheetPlacement]) -> String {
 }
 
 fn write_lwpolyline(out: &mut String, layer: &str, pts: &[[f64; 2]], handle: usize) {
+    if pts.len() < 2 || pts.iter().any(|p| !p[0].is_finite() || !p[1].is_finite()) {
+        return;
+    }
     let _ = write!(
         out,
         "0\r\nLWPOLYLINE\r\n5\r\n{:X}\r\n100\r\nAcDbEntity\r\n8\r\n{}\r\n100\r\nAcDbPolyline\r\n90\r\n{}\r\n70\r\n1\r\n",
@@ -823,6 +815,9 @@ fn write_lwpolyline(out: &mut String, layer: &str, pts: &[[f64; 2]], handle: usi
 }
 
 fn write_circle(out: &mut String, layer: &str, center: [f64; 2], radius: f64, handle: usize) {
+    if !center[0].is_finite() || !center[1].is_finite() || !radius.is_finite() || radius <= 0.0 {
+        return;
+    }
     let _ = write!(
         out,
         "0\r\nCIRCLE\r\n5\r\n{:X}\r\n100\r\nAcDbEntity\r\n8\r\n{}\r\n100\r\nAcDbCircle\r\n10\r\n{}\r\n20\r\n{}\r\n30\r\n0\r\n40\r\n{}\r\n",
@@ -832,4 +827,37 @@ fn write_circle(out: &mut String, layer: &str, center: [f64; 2], radius: f64, ha
         fmt_num(center[1]),
         fmt_num(radius)
     );
+}
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+    use crate::geom2d::dist;
+
+    #[test]
+    fn dogbone_relief_uses_full_tool_radius_arc() {
+        let poly = [
+            [0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [10.0, 20.0], [10.0, 10.0], [0.0, 10.0],
+        ];
+        let (out, added) = apply_corner_reliefs(&poly, "dogbone", 6.0, false);
+        assert_eq!(added, 1);
+        let near_max = out
+            .iter()
+            .map(|p| dist(*p, [10.0, 10.0]))
+            .filter(|d| *d < 5.0)
+            .fold(0.0f64, f64::max);
+        assert!(near_max >= 3.04, "relief terlalu sempit: {near_max}");
+        assert!(near_max <= 3.06, "relief terlalu lebar: {near_max}");
+        assert!(out.iter().all(|p| p[0].is_finite() && p[1].is_finite()));
+    }
+
+    #[test]
+    fn dxf_writer_skips_degenerate_entities() {
+        let mut out = String::new();
+        write_lwpolyline(&mut out, "X", &[[0.0, 0.0]], 1);
+        write_circle(&mut out, "X", [0.0, 0.0], -1.0, 2);
+        write_circle(&mut out, "X", [0.0, 0.0], f64::NAN, 3);
+        assert!(!out.contains("LWPOLYLINE"));
+        assert!(!out.contains("CIRCLE"));
+    }
 }

@@ -26,6 +26,9 @@ pub fn ensure_ccw(pts: &[[f64; 2]]) -> Vec<[f64; 2]> {
 pub fn clean_polygon(pts: &[[f64; 2]]) -> Vec<[f64; 2]> {
     let mut out: Vec<[f64; 2]> = Vec::with_capacity(pts.len());
     for &p in pts {
+        if !p[0].is_finite() || !p[1].is_finite() {
+            continue;
+        }
         if let Some(last) = out.last() {
             if dist(p, *last) <= EPS {
                 continue;
@@ -109,6 +112,11 @@ pub fn fit_circle(pts: &[[f64; 2]]) -> Option<CircleFit> {
 /// Offset a closed CCW polygon by `delta_mm` (>0 outward, <0 inward).
 /// Uses miter-clamped vertex offset and validates area preservation.
 pub fn offset_polygon(pts: &[[f64; 2]], delta_mm: f64) -> Option<Vec<[f64; 2]>> {
+    if !delta_mm.is_finite()
+        || pts.iter().any(|p| !p[0].is_finite() || !p[1].is_finite())
+    {
+        return None;
+    }
     let ccw = ensure_ccw(pts);
     let n = ccw.len();
     if n < 3 {
@@ -142,7 +150,10 @@ pub fn offset_polygon(pts: &[[f64; 2]], delta_mm: f64) -> Option<Vec<[f64; 2]>> 
         } else {
             let unit = [bis[0] / bis_len, bis[1] / bis_len];
             let cos_half = (unit[0] * n1[0] + unit[1] * n1[1]).max(0.25);
-            let miter = (delta_mm / cos_half).clamp(-delta_mm.abs() * 2.5, delta_mm.abs() * 2.5);
+            // shortcut: miter dipotong sejauh radius pisau agar puncak sudut tajam
+            // tidak menabrak komponen tetangga. Upgrade ke arc-join penuh bila
+            // nesting memakai celah < 2 * diameter pisau.
+            let miter = (delta_mm / cos_half).clamp(-delta_mm.abs(), delta_mm.abs());
             out.push([curr[0] + unit[0] * miter, curr[1] + unit[1] * miter]);
         }
     }
@@ -166,6 +177,32 @@ pub fn offset_polygon(pts: &[[f64; 2]], delta_mm: f64) -> Option<Vec<[f64; 2]>> 
 }
 
 /// Intersect a horizontal scanline y = scan_y with polygon edges, returning sorted X pairs.
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+
+    #[test]
+    fn miter_offset_never_protrudes_beyond_tool_radius() {
+        let poly = [[0.0, 0.0], [100.0, 0.0], [0.0, 5.0]];
+        let out = offset_polygon(&poly, 3.0).expect("offset harus valid");
+        let (lo, hi) = bbox_2d(&out);
+        assert!(hi[0] <= 103.001, "miter tembus ke X={}", hi[0]);
+        assert!(lo[0] >= -3.001, "miter tembus ke X={}", lo[0]);
+    }
+
+    #[test]
+    fn offset_rejects_non_finite_vertices() {
+        let poly = [[0.0, 0.0], [f64::NAN, 1.0], [1.0, 0.0]];
+        assert!(offset_polygon(&poly, 3.0).is_none());
+    }
+
+    #[test]
+    fn scanline_skips_non_finite_polygon() {
+        let poly = [[0.0, 0.0], [f64::INFINITY, 1.0], [1.0, 0.0]];
+        assert!(scanline_x_intervals(&poly, 0.5).is_empty());
+    }
+}
+
 pub fn scanline_x_intervals(poly: &[[f64; 2]], scan_y: f64) -> Vec<(f64, f64)> {
     let n = poly.len();
     if n < 3 {
@@ -175,6 +212,9 @@ pub fn scanline_x_intervals(poly: &[[f64; 2]], scan_y: f64) -> Vec<(f64, f64)> {
     for i in 0..n {
         let a = poly[i];
         let b = poly[(i + 1) % n];
+        if !a[0].is_finite() || !a[1].is_finite() || !b[0].is_finite() || !b[1].is_finite() {
+            continue;
+        }
         if (a[1] <= scan_y && b[1] > scan_y) || (b[1] <= scan_y && a[1] > scan_y) {
             let t = (scan_y - a[1]) / (b[1] - a[1]);
             xs.push(a[0] + t * (b[0] - a[0]));
