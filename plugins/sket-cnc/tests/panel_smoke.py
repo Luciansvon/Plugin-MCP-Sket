@@ -148,7 +148,13 @@ def find_browser(explicit: Path | None) -> Path | None:
 
 
 def reply(page, **fields) -> None:
-    page.evaluate("fields => window.sketCncHost.reply({id: cncRequests.at(-1).id, ...fields})", fields)
+    page.evaluate("""fields => {
+      const request = window.cncRequests.at(-1);
+      if (request && ['nest_and_dxf', 'generate_cam'].includes(request.action) && fields.result) {
+        fields.result = { ...fields.result, __job_id: `smoke-${request.id}` };
+      }
+      window.sketCncHost.reply({id: request.id, ...fields});
+    }""", fields)
 
 
 def exercise(browser, output: Path, width: int, height: int) -> None:
@@ -158,9 +164,14 @@ def exercise(browser, output: Path, width: int, height: int) -> None:
     page.add_init_script(HOST_SCRIPT)
     page.goto(PANEL.as_uri())
 
-    reply(page, result={"model_title": "Meja Sketsa", "selection_count": 1, "library": {"tools": FIXTURE_TOOLS, "materials": [], "material": "softwood"}})
+    catalog = [
+        {"id": "catalog-supported", "number": 4, "name": "Pisau katalog 3 mm", "tool_type": "end_mill", "diameter_mm": 3.0, "shank_diameter_mm": 3.0, "flute_length_mm": 12.0, "cut_direction": "upcut", "pass_depth_mm": 2.0, "stepover_pct": 40.0, "feed_rate_mm_min": 900.0, "plunge_rate_mm_min": 300.0, "spindle_rpm": 16000, "cam_supported": True},
+        {"id": "catalog-only", "number": 55, "name": "Pisau katalog khusus", "tool_type": "bowl_tray", "diameter_mm": 19.0, "cam_supported": False, "catalog_only": True},
+    ]
+    reply(page, result={"model_title": "Meja Sketsa", "model_key": "model:smoke", "selection_count": 1, "library": {"tools": FIXTURE_TOOLS, "catalog": catalog, "materials": [], "material": "softwood"}})
     expect(page.locator("#model-label")).to_have_text("Meja Sketsa")
     expect(page.locator("#primary-action")).to_be_in_viewport()
+    expect(page.locator("#save-tools-btn")).to_be_enabled()
 
     # Error path on scan
     page.locator("#scan-selection-btn").click()
@@ -180,6 +191,16 @@ def exercise(browser, output: Path, width: int, height: int) -> None:
 
     # Tab 2: Tools
     page.locator("#tab-tools").click()
+    expect(page.locator("#tool-rows tr")).to_have_count(3)
+    assert page.locator("#tool-catalog-select option[value='catalog-only']").is_disabled()
+    page.locator("#tool-catalog-select").select_option("catalog-supported")
+    page.locator("#tool-catalog-import-btn").click()
+    expect(page.locator("#tool-rows tr")).to_have_count(4)
+    assert page.locator("#tool-rows tr").all_text_contents()[0].startswith("T2")
+    assert page.locator("#tool-rows tr").all_text_contents()[1].startswith("T4")
+    assert page.locator("#tool-rows tr").all_text_contents()[2].startswith("T5")
+    expect(page.locator("#tool-rows [data-delete-tool]")).to_have_count(4)
+    page.locator("#tool-rows [data-delete-tool]").last.click()
     expect(page.locator("#tool-rows tr")).to_have_count(3)
     page.locator("#save-tools-btn").click()
     reply(page, result={"tools": FIXTURE_TOOLS, "material": "hardwood"})
@@ -202,6 +223,10 @@ def exercise(browser, output: Path, width: int, height: int) -> None:
     reply(page, result={"visible": True, "segments_drawn": 3})
     expect(page.locator("#preview-su-btn")).to_have_text("Hapus pratinjau SketchUp")
     page.screenshot(path=output / f"output-{width}x{height}.png")
+    page.locator("#tab-ops25d").click()
+    page.locator("#ops-overcut").fill("0.5")
+    for button in ["#preview-su-btn", "#save-gcode-btn", "#export-dxf-btn"]:
+        expect(page.locator(button)).to_be_disabled()
 
     assert not errors, errors
     page.close()
@@ -214,6 +239,8 @@ def exercise_features(browser, output: Path) -> None:
     page.on("pageerror", lambda err: errors.append(str(err)))
     page.add_init_script(HOST_SCRIPT)
     page.goto(PANEL.as_uri())
+    page.wait_for_function("() => window.cncRequests.some((request) => request.action === 'panel_ready')")
+    reply(page, result={"model_title": "Uji Fitur", "model_key": "model:features", "library": {"tools": FIXTURE_TOOLS, "catalog": [], "materials": [], "material": "softwood"}})
 
     # Public modules must be present and callable before app.js wires the UI.
     api = page.evaluate("""() => ({
@@ -352,6 +379,18 @@ def exercise_sim_integration(browser, output: Path) -> None:
     assert page.locator("#sim-speed").input_value() in {"1", "5", "10", "25"}, "sim speed out of sync"
     assert page.locator("#sim-op-select option").count() >= 1, "operation list is empty"
 
+    # Playback state comes from the player at the end of the range and when Tab 5 is hidden.
+    page.locator("#sim-scrubber").evaluate("node => { node.value = '100'; node.dispatchEvent(new Event('input', { bubbles: true })); }")
+    expect(page.locator("#sim-play-btn")).to_have_text("Putar")
+    page.locator("#sim-scrubber").evaluate("node => { node.value = '0'; node.dispatchEvent(new Event('input', { bubbles: true })); }")
+    page.locator("#sim-speed").select_option("25")
+    page.locator("#sim-play-btn").click()
+    expect(page.locator("#sim-play-btn")).to_have_text("Jeda")
+    page.locator("#tab-advanced").click()
+    expect(page.locator("#sim-play-btn")).to_have_text("Putar")
+    page.locator("#tab-output").click()
+    page.locator("#mode-sim-btn").click()
+
     before = canvas_signature(page)
     assert before["w"] > 1 and before["h"] > 1, before
     assert before["unique"] > 1, before
@@ -372,6 +411,39 @@ def exercise_sim_integration(browser, output: Path) -> None:
     button.click()
     assert not errors, errors
     assert not console_errors, console_errors
+    page.close()
+
+
+def exercise_cache_invalidation(browser) -> None:
+    """A late CAM reply after an input edit must never enable preview or export."""
+    page = browser.new_page(viewport={"width": 1040, "height": 720})
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.add_init_script(HOST_SCRIPT)
+    page.goto(PANEL.as_uri())
+    page.wait_for_function("() => window.cncRequests.some((request) => request.action === 'panel_ready')")
+    reply(page, result={"model_title": "Cache uji", "model_key": "model:cache", "library": {"tools": FIXTURE_TOOLS, "catalog": [], "materials": [], "material": "softwood"}})
+
+    page.locator("#scan-selection-btn").click()
+    page.wait_for_function("() => window.cncRequests.some((request) => request.action === 'scan_parts')")
+    reply(page, result={"model_title": "Cache uji", "parts": FIXTURE_PARTS})
+    page.locator("#tab-advanced").click()
+    page.locator("#calc-all-btn").click()
+    page.wait_for_function("() => window.cncRequests.some((request) => request.action === 'generate_cam')")
+    cam_request = page.evaluate("() => window.cncRequests.findLast((request) => request.action === 'generate_cam')")
+    assert cam_request["data"]["revision"] == 0, cam_request
+
+    assert page.locator("#ops-overcut").get_attribute("max") == "1"
+    page.locator("#vcarve-enabled").check()
+    assert page.evaluate("() => window.cncRequests.findLast((request) => request.action === 'generate_cam').data.ops_25d.overcut_mm") == 0.3
+    reply(page, result={"job_id": "late-ui-job", "state": "running"})
+    expect(page.locator("#notice")).to_contain_text("Respons lama diabaikan")
+    page.wait_for_function("() => window.cncRequests.some((request) => request.action === 'cnc_job_cancel')")
+    reply(page, result={"job_id": "late-ui-job", "state": "cancelled"})
+    expect(page.locator("#save-gcode-btn")).to_be_disabled()
+    expect(page.locator("#preview-su-btn")).to_be_disabled()
+    expect(page.locator("#export-dxf-btn")).to_be_disabled()
+    assert not errors, errors
     page.close()
 
 
@@ -536,6 +608,7 @@ def main() -> None:
                 exercise(browser, args.output, w, h)
             exercise_features(browser, args.output)
             exercise_sim_integration(browser, args.output)
+            exercise_cache_invalidation(browser)
             parity_page = browser.new_page(viewport={"width": 1040, "height": 720})
             check_sket_cnc_simulation(parity_page)
             parity_page.close()

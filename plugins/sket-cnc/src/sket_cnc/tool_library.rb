@@ -5,6 +5,9 @@ require 'json'
 module BimaPlugin_sket_cnc
   module ToolLibrary
     DICT = 'sket_cnc' unless const_defined?(:DICT, false)
+    CATALOG_PATH = File.join(__dir__, 'tool_catalog.json').freeze
+    CAM_TOOL_TYPES = %w[end_mill ball_nose v_bit drill compression down_cut forstner tapered_ball roundover keyhole surfacing].freeze
+    TOOL_TYPES = (CAM_TOOL_TYPES + %w[o_flute dovetail bowl_tray]).freeze
 
     module_function
 
@@ -44,11 +47,11 @@ module BimaPlugin_sket_cnc
           'shank_diameter_mm' => 8.0, 'flute_length_mm' => 35.0, 'cut_direction' => 'upcut', 'tip_radius_mm' => 0.0 },
         { 'id' => 'forstner_15', 'number' => 9, 'name' => 'Bor Forstner 15 mm (Minifix)', 'tool_type' => 'forstner',
           'diameter_mm' => 15.0, 'flutes' => 2, 'v_angle_deg' => 180.0, 'pass_depth_mm' => 2.0,
-          'stepover_pct' => 60.0, 'feed_rate_mm_min' => 500.0, 'plunge_rate_mm_min' => 200.0, 'spindle_rpm' => 2400,
+          'stepover_pct' => 60.0, 'feed_rate_mm_min' => 500.0, 'plunge_rate_mm_min' => 400.0, 'spindle_rpm' => 2400,
           'shank_diameter_mm' => 8.0, 'flute_length_mm' => 18.0, 'cut_direction' => 'straight', 'tip_radius_mm' => 0.0 },
         { 'id' => 'forstner_35', 'number' => 10, 'name' => 'Bor Forstner 35 mm (Engsel)', 'tool_type' => 'forstner',
           'diameter_mm' => 35.0, 'flutes' => 2, 'v_angle_deg' => 180.0, 'pass_depth_mm' => 1.5,
-          'stepover_pct' => 60.0, 'feed_rate_mm_min' => 400.0, 'plunge_rate_mm_min' => 180.0, 'spindle_rpm' => 1200,
+          'stepover_pct' => 60.0, 'feed_rate_mm_min' => 400.0, 'plunge_rate_mm_min' => 360.0, 'spindle_rpm' => 1200,
           'shank_diameter_mm' => 10.0, 'flute_length_mm' => 16.0, 'cut_direction' => 'straight', 'tip_radius_mm' => 0.0 },
         { 'id' => 'ball_6', 'number' => 11, 'name' => 'Pisau Bulat 6 mm (3D)', 'tool_type' => 'ball_nose',
           'diameter_mm' => 6.0, 'flutes' => 2, 'v_angle_deg' => 0.0, 'pass_depth_mm' => 2.5,
@@ -92,27 +95,34 @@ module BimaPlugin_sket_cnc
       ]
     end
 
+    # Candidate data is isolated from the active model tool list. Numbers in
+    # this file are proposals only and must never be assigned during load.
+    def catalog
+      JSON.parse(File.read(CATALOG_PATH, encoding: 'UTF-8'))
+    rescue Errno::ENOENT, JSON::ParserError => error
+      raise ArgumentError, "Katalog pisau tidak dapat dibaca: #{error.message}"
+    end
+
     # Adds missing built-in bits to a saved library without touching custom entries.
     # New defaults get a free tool number so they cannot duplicate old T4/T5/T6.
     def merge_missing_defaults(tools)
       return fallback_tools unless tools.is_a?(Array) && !tools.empty?
+      return tools if tools.length >= 99
 
       existing_ids = tools.filter_map { |t| t['id'].to_s if t.is_a?(Hash) }
       missing = fallback_tools.reject { |t| existing_ids.include?(t['id']) }
       return tools if missing.empty?
 
       used = tools.filter_map { |t| t['number'].to_i if t.is_a?(Hash) && t['number'] }.uniq
-      additions = missing.map do |base|
-        tool = base.dup
-        number = tool['number'].to_i
+      additions = missing.filter_map do |base|
+        number = base['number']
         if used.include?(number)
-          number = (used.max || 0) + 1
-          number = 1 if number > 99
-          number += 1 while used.include?(number) && number <= 99
-          tool['number'] = number
+          number = (1..99).find { |n| !used.include?(n) && !missing.any? { |row| row['number'] == n } }
         end
+        next unless number
+
         used << number
-        tool
+        base.merge('number' => number)
       end
       tools + additions
     end
@@ -125,20 +135,62 @@ module BimaPlugin_sket_cnc
       end
 
       tools = merge_missing_defaults(defaults['tools'] || fallback_tools)
+      tool_errors = []
       material = 'softwood'
       if model&.respond_to?(:get_attribute)
         saved_json = model.get_attribute(DICT, 'tools_json')
         if saved_json.is_a?(String) && !saved_json.empty?
           parsed = JSON.parse(saved_json)
-          tools = merge_missing_defaults(validate_tools!(parsed)) if parsed.is_a?(Array) && !parsed.empty?
+          if parsed.is_a?(Array)
+            tool_errors << { 'index' => nil, 'message' => 'Pustaka berisi 99 slot; default tambahan tidak dimasukkan.' } if parsed.length >= 99
+            tool_errors << { 'index' => nil, 'message' => 'Pustaka tersimpan kosong; memakai default tanpa mengubah data.' } if parsed.empty?
+            valid_rows = []
+            seen_ids = []
+            seen_numbers = []
+            parsed.each_with_index do |row, idx|
+              if valid_rows.length >= 99
+                tool_errors << { 'index' => idx, 'message' => 'Melebihi kapasitas 99; baris tersimpan tetap dipertahankan.' }
+                next
+              end
+              begin
+                candidate = validate_tools!([row]).first
+                if seen_ids.include?(candidate['id'])
+                  raise ArgumentError, 'ID pisau duplikat.'
+                end
+                if seen_numbers.include?(candidate['number'])
+                  raise ArgumentError, 'Nomor T duplikat.'
+                end
+                seen_ids << candidate['id']
+                seen_numbers << candidate['number']
+                valid_rows << candidate
+              rescue ArgumentError, TypeError => error
+                tool_errors << { 'index' => idx, 'message' => error.message }
+              end
+            end
+            if valid_rows.any?
+              tools = merge_missing_defaults(valid_rows)
+              fallback_tools.each do |default|
+                next if valid_rows.any? { |row| row['id'] == default['id'] }
+                next unless valid_rows.any? { |row| row['number'] == default['number'] }
+
+                added = tools.find { |row| row['id'] == default['id'] }
+                status = added ? "tersedia di T#{added['number']}" : 'tidak ditambahkan karena slot penuh'
+                tool_errors << { 'index' => nil, 'message' => "Default #{default['id']} #{status}. Nomor pengguna dipertahankan." }
+              end
+            end
+            tool_errors << { 'index' => nil, 'message' => 'Semua baris tersimpan tidak valid; pustaka tersimpan dibiarkan utuh.' } if valid_rows.empty? && !parsed.empty?
+          else
+            tool_errors << { 'index' => nil, 'message' => 'JSON pustaka harus berupa array; data tersimpan tidak diubah.' }
+          end
         end
         saved_mat = model.get_attribute(DICT, 'material')
-        material = saved_mat if saved_mat.is_a?(String) && !saved_mat.empty?
+        material = saved_mat if %w[softwood hardwood mdf acrylic plywood_hpl].include?(saved_mat)
+        tool_errors << { 'index' => nil, 'message' => "Material '#{saved_mat}' tidak dikenal; memakai softwood." } if saved_mat.is_a?(String) && !saved_mat.empty? && !%w[softwood hardwood mdf acrylic plywood_hpl].include?(saved_mat)
       end
       tools = validate_tools!(tools)
-      { 'tools' => tools, 'materials' => defaults['materials'] || fallback_materials, 'material' => material }
-    rescue JSON::ParserError
-      { 'tools' => fallback_tools, 'materials' => fallback_materials, 'material' => 'softwood' }
+      { 'tools' => tools, 'catalog' => catalog, 'tool_errors' => tool_errors, 'materials' => defaults['materials'] || fallback_materials, 'material' => material }
+    rescue JSON::ParserError => error
+      { 'tools' => validate_tools!(fallback_tools), 'catalog' => catalog, 'tool_errors' => [{ 'index' => nil, 'message' => "JSON pustaka rusak: #{error.message}; data tersimpan tidak diubah." }], 'materials' => fallback_materials, 'material' => 'softwood' }
     end
 
     def save(model, tools:, material: 'softwood', manage_operation: true)
@@ -175,6 +227,7 @@ module BimaPlugin_sket_cnc
 
     def validate_tools!(tools)
       raise ArgumentError, 'Daftar mata pisau harus berupa array.' unless tools.is_a?(Array) && !tools.empty?
+      raise ArgumentError, 'Pustaka hanya dapat menyimpan maksimal 99 mata pisau.' if tools.length > 99
 
       normalized = tools.each_with_index.map do |t, idx|
         raise ArgumentError, 'Format mata pisau tidak valid.' unless t.is_a?(Hash)
@@ -191,24 +244,45 @@ module BimaPlugin_sket_cnc
           raise ArgumentError, 'Setelan kedalaman per lapis, kecepatan makan, atau kecepatan turun mata pisau melewati batas.'
         end
         id = t['id'].to_s.strip
+        type = t['tool_type'].to_s
+        type = 'end_mill' if type.empty?
+        raise ArgumentError, "Jenis pisau '#{type}' tidak dikenal." unless TOOL_TYPES.include?(type)
+        number = integer_number(t.fetch('number', idx + 1), 'Nomor pisau')
+        raise ArgumentError, 'Nomor pisau harus berada pada rentang T1-T99.' unless number.between?(1, 99)
+        flutes = integer_number(t.fetch('flutes', 2), 'Jumlah flute')
+        raise ArgumentError, 'Jumlah flute harus berada pada rentang 1-8.' unless flutes.between?(1, 8)
+        angle = finite_number(t.fetch('v_angle_deg', { 'v_bit' => 90.0, 'tapered_ball' => 5.26 }.fetch(type, 0.0)), 'Sudut V')
+        raise ArgumentError, 'Sudut V harus berada pada rentang 0-180 derajat.' unless angle.between?(0.0, 180.0)
+        stepover = finite_number(t.fetch('stepover_pct', 40.0), 'Stepover')
+        raise ArgumentError, 'Stepover harus berada pada rentang 5-100%.' unless stepover.between?(5.0, 100.0)
+        rpm = integer_number(t.fetch('spindle_rpm', 15_000), 'RPM spindle')
+        raise ArgumentError, 'RPM harus berada pada rentang 1000-30000.' unless rpm.between?(1000, 30_000)
+        tip_radius = finite_number(t.fetch('tip_radius_mm', 0.0), 'Radius ujung')
+        raise ArgumentError, 'Radius ujung melebihi radius alat.' unless tip_radius.between?(0.0, dia * 0.5)
+        if (type == 'tapered_ball' && (tip_radius.zero? || !angle.positive? || angle >= 180)) ||
+           (type == 'v_bit' && !angle.between?(15, 150))
+          raise ArgumentError, 'Periksa sudut dan radius ujung mata pisau.'
+        end
+        direction = t.fetch('cut_direction', 'upcut').to_s
+        raise ArgumentError, 'Arah potong tidak dikenal.' unless %w[upcut downcut compression straight].include?(direction)
 
         {
           'id' => id.empty? ? "tool_#{idx + 1}" : id,
-          'number' => integer_number(t.fetch('number', idx + 1), 'Nomor pisau').clamp(1, 99),
+          'number' => number,
           'name' => t['name'].to_s.strip.empty? ? "Pisau #{idx + 1}" : t['name'].to_s.strip,
-          'tool_type' => %w[end_mill ball_nose v_bit drill compression down_cut forstner tapered_ball roundover keyhole surfacing].include?(t['tool_type'].to_s) ? t['tool_type'].to_s : 'end_mill',
+          'tool_type' => type,
           'diameter_mm' => dia,
-          'flutes' => integer_number(t.fetch('flutes', 2), 'Jumlah flute').clamp(1, 8),
-          'v_angle_deg' => finite_number(t.fetch('v_angle_deg', 90.0), 'Sudut V').clamp(0.0, 180.0),
+          'flutes' => flutes,
+          'v_angle_deg' => angle,
           'pass_depth_mm' => pass_d,
-          'stepover_pct' => finite_number(t.fetch('stepover_pct', 40.0), 'Stepover').clamp(5.0, 100.0),
+          'stepover_pct' => stepover,
           'feed_rate_mm_min' => feed,
           'plunge_rate_mm_min' => plunge,
-          'spindle_rpm' => integer_number(t.fetch('spindle_rpm', 15000), 'RPM spindle').clamp(1000, 30_000),
+          'spindle_rpm' => rpm,
           'shank_diameter_mm' => shank,
           'flute_length_mm' => flute,
-          'cut_direction' => %w[upcut downcut compression straight].include?(t['cut_direction'].to_s) ? t['cut_direction'].to_s : 'upcut',
-          'tip_radius_mm' => [finite_number(t.fetch('tip_radius_mm', 0.0), 'Radius ujung'), 0.0].max
+          'cut_direction' => direction,
+          'tip_radius_mm' => tip_radius
         }
       end
 

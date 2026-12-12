@@ -57,6 +57,7 @@
     var layers = { stock: true, spoilboard: true, toolpath: true, cutter: true, collisions: true };
     var camera = { preset: 'iso', yaw: PRESETS.iso.yaw, pitch: PRESETS.iso.pitch, zoom: 1 };
     var lastTs = 0, lastHudAt = 0, needsRender = true, kernelToken = 0;
+    var visibilityObserver = null;
 
     // app.js normalizes collisions; expose both spellings so either key works.
     function normalizeCollisions(list) {
@@ -92,6 +93,14 @@
       if (!canvas) return false;
       if (canvas.hidden || (canvas.style && canvas.style.display === 'none')) return true;
       if (canvas.isConnected === false) return true;
+      if (canvas.style && canvas.style.visibility === 'hidden') return true;
+      if (global.getComputedStyle) {
+        for (var node = canvas; node && node.nodeType === 1; node = node.parentElement) {
+          var style;
+          try { style = global.getComputedStyle(node); } catch (e) { style = null; }
+          if (style && (style.display === 'none' || style.visibility === 'hidden' || style.contentVisibility === 'hidden')) return true;
+        }
+      }
       return false;
     }
     function cancelLoop() {
@@ -261,6 +270,8 @@
       if (!kernel || total <= 0) return;
       if (progress >= 1) setPositionFromProgress(0);
       playing = true;
+      lastTs = 0;
+      schedule();
       emitHud(true);
     }
     function togglePlay() { if (playing) pause(); else play(); }
@@ -285,7 +296,7 @@
     function stepNext() {
       if (!total) return;
       pause();
-      index = clamp(index + 1, 0, total - 1);
+      if (frac >= 1) index = clamp(index + 1, 0, total - 1);
       frac = 1;
       progress = total > 0 ? (index + frac) / total : 0;
       rebuild();
@@ -294,8 +305,8 @@
     function stepPrev() {
       if (!total) return;
       pause();
-      index = clamp(index - 1, 0, total - 1);
-      frac = 1;
+      if (frac > 0) frac = 0;
+      else if (index > 0) { index = index - 1; frac = 1; }
       progress = total > 0 ? (index + frac) / total : 0;
       rebuild();
       emitHud(true);
@@ -324,13 +335,22 @@
     function jumpToNextCollision() {
       if (!kernel || !kernel.collisions) return null;
       var found = null;
-      kernel.collisions.some(function (c) {
-        if (c.segIndex > index || (c.segIndex === index && frac < 1)) { found = c; return true; }
+      var all = normalizeCollisions(kernel.collisions);
+      if (cam && Array.isArray(cam.sim_reports)) cam.sim_reports.forEach(function (report) {
+        var reports = report && Array.isArray(report.collisions) ? report.collisions : [];
+        reports.forEach(function (c) { all.push(c); });
+      });
+      all = all.map(function (c) {
+        return { raw: c, segIndex: finite(c.segIndex, finite(c.seg_index, finite(c.segment_index, NaN))) };
+      }).filter(function (c) { return isFinite(c.segIndex) && c.segIndex >= 0 && c.segIndex < total; })
+        .sort(function (a, b) { return a.segIndex - b.segIndex; });
+      all.some(function (c) {
+        if (c.segIndex > index || (c.segIndex === index && frac < 1)) { found = c.raw; return true; }
         return false;
       });
       if (!found) return null;
       pause();
-      index = clamp(found.segIndex, 0, Math.max(0, total - 1));
+      index = clamp(finite(found.segIndex, finite(found.seg_index, found.segment_index)), 0, Math.max(0, total - 1));
       frac = 1;
       progress = total > 0 ? (index + frac) / total : 0;
       rebuild();
@@ -437,7 +457,9 @@
           widthMm: widthMm, lengthMm: lengthMm, thicknessMm: thicknessMm,
           originX: originX, originY: originY, material: material,
           toolpaths: selectedToolpaths, tools: tools,
-          doubleSided: combined, focusPiece: focusPiece
+          doubleSided: combined, focusPiece: focusPiece,
+          overcutMm: finite(opt.overcut_mm, finite(cam && cam.overcut_mm, 0)),
+          simReports: cam && Array.isArray(cam.sim_reports) ? cam.sim_reports : []
         });
       }
       if (kernel) { originX = kernel.originX; originY = kernel.originY; }
@@ -459,6 +481,7 @@
         try { if (global.document) global.document.removeEventListener(l[0], l[1]); } catch (e) {}
       });
       docListeners = [];
+      if (visibilityObserver) { try { visibilityObserver.disconnect(); } catch (e) {} visibilityObserver = null; }
       if (renderer && typeof renderer.dispose === 'function') {
         try { renderer.dispose(); } catch (e) {}
       }
@@ -478,10 +501,17 @@
 
     if (global.document && typeof global.document.addEventListener === 'function') {
       var onVisibility = function () {
-        if (global.document.hidden) cancelLoop(); else schedule();
+        if (global.document.hidden) cancelLoop(); else { lastTs = 0; schedule(); }
       };
       global.document.addEventListener('visibilitychange', onVisibility);
       docListeners.push(['visibilitychange', onVisibility]);
+      if (typeof global.MutationObserver === 'function' && global.document.documentElement) {
+        visibilityObserver = new global.MutationObserver(function () {
+          if (canvasHidden()) cancelLoop();
+          else { lastTs = 0; if (needsRender) renderFrame(); schedule(); }
+        });
+        visibilityObserver.observe(global.document.documentElement, { attributes: true, childList: true, subtree: true, attributeFilter: ['class', 'style', 'hidden'] });
+      }
     }
 
     needsRender = true;

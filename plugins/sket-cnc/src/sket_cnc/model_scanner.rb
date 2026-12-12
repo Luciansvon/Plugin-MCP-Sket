@@ -4,25 +4,37 @@ module BimaPlugin_sket_cnc
   module ModelScanner
     MM_PER_INCH = 25.4 unless const_defined?(:MM_PER_INCH, false)
     PREVIEW_GROUP_NAME = 'SketCNC_Pratinjau_Jalur' unless const_defined?(:PREVIEW_GROUP_NAME, false)
+    MAX_SCAN_FACES = 50_000 unless const_defined?(:MAX_SCAN_FACES, false)
+    MAX_SURFACE_TRIANGLES = 4_000 unless const_defined?(:MAX_SURFACE_TRIANGLES, false)
 
     module_function
 
     def scan(model, scope: 'auto')
       raise ArgumentError, 'Buka model SketchUp terlebih dahulu.' unless model
 
+      @diagnostics = []
       candidates = collect_candidates(model, scope)
       parts = []
       candidates.each_with_index do |entry, idx|
         entity, parent_tr = entry
-        part = extract_part(entity, idx + 1, parent_tr)
-        parts << part if part
+        begin
+          part = extract_part(entity, idx + 1, parent_tr)
+          if part
+            parts << part
+          else
+            @diagnostics << diagnostic(entity, 'no_board_geometry', 'Komponen tidak memiliki bidang papan yang dapat dipindai.')
+          end
+        rescue StandardError => e
+          @diagnostics << diagnostic(entity, 'scan_failed', e.message)
+        end
       end
 
       {
         'model_title' => model_label(model),
         'scope' => scope,
         'part_count' => parts.length,
-        'parts' => parts
+        'parts' => parts,
+        'diagnostics' => @diagnostics.dup
       }
     end
 
@@ -44,14 +56,19 @@ module BimaPlugin_sket_cnc
               model.active_entities.to_a
             end
 
+      context = model.respond_to?(:edit_transform) ? model.edit_transform : nil
       parts = []
       raw.each do |ent|
         next unless component_or_group?(ent)
+        unless visible_entity?(ent)
+          @diagnostics << diagnostic(ent, 'hidden_entity_skipped', 'Komponen atau tag tersembunyi tidak dipindai.')
+          next
+        end
         next if ent.respond_to?(:name) && ent.name == PREVIEW_GROUP_NAME
 
-        nested = nested_leaf_parts(ent, nil)
+        nested = nested_leaf_parts(ent, context)
         if nested.empty?
-          parts << [ent, nil]
+          parts << [ent, context]
         else
           parts.concat(nested)
         end
@@ -61,16 +78,26 @@ module BimaPlugin_sket_cnc
 
     # Kembalikan pasangan [leaf, parent_world_tr] agar skala/rotasi induk tidak hilang.
     def nested_leaf_parts(container, parent_tr)
+      return [] unless visible_entity?(container)
+
       ents = definition_entities(container)
       return [] unless ents
 
+      children = ents.select do |e|
+        next false unless component_or_group?(e)
+        unless visible_entity?(e)
+          @diagnostics << diagnostic(e, 'hidden_entity_skipped', 'Komponen atau tag tersembunyi tidak dipindai.')
+          next false
+        end
+
+        true
+      end
       has_faces = ents.any? { |e| e.is_a?(Sketchup::Face) }
-      return [] if has_faces
+      return [] if has_faces && children.empty?
 
       world_tr = compose(parent_tr, transformation_of(container))
       leaves = []
-      ents.each do |child|
-        next unless component_or_group?(child)
+      children.each do |child|
         next if child.respond_to?(:name) && child.name == PREVIEW_GROUP_NAME
 
         sub = nested_leaf_parts(child, world_tr)
@@ -81,6 +108,22 @@ module BimaPlugin_sket_cnc
         end
       end
       leaves
+    end
+
+    def visible_entity?(entity)
+      return false if entity.respond_to?(:hidden?) && entity.hidden?
+      return false if entity.respond_to?(:visible?) && !entity.visible?
+
+      layer = entity.respond_to?(:layer) ? entity.layer : nil
+      return false if layer && layer.respond_to?(:visible?) && !layer.visible?
+
+      true
+    rescue StandardError
+      false
+    end
+
+    def diagnostic(entity, code, message)
+      { 'entity' => resolve_name(entity, 0), 'code' => code, 'message' => message.to_s[0, 240] }
     end
 
     def component_or_group?(ent)
@@ -164,52 +207,72 @@ module BimaPlugin_sket_cnc
 
       faces = ents.grep(Sketchup::Face)
       return nil if faces.empty?
+      if faces.length > MAX_SCAN_FACES
+        raise ArgumentError, "Papan melampaui batas pemindaian #{MAX_SCAN_FACES} bidang."
+      end
 
       world = compose(parent_tr, transformation_of(entity))
       matrix = world.respond_to?(:to_a) ? world.to_a : nil
-      return nil unless matrix.is_a?(Array) && matrix.length >= 16
+      raise ArgumentError, 'Transformasi papan tidak valid.' unless matrix.is_a?(Array) && matrix.length >= 16
 
-      pts_mm = []
-      faces.each do |face|
-        face.vertices.each do |v|
-          pts_mm << transform_point(matrix, v.position.to_a)
-        end
+      matrix = matrix.first(16).map { |v| Float(v) }
+      raise ArgumentError, 'Transformasi papan harus bernilai finite.' unless matrix.all?(&:finite?)
+      homogeneous_w = matrix[15]
+      raise ArgumentError, 'Transformasi papan singular atau terlalu kecil.' if homogeneous_w.abs <= 1e-12
+      axis_scale = [
+        Math.sqrt(matrix[0]**2 + matrix[1]**2 + matrix[2]**2),
+        Math.sqrt(matrix[4]**2 + matrix[5]**2 + matrix[6]**2),
+        Math.sqrt(matrix[8]**2 + matrix[9]**2 + matrix[10]**2)
+      ].map { |s| s / homogeneous_w.abs }
+      raise ArgumentError, 'Transformasi papan singular atau terlalu kecil.' if axis_scale.any? { |s| !s.finite? || s <= 1e-12 }
+
+      basis = 3.times.map { |i| matrix[i * 4, 3].map { |n| n / (axis_scale[i] * homogeneous_w) } }
+      if basis.combination(2).any? { |a, b| a.zip(b).sum { |u, v| u * v }.abs > 1e-6 }
+        raise ArgumentError, 'Transformasi papan miring atau singular. Periksa skala grup bertingkat.'
       end
-      return nil if pts_mm.empty?
 
-      mins = [0, 1, 2].map { |ax| pts_mm.map { |p| p[ax] }.min }
-      maxs = [0, 1, 2].map { |ax| pts_mm.map { |p| p[ax] }.max }
-      dims = [maxs[0] - mins[0], maxs[1] - mins[1], maxs[2] - mins[2]]
+      local_pts = faces.flat_map { |face| face.vertices.map { |v| v.position.to_a.first(3).map { |n| Float(n) } } }
+      raise ArgumentError, 'Papan tidak memiliki vertex yang dapat dibaca.' if local_pts.empty?
+      raise ArgumentError, 'Vertex papan harus bernilai finite.' unless local_pts.flatten.all?(&:finite?)
+
+      mins_local = 3.times.map { |ax| local_pts.map { |pt| pt[ax] }.min }
+      maxs_local = 3.times.map { |ax| local_pts.map { |pt| pt[ax] }.max }
+      dims = 3.times.map { |ax| (maxs_local[ax] - mins_local[ax]) * axis_scale[ax] * MM_PER_INCH }
       return nil if dims.any? { |d| d <= 0.1 }
 
-      # Axis paling tipis adalah ketebalan (lokal Z untuk CNC).
+      # Board coordinates stay in its definition frame; world rotation must not
+      # turn an 18 mm panel into a much thicker world-axis bounding box.
       thick_axis = (0..2).min_by { |ax| dims[ax] }
-      u_axis = (thick_axis + 1) % 3
-      v_axis = (thick_axis + 2) % 3
+      u_axis, v_axis = ([0, 1, 2] - [thick_axis])
       thickness_mm = dims[thick_axis].round(3)
       width_mm = dims[u_axis].round(2)
       height_mm = dims[v_axis].round(2)
-
-      top_val = maxs[thick_axis]
-      bot_val = mins[thick_axis]
-
-      proj = lambda do |pt3|
-        p = transform_point(matrix, pt3)
-        [p[0] - mins[0], p[1] - mins[1], p[2] - mins[2]]
-      end
       proj2 = lambda do |pt3|
-        p = proj.call(pt3)
-        [p[u_axis].round(4), p[v_axis].round(4)]
+        p = pt3.first(3).map { |n| Float(n) }
+        [(p[u_axis] - mins_local[u_axis]) * axis_scale[u_axis] * MM_PER_INCH,
+         (p[v_axis] - mins_local[v_axis]) * axis_scale[v_axis] * MM_PER_INCH].map { |n| n.round(4) }
       end
+      top_val = (maxs_local[thick_axis] - mins_local[thick_axis]) * axis_scale[thick_axis] * MM_PER_INCH
+      bot_val = 0.0
+      # Preserve local dimensions while orienting the stock normal consistently.
+      direction = basis[thick_axis].max_by(&:abs).negative? ? -1 : 1
+      height_at = lambda do |point|
+        z = (Float(point[thick_axis]) - mins_local[thick_axis]) * axis_scale[thick_axis] * MM_PER_INCH
+        direction.negative? ? top_val - z : z
+      end
+      local_normals = faces.to_h do |face|
+        normal = face.normal.to_a.first(3).map { |n| Float(n) }
+        magnitude = Math.sqrt(normal.sum { |n| n * n })
+        raise ArgumentError, 'Normal bidang tidak valid.' unless normal.all?(&:finite?) && magnitude > 1e-12
 
-      world_normals = {}
-      faces.each { |face| world_normals[face.object_id] = transform_normal(matrix, face.normal.to_a) }
+        [face.object_id, normal.map { |n| n / magnitude }]
+      end
 
       # Dinding vertikal (|nz| <= 0.05) bukan flat dan bukan bidang 3D.
       flat_faces = []
       sloped_faces = []
       faces.each do |face|
-        nz = world_normals.fetch(face.object_id)[thick_axis].abs
+        nz = local_normals.fetch(face.object_id)[thick_axis].abs
         if nz >= 0.92
           flat_faces << face
         elsif nz > 0.05
@@ -220,7 +283,7 @@ module BimaPlugin_sket_cnc
       # Lantai di antara atas/bawah menandakan kantong buta, bukan lubang tembus.
       intermediate = []
       flat_faces.each do |face|
-        z = transform_point(matrix, face.vertices.first.position.to_a)[thick_axis]
+        z = height_at.call(face.vertices.first.position.to_a)
         depth_from_top = top_val - z
         depth_from_bottom = z - bot_val
         next unless depth_from_top > 0.2 && depth_from_bottom > 0.2
@@ -228,7 +291,7 @@ module BimaPlugin_sket_cnc
         ring = face.outer_loop.vertices.map { |v| proj2.call(v.position.to_a) }
         next if polygon_area(ring).abs < 2.0
 
-        side = world_normals.fetch(face.object_id)[thick_axis] >= 0 ? 'top' : 'bottom'
+        side = local_normals.fetch(face.object_id)[thick_axis] * direction >= 0 ? 'top' : 'bottom'
         depth = side == 'top' ? depth_from_top : depth_from_bottom
         intermediate << { ring: ring, side: side, depth: depth.round(3) }
       end
@@ -241,19 +304,31 @@ module BimaPlugin_sket_cnc
       primary_side = 'top'
 
       boundary_faces = flat_faces.select do |face|
-        z = transform_point(matrix, face.vertices.first.position.to_a)[thick_axis]
+        z = height_at.call(face.vertices.first.position.to_a)
         (z - top_val).abs < 0.25 || (z - bot_val).abs < 0.25
       end
-      primary_face = boundary_faces.max_by do |face|
-        polygon_area(face.outer_loop.vertices.map { |v| proj2.call(v.position.to_a) }).abs
-      end
-      if primary_face
-        primary_side = world_normals.fetch(primary_face.object_id)[thick_axis] >= 0 ? 'top' : 'bottom'
-        outline = primary_face.outer_loop.vertices.map { |v| proj2.call(v.position.to_a) }
-        primary_face.loops.each do |lp|
+      primary_side = 'top'
+      if boundary_faces.any?
+        # Remove shared edges without filling concave notches.
+        # Interior loops remain sourced from their owning face exactly once.
+        top_faces = boundary_faces.select do |face|
+          z = height_at.call(face.vertices.first.position.to_a)
+          (z - top_val).abs < 0.25
+        end
+        primary_faces = top_faces.empty? ? boundary_faces : top_faces
+        primary_side = local_normals.fetch(primary_faces.first.object_id)[thick_axis] * direction >= 0 ? 'top' : 'bottom'
+        outline_rings = primary_faces.map { |face| face.outer_loop.vertices.map { |v| proj2.call(v.position.to_a) } }
+        outline = joined_boundary(outline_rings)
+        seen_loops = {}
+        primary_faces.each do |primary_face|
+          primary_face.loops.each do |lp|
           next if lp.outer?
 
           ring = lp.vertices.map { |v| proj2.call(v.position.to_a) }
+          key = canonical_ring(ring)
+          next if seen_loops[key]
+
+          seen_loops[key] = true
           next if intermediate.any? { |floor| same_footprint?(ring, floor[:ring]) }
 
           if (circ = circle_fit(ring)) && circ[:radius] * 2.0 <= 25.0
@@ -265,6 +340,7 @@ module BimaPlugin_sket_cnc
             }
           else
             through_holes << ring
+          end
           end
         end
       end
@@ -299,14 +375,16 @@ module BimaPlugin_sket_cnc
             next unless poly.length >= 3
 
             tri = poly[0, 3].map do |pt_idx|
-              pt = pm.point_at(pt_idx.abs).to_a
-              p = proj.call(pt)
-              [p[u_axis].round(3), p[v_axis].round(3), (p[thick_axis] - thickness_mm).round(3)]
+              pt = pm.point_at(pt_idx.abs).to_a.first(3).map { |n| Float(n) }
+              [((pt[u_axis] - mins_local[u_axis]) * axis_scale[u_axis] * MM_PER_INCH).round(3),
+               ((pt[v_axis] - mins_local[v_axis]) * axis_scale[v_axis] * MM_PER_INCH).round(3),
+               (height_at.call(pt) - top_val).round(3)]
             end
             surface_triangles << tri
-            break if surface_triangles.length >= 4000
+            if surface_triangles.length > MAX_SURFACE_TRIANGLES
+              raise ArgumentError, "Permukaan 3D melampaui batas #{MAX_SURFACE_TRIANGLES} segitiga."
+            end
           end
-          break if surface_triangles.length >= 4000
         end
       end
 
@@ -344,10 +422,48 @@ module BimaPlugin_sket_cnc
     end
 
     def resolve_grain(entity)
-      return 'none' unless entity.respond_to?(:get_attribute)
-
-      val = entity.get_attribute('bima_bom', 'grain') || entity.get_attribute('sket_cnc', 'grain')
+      definition = entity.respond_to?(:definition) ? entity.definition : nil
+      val = if entity.respond_to?(:get_attribute)
+              entity.get_attribute('bima_bom', 'grain') || entity.get_attribute('sket_cnc', 'grain')
+            end
+      if val.nil? && definition&.respond_to?(:get_attribute)
+        val = definition.get_attribute('bima_bom', 'grain') || definition.get_attribute('sket_cnc', 'grain')
+      end
       %w[x y none].include?(val.to_s) ? val.to_s : 'none'
+    end
+
+    def joined_boundary(rings)
+      return rings.first if rings.length == 1
+
+      edges = Hash.new(0)
+      rings.each do |ring|
+        ring.each_with_index { |a, i| edges[[a, ring[(i + 1) % ring.length]].sort] += 1 }
+      end
+      graph = Hash.new { |map, k| map[k] = [] }
+      edges.each do |(a, b), count|
+        next if count == 2
+        raise ArgumentError, 'Tepi papan bertumpuk.' unless count == 1
+
+        graph[a] << b
+        graph[b] << a
+      end
+      unless graph.length >= 3 && graph.values.all? { |adjacent| adjacent.size == 2 }
+        raise ArgumentError, 'Kontur luar papan terputus atau bercabang.'
+      end
+      result = [graph.keys.first]
+      loop do
+        following = graph.fetch(result.last).find { |v| v != result[-2] }
+        break if following == result.first
+
+        result << following
+      end
+      raise ArgumentError, 'Lebih dari satu kontur luar pada papan.' unless result.size == graph.size
+
+      result
+    end
+
+    def canonical_ring(ring)
+      ring.map { |point| point.map { |n| (n.to_f * 1000).round } }.sort
     end
 
     def ring_bounds(ring)

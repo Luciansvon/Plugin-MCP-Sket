@@ -7,13 +7,17 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-from package_plugin import PLUGIN_ID, ROOT, payload
+from package_plugin import PLUGIN_ID, ROOT, payload, validate_members
 
 
 def build(output: Path, members: dict[str, bytes]) -> str:
+    members = validate_members(members)
     if output.suffix.lower() != ".rbz":
         raise ValueError("Nama hasil build harus berakhiran .rbz.")
+    if output.is_symlink():
+        raise ValueError(f"Path hasil build tidak boleh berupa symlink: {output}")
     output.parent.mkdir(parents=True, exist_ok=True)
+    output = output.parent.resolve(strict=True) / output.name
     with NamedTemporaryFile(dir=output.parent, prefix=".pack-", delete=False) as handle:
         staging = Path(handle.name)
     try:

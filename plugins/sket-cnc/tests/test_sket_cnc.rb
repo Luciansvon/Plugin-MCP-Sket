@@ -752,6 +752,56 @@ class SketCncTest < Minitest::Test
     controller&.remember_cam(nil)
   end
 
+  def test_panel_discards_completed_job_after_revision_changes
+    controller = BimaPlugin_sket_cnc::DialogController
+    backend = BimaPlugin_sket_cnc::Backend
+    model = Sketchup::Model.new(title: 'Job Usang')
+    key = controller.model_key(model)
+    controller.instance_variable_set(:@panel_revisions, {})
+    backend.stub(:start, ->(_owner, _command) { { 'job_id' => 'late-job', 'state' => 'running' } }) do
+      started = controller.dispatch(model, 'generate_cam', { 'revision' => 4, 'model_key' => key })
+      assert_equal 'running', started['state']
+    end
+    backend.stub(:status, ->(*) { flunk 'stale job result must not be read or cached' }) do
+      stale = controller.dispatch(model, 'cnc_job_status', { 'job_id' => 'late-job', 'revision' => 5, 'model_key' => key })
+      assert_equal 'cancelled', stale['state']
+      assert_nil controller.last_cam
+      assert_raises(ArgumentError) do
+        controller.dispatch(model, 'cnc_job_chunk', { 'job_id' => 'late-job', 'index' => 0, 'revision' => 5, 'model_key' => key })
+      end
+    end
+    assert_raises(ArgumentError) do
+      controller.dispatch(model, 'cnc_job_status', { 'job_id' => 'late-job', 'revision' => 3, 'model_key' => key })
+    end
+  ensure
+    controller&.instance_variable_set(:@panel_job, nil)
+    controller&.instance_variable_set(:@panel_revisions, {})
+    controller&.remember_cam(nil)
+  end
+
+  def test_panel_cancel_uses_owned_job_when_active_model_changes
+    controller = BimaPlugin_sket_cnc::DialogController
+    backend = BimaPlugin_sket_cnc::Backend
+    model_a = Sketchup::Model.new(title: 'Model Job')
+    model_b = Sketchup::Model.new(title: 'Model Baru')
+    owner_seen = nil
+    controller.instance_variable_set(:@panel_revisions, {})
+    backend.stub(:start, ->(_owner, _command) { { 'job_id' => 'cross-model-job', 'state' => 'running' } }) do
+      controller.dispatch(model_a, 'generate_cam', { 'revision' => 1, 'model_key' => controller.model_key(model_a) })
+    end
+    backend.stub(:cancel, ->(owner, id) { owner_seen = [owner, id]; { 'job_id' => id, 'state' => 'cancelled' } }) do
+      result = controller.dispatch(model_b, 'cnc_job_cancel', {
+        'job_id' => 'cross-model-job', 'revision' => 0, 'model_key' => controller.model_key(model_a)
+      })
+      assert_equal 'cancelled', result['state']
+    end
+    assert_equal [controller.panel_owner(model_a), 'cross-model-job'], owner_seen
+  ensure
+    controller&.instance_variable_set(:@panel_job, nil)
+    controller&.instance_variable_set(:@panel_revisions, {})
+    controller&.remember_cam(nil)
+  end
+
   def test_dialog_export_ignores_html_input_and_honors_safety_gate
     Dir.mktmpdir('sket-cnc-dialog-') do |dir|
       chosen = File.join(dir, 'from_dialog.nc')
@@ -761,9 +811,11 @@ class SketCncTest < Minitest::Test
                             'line_count' => 1, 'content' => "G21\nM30\n" }],
         'safety_checks' => [{ 'level' => 'warning', 'message' => 'ok' }]
       }
-      BimaPlugin_sket_cnc::DialogController.instance_variable_set(:@last_cam, cam)
+      BimaPlugin_sket_cnc::DialogController.remember_cam(cam, model: nil, revision: 0, source: 'panel', job_id: 'fixture-cam')
 
       result = BimaPlugin_sket_cnc::DialogController.dispatch(nil, 'export_gcode', {
+        'revision' => 0, 'model_key' => BimaPlugin_sket_cnc::DialogController.model_key(nil),
+        'source' => 'panel', 'job_id' => 'fixture-cam',
         'path' => File.join(dir, 'evil.rb'),
         'gcode_files' => [{ 'side' => 'top', 'content' => 'MALICIOUS' }]
       })
@@ -775,7 +827,10 @@ class SketCncTest < Minitest::Test
       cam['safety_checks'] << { 'level' => 'error', 'message' => 'parts_exceed_sheet' }
       blocked = File.join(dir, 'blocked.nc')
       error = assert_raises(ArgumentError) do
-        BimaPlugin_sket_cnc::DialogController.dispatch(nil, 'export_gcode', { 'path' => blocked })
+        BimaPlugin_sket_cnc::DialogController.dispatch(nil, 'export_gcode', {
+          'revision' => 0, 'model_key' => BimaPlugin_sket_cnc::DialogController.model_key(nil),
+          'source' => 'panel', 'job_id' => 'fixture-cam', 'path' => blocked
+        })
       end
       assert_match(/keamanan/, error.message)
       assert_match(/parts_exceed_sheet/, error.message)
@@ -783,13 +838,44 @@ class SketCncTest < Minitest::Test
 
       # DXF: path dan konten dari HtmlDialog juga diabaikan.
       nest = { 'dxf_content' => "0\nREAL_DXF\n" }
-      BimaPlugin_sket_cnc::DialogController.instance_variable_set(:@last_nest, nest)
+      BimaPlugin_sket_cnc::DialogController.remember_nest(nest, model: nil, revision: 0, source: 'panel', job_id: 'fixture-nest')
       UI.savepanel_result = File.join(dir, 'from_dialog.dxf')
       BimaPlugin_sket_cnc::DialogController.dispatch(nil, 'export_dxf', {
+        'revision' => 0, 'model_key' => BimaPlugin_sket_cnc::DialogController.model_key(nil),
+        'source' => 'panel', 'result_source' => 'nest', 'job_id' => 'fixture-nest',
         'path' => File.join(dir, 'evil.dxf'), 'dxf_content' => 'FAKE_DXF'
       })
       assert_includes File.binread(File.join(dir, 'from_dialog.dxf')), 'REAL_DXF'
     end
+  end
+
+  def test_export_requires_current_model_revision_and_uses_requested_dxf_source
+    controller = BimaPlugin_sket_cnc::DialogController
+    model_a = Sketchup::Model.new(title: 'Model A')
+    model_b = Sketchup::Model.new(title: 'Model B')
+    nest_a = { 'dxf_content' => "0\nNEST_A\n" }
+    cam_a = { 'dxf_content' => "0\nCAM_A\n", 'gcode_files' => [{ 'content' => "G21\n" }], 'safety_checks' => [] }
+    controller.remember_nest(nest_a, model: model_a, revision: 4, source: 'panel', job_id: 'nest-a')
+    controller.remember_cam(cam_a, model: model_a, revision: 4, source: 'panel', job_id: 'cam-a')
+
+    assert controller.result_eligible?(:nest, model: model_a, revision: 4, source: 'panel', job_id: 'nest-a')
+    refute controller.result_eligible?(:cam, model: model_a, revision: 5, source: 'panel', job_id: 'cam-a')
+    refute controller.result_eligible?(:cam, model: model_b, revision: 4, source: 'panel', job_id: 'cam-a')
+    refute controller.result_eligible?(:cam, model: model_a, revision: 4, source: 'panel', job_id: 'different-job')
+
+    Dir.mktmpdir('sket-cnc-fresh-dxf-') do |dir|
+      path = File.join(dir, 'fresh.dxf')
+      UI.savepanel_result = path
+      controller.dispatch(model_a, 'export_dxf', { 'revision' => 4, 'model_key' => controller.model_key(model_a), 'result_source' => 'nest', 'job_id' => 'nest-a' })
+      assert_includes File.binread(path), 'NEST_A'
+      refute_includes File.binread(path), 'CAM_A'
+      assert_raises(ArgumentError) do
+        controller.dispatch(model_a, 'export_gcode', { 'revision' => 5, 'model_key' => controller.model_key(model_a), 'job_id' => 'cam-a' })
+      end
+    end
+  ensure
+    controller&.remember_cam(nil)
+    controller&.remember_nest(nil)
   end
 
   def test_ecosystem_bridge_export_ignores_args_and_honors_safety_gate
@@ -800,9 +886,11 @@ class SketCncTest < Minitest::Test
         'gcode_files' => [{ 'side' => 'top', 'filename_hint' => 'bridge.nc', 'content' => "G21\n" }],
         'safety_checks' => []
       }
-      BimaPlugin_sket_cnc::DialogController.instance_variable_set(:@last_cam, cam)
+      cam['result_id'] = 'mcp-cam-fixture'
+      BimaPlugin_sket_cnc::DialogController.remember_cam(cam, model: nil, source: 'mcp')
       BimaPlugin_sket_cnc::EcosystemBridge.export_files({
         'kind' => 'gcode', 'path' => File.join(dir, 'evil.rb'),
+        'result_id' => 'mcp-cam-fixture',
         'gcode_files' => [{ 'content' => 'MALICIOUS' }]
       })
       assert File.file?(chosen)
@@ -811,7 +899,7 @@ class SketCncTest < Minitest::Test
 
       cam['safety_checks'] = [{ 'level' => 'error', 'message' => 'collision' }]
       assert_raises(ArgumentError) do
-        BimaPlugin_sket_cnc::EcosystemBridge.export_files({ 'kind' => 'gcode' })
+        BimaPlugin_sket_cnc::EcosystemBridge.export_files({ 'kind' => 'gcode', 'result_id' => 'mcp-cam-fixture' })
       end
     end
   end
@@ -1040,17 +1128,19 @@ class SketCncTest < Minitest::Test
 
     model = build_sample_model
     parts = BimaPlugin_sket_cnc::ModelScanner.scan(model, scope: 'auto').fetch('parts')
+    parts.first['v_carve_contours'] = [[[180, 70], [260, 70], [260, 95], [180, 95]]]
     res = BimaPlugin_sket_cnc::Backend.run_sync({
       'operation' => 'generate_cam',
       'parts' => parts,
       'material' => 'softwood',
       'machine' => 'grbl',
       'v_carve' => { 'enabled' => true, 'tool_id' => 'vbit_90_12', 'flat_depth_mm' => 3.0 },
-      'double_sided' => { 'enabled' => true, 'flip_axis' => 'x', 'pin_diameter_mm' => 6.0, 'pin_depth_mm' => 10.0 },
+      'double_sided' => { 'enabled' => true, 'flip_axis' => 'x', 'pin_diameter_mm' => 5.0, 'pin_depth_mm' => 10.0 },
       'surface_3d' => { 'enabled' => true, 'roughing_tool_id' => 'endmill_6', 'finishing_tool_id' => 'ball_6' }
     })
     assert res['sheets'].length >= 1
-    assert res['gcode_files'].length == 2
+    assert_equal 2, res['gcode_files'].length, res['safety_checks'].inspect
+    assert_includes res['toolpaths'].map { |pass| pass['operation'] }, 'v_carve'
     assert res['registration_pins'].length == 3
   end
 

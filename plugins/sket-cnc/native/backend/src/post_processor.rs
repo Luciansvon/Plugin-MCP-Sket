@@ -125,12 +125,12 @@ impl Writer {
 fn operation_rank(operation: &str) -> u8 {
     match operation {
         "registration_pin" => 0,
-        "drill" => 1,
-        "pocket" => 2,
-        "v_carve" => 3,
-        "chamfer" => 4,
-        "surface_3d_roughing" => 5,
-        "surface_3d_finishing" => 6,
+        "pocket" => 4,
+        "surface_3d_roughing" => 1,
+        "surface_3d_finishing" => 2,
+        "drill" => 3,
+        "v_carve" => 5,
+        "chamfer" => 6,
         "profile_inside" => 7,
         "profile_outside" => 100,
         _ => 50,
@@ -185,10 +185,12 @@ pub fn prepare_toolpaths(
             operation_rank(&pass.operation),
         )
     });
+    let mut last_position: BTreeMap<(usize, String), [f64; 3]> = BTreeMap::new();
     for pass in passes {
         let tool = effective_tool(tools, &pass.tool_id, material);
         let mut segments = Vec::with_capacity(pass.segments.len());
-        let mut current = None;
+        let key = (pass.sheet_index, pass.side.clone());
+        let mut current = last_position.get(&key).copied();
         let mut error = None;
         if pass.spindle_rpm == 0 {
             error = Some(("zero_spindle_rpm", "putaran spindle nol"));
@@ -261,6 +263,17 @@ pub fn prepare_toolpaths(
                 safe_z,
                 tool.plunge_rate_mm_min,
             );
+            last_position.insert(key, [end[0], end[1], end[2].max(safe_z)]);
+        }
+        if error.is_none()
+            && !segments
+                .iter()
+                .any(|s| s.move_kind != "rapid" && s.to[2].min(s.from[2]) < 0.)
+        {
+            error = Some((
+                "empty_operation",
+                "tidak ada gerak potong setelah pembulatan",
+            ));
         }
         pass.segments = segments;
         if let Some((code, reason)) = error {
@@ -310,6 +323,8 @@ pub fn generate_gcode_outputs(
             }
         })
         .collect();
+    // Keep the filename portable and short enough for common controller/send tools.
+    let clean_proj: String = clean_proj.chars().take(48).collect();
     let base_name = if clean_proj.is_empty() {
         "sket_cnc".to_string()
     } else {
@@ -327,6 +342,7 @@ pub fn generate_gcode_outputs(
             if passes.is_empty() {
                 return None;
             }
+            // Stable operation ordering preserves dependencies inside an operation.
             passes.sort_by_key(|p| operation_rank(&p.operation));
             let content = render_side(
                 machine,
@@ -396,15 +412,24 @@ fn render_side(
     } else {
         "Sisi Atas"
     };
+    w.comment(&format!("Project: {project}"));
+    w.comment(&format!("Sheet {} | {side_label}", sheet_index + 1));
+    w.comment("Restart markers are navigation only");
+    w.comment("Restart state is unverified");
+    let (cut_mm, rapid_mm, minutes, min_z, segments) = side_stats(passes);
     w.comment(&format!(
-        "Proyek: {project} | Lembar {} | {side_label}",
-        sheet_index + 1
+        "Side: cut {:.1}mm rapid {:.1}mm",
+        cut_mm, rapid_mm
     ));
-    w.comment("Sket CNC - RESTART menandai awal operasi");
     w.comment(&format!(
-        "Estimasi {:.1} menit | Z terdalam {:.2} mm | Segmen {}",
-        summary.estimated_minutes, summary.min_z_mm, summary.total_segments
+        "Side time {:.1}min Z {:.2}mm segments {}",
+        minutes, min_z, segments
     ));
+    w.comment(&format!(
+        "Global: {:.1}min cut {:.1}mm rapid {:.1}mm",
+        summary.estimated_minutes, summary.cut_length_mm, summary.rapid_length_mm
+    ));
+    w.comment(&format!("Global segments {}", summary.total_segments));
 
     w.line("G21 G90 G17 G94 G54");
     w.line("G92.1");
@@ -421,10 +446,14 @@ fn render_side(
         w.comment(&format!("{} - {}", pass.label, pass.tool_name));
         let op_line = w.line_no + 2;
         let line_prefix = if op_line <= 99_999 { 'N' } else { 'L' };
-        w.comment(&format!("RESTART {line_prefix}{op_line} {}", pass.label));
+        w.comment(&format!(
+            "RESTART NAVIGATION ONLY {line_prefix}{op_line} {}",
+            pass.label
+        ));
         if current_tool != Some(pass.tool_number) {
             w.rapid_z(safe_z.max(w.z.unwrap_or(safe_z)));
             w.line("M5");
+            w.line("G49");
             match machine {
                 "mach3" | "linuxcnc" => {
                     w.line(&format!("T{} M6", pass.tool_number));
@@ -463,10 +492,29 @@ fn render_side(
 
     w.rapid_z(safe_z.max(w.z.unwrap_or(safe_z)));
     w.line("M5");
-    w.rapid_xy([0.0, 0.0]);
+    w.line("G49");
     w.line("M9");
     w.line("M30");
     w.out
+}
+
+fn side_stats(passes: &[&ToolpathPass]) -> (f64, f64, f64, f64, usize) {
+    let (mut cut, mut rapid, mut minutes, mut min_z, mut count) = (0.0, 0.0, 0.0, 0.0f64, 0usize);
+    for pass in passes {
+        for seg in &pass.segments {
+            let d = dist3(seg.from, seg.to);
+            min_z = min_z.min(seg.from[2]).min(seg.to[2]);
+            count += 1;
+            if seg.move_kind == "rapid" {
+                rapid += d;
+                minutes += d / 3000.0;
+            } else {
+                cut += d;
+                minutes += d / seg.feed_mm_min;
+            }
+        }
+    }
+    (cut, rapid, minutes, min_z, count)
 }
 
 #[cfg(test)]
@@ -697,5 +745,81 @@ mod tests {
         let g = strip_n(content);
         assert!(!g.contains("G0 X0.000 Y0.000 Z"));
         assert!(content.contains("N10 "), "nomor baris wajib ada");
+    }
+
+    #[test]
+    fn prepared_passes_include_safe_inter_part_travel() {
+        let mut a = pass("A", "Pisau 6", 2, 15000, [0.0, 0.0, 5.0], [1.0, 0.0, -1.0]);
+        let mut b = pass(
+            "B",
+            "Pisau 6",
+            2,
+            15000,
+            [10.0, 0.0, 5.0],
+            [11.0, 0.0, -1.0],
+        );
+        a.operation = "pocket".into();
+        b.operation = "profile_inside".into();
+        let mut passes = vec![b, a];
+        let checks = prepare_toolpaths(&mut passes, &[], "plywood", 5.0);
+        assert!(checks.is_empty());
+        assert_eq!(passes[0].label, "A");
+        let bridge = passes[1]
+            .segments
+            .iter()
+            .find(|s| s.from[0] == 1.0 && s.to[0] == 10.0);
+        assert!(bridge.is_some(), "inter-part XY bridge must be planned");
+        assert!(bridge.unwrap().from[2] >= 5.0 && bridge.unwrap().to[2] >= 5.0);
+    }
+
+    #[test]
+    fn files_report_side_stats_and_restart_markers_as_navigation_only() {
+        let top = pass(
+            "Top",
+            "Pisau 6",
+            2,
+            15000,
+            [0.0, 0.0, 5.0],
+            [1.0, 0.0, -1.0],
+        );
+        let mut bottom = pass(
+            "Bottom",
+            "Pisau 6",
+            2,
+            15000,
+            [0.0, 0.0, 5.0],
+            [20.0, 0.0, -1.0],
+        );
+        bottom.side = "bottom".into();
+        let mut summary = summary();
+        summary.estimated_minutes = 999.0;
+        let out = generate_gcode_outputs(
+            "linuxcnc",
+            "a very long / project name with unsafe chars",
+            &[top, bottom],
+            &summary,
+            true,
+            5.0,
+        );
+        assert_eq!(out.len(), 2);
+        for file in &out {
+            let g = strip_n(&file.content);
+            assert!(g.contains("Restart markers are navigation only"));
+            assert!(g.contains("RESTART NAVIGATION ONLY"));
+            assert!(g.contains("Global: 999.0min"));
+            assert!(g.contains("G49"));
+            let footer = g.rsplit_once("M5\n").unwrap().1;
+            assert!(!footer.contains("G0 X"), "do not assume a park position");
+            assert!(file.filename_hint.len() < 100);
+            assert!(
+                file.filename_hint
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+            );
+        }
+        let top = out.iter().find(|o| o.side == "top").unwrap();
+        let bottom = out.iter().find(|o| o.side == "bottom").unwrap();
+        assert!(strip_n(&top.content).contains("Side: cut 6.1mm"));
+        assert!(strip_n(&bottom.content).contains("Side: cut 20.9mm"));
     }
 }

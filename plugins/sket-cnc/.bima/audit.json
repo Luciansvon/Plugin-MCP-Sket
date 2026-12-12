@@ -7,6 +7,9 @@
     "src/sket_cnc/ecosystem_bridge.rb",
     "native/backend/Cargo.toml",
     "native/backend/Cargo.lock",
+    "src/sket_cnc/main.rb",
+    "src/sket_cnc/tool_catalog.json",
+    "scripts/package_plugin.py",
     "scripts/build_rbz.py",
     "scripts/install_local.py"
   ],

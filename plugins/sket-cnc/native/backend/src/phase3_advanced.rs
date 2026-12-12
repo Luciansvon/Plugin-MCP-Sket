@@ -6,6 +6,263 @@ use crate::model::{
 use crate::phase2_cam25d::{build_drill_segments, effective_tool, z_passes};
 use std::f64::consts::PI;
 
+fn phase3_error(checks: &mut Vec<SafetyCheck>, code: &str, message: impl Into<String>) {
+    checks.push(SafetyCheck {
+        level: "error".into(),
+        code: code.into(),
+        message: message.into(),
+    });
+}
+
+fn point_in_polygon(point: [f64; 2], polygon: &[[f64; 2]]) -> bool {
+    let mut inside = false;
+    for i in 0..polygon.len() {
+        let a = polygon[i];
+        let b = polygon[(i + 1) % polygon.len()];
+        if (a[1] > point[1]) != (b[1] > point[1]) {
+            let x = (b[0] - a[0]) * (point[1] - a[1]) / (b[1] - a[1]) + a[0];
+            if point[0] < x {
+                inside = !inside;
+            }
+        }
+    }
+    inside
+}
+
+fn contour_valid(poly: &[[f64; 2]]) -> bool {
+    if poly.len() < 3
+        || !poly.iter().flatten().all(|v| v.is_finite())
+        || signed_area(poly).abs() <= 0.01
+    {
+        return false;
+    }
+    crate::geom2d::is_simple_polygon(poly)
+}
+
+fn orient(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
+    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+}
+fn segments_cross(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
+    let (o1, o2, o3, o4) = (
+        orient(a, b, c),
+        orient(a, b, d),
+        orient(c, d, a),
+        orient(c, d, b),
+    );
+    let on = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| {
+        r[0] >= p[0].min(q[0]) - 1e-9
+            && r[0] <= p[0].max(q[0]) + 1e-9
+            && r[1] >= p[1].min(q[1]) - 1e-9
+            && r[1] <= p[1].max(q[1]) + 1e-9
+    };
+    ((o1 > 1e-9 && o2 < -1e-9 || o1 < -1e-9 && o2 > 1e-9)
+        && (o3 > 1e-9 && o4 < -1e-9 || o3 < -1e-9 && o4 > 1e-9))
+        || (o1.abs() <= 1e-9 && on(a, b, c))
+        || (o2.abs() <= 1e-9 && on(a, b, d))
+        || (o3.abs() <= 1e-9 && on(c, d, a))
+        || (o4.abs() <= 1e-9 && on(c, d, b))
+}
+
+#[cfg(test)]
+fn parity_contains(point: [f64; 2], contours: &[Vec<[f64; 2]>]) -> bool {
+    contours
+        .iter()
+        .filter(|c| point_in_polygon(point, c))
+        .count()
+        % 2
+        == 1
+}
+
+fn vcarve_parity_passes(
+    sheet: &SheetPlacement,
+    side: &str,
+    tool: &ToolSpec,
+    cfg: &VCarveConfig,
+    safe_z: f64,
+) -> Vec<ToolpathPass> {
+    let tan_half = (tool.v_angle_deg * PI / 360.0).tan();
+    let cone_depth = (tool.diameter_mm * 0.5 / tan_half).min(tool.flute_length_mm);
+
+    let mut result = Vec::new();
+    let mut remaining = 250_000usize;
+    for piece in sheet
+        .pieces
+        .iter()
+        .filter(|p| p.side == side && !p.v_carve_contours.is_empty())
+    {
+        let contours = &piece.v_carve_contours;
+        let (lo, hi) = contours.iter().fold(
+            ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]),
+            |(mut lo, mut hi), c| {
+                for q in c {
+                    lo[0] = lo[0].min(q[0]);
+                    lo[1] = lo[1].min(q[1]);
+                    hi[0] = hi[0].max(q[0]);
+                    hi[1] = hi[1].max(q[1]);
+                }
+                (lo, hi)
+            },
+        );
+        let mut segments = Vec::new();
+        if cfg.flat_depth_mm > cone_depth + 1e-6 || cfg.flat_depth_mm >= piece.thickness_mm {
+            return Vec::new();
+        }
+        let depth = cfg.flat_depth_mm;
+        let radius = depth * tan_half + 0.002;
+        let spacing = (depth * tan_half).min(2.0);
+        let span = hi[1] - lo[1] - 2.0 * radius;
+        let rows = (span / spacing).ceil() as usize;
+        let edges = contours.iter().map(Vec::len).sum::<usize>();
+        if span < 0.0 || rows > 100_000 || rows.saturating_mul(edges) > 10_000_000 {
+            return Vec::new();
+        }
+        let levels = z_passes(depth, tool.pass_depth_mm);
+        if levels.is_empty() {
+            return Vec::new();
+        }
+        // Every even-depth contour owns a separate filled region. An
+        // unreachable stroke must not vanish just because another one fits.
+        let mut covered: Vec<bool> = contours
+            .iter()
+            .enumerate()
+            .map(|(i, ring)| {
+                contours
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, other)| *j != i && point_in_polygon(ring[0], other))
+                    .count()
+                    % 2
+                    == 1
+            })
+            .collect();
+        let areas: Vec<_> = contours.iter().map(|c| signed_area(c).abs()).collect();
+        let mut coverage_work = 0usize;
+        for row in 0..=rows {
+            let y = lo[1] + radius + span * row as f64 / rows.max(1) as f64;
+            for (left, right) in
+                crate::geom2d::inset_spans(contours.iter().map(Vec::as_slice), y, radius - 1e-8)
+            {
+                if right - left < 0.002 {
+                    continue;
+                }
+                if levels.len() * 2 + 1 > remaining {
+                    return Vec::new();
+                }
+                if covered.contains(&false) {
+                    coverage_work += edges;
+                    if coverage_work > 12_000_000 {
+                        return Vec::new();
+                    }
+                    let mid = [(left + right) * 0.5, y];
+                    let Some(owner) = (0..contours.len())
+                        .filter(|&i| point_in_polygon(mid, &contours[i]))
+                        .min_by(|&a, &b| areas[a].total_cmp(&areas[b]))
+                    else {
+                        return Vec::new();
+                    };
+                    covered[owner] = true;
+                }
+                remaining -= levels.len() * 2 + 1;
+                let mut a = [left, y];
+                let mut b = [right, y];
+                let mut z_cursor = safe_z;
+                for &z in &levels {
+                    segments.push(ToolpathSegment {
+                        from: [a[0], y, z_cursor],
+                        to: [a[0], y, z],
+                        move_kind: "plunge".into(),
+                        feed_mm_min: tool.plunge_rate_mm_min,
+                    });
+                    segments.push(ToolpathSegment {
+                        from: [a[0], y, z],
+                        to: [b[0], y, z],
+                        move_kind: "cut".into(),
+                        feed_mm_min: tool.feed_rate_mm_min,
+                    });
+                    z_cursor = z;
+                    std::mem::swap(&mut a, &mut b);
+                }
+                segments.push(ToolpathSegment {
+                    from: [a[0], y, z_cursor],
+                    to: [a[0], y, safe_z],
+                    move_kind: "rapid".into(),
+                    feed_mm_min: 3000.0,
+                });
+            }
+        }
+        if segments.is_empty() || covered.contains(&false) {
+            return Vec::new();
+        } else {
+            result.push(ToolpathPass {
+                id: format!(
+                    "vcarve_s{}_{}_{}_parity",
+                    sheet.sheet_index, piece.part_id, piece.instance_index
+                ),
+                sheet_index: sheet.sheet_index,
+                side: side.into(),
+                operation: "v_carve".into(),
+                label: format!("Ukir V {}", piece.name),
+                tool_id: tool.id.clone(),
+                tool_number: tool.number,
+                tool_name: tool.name.clone(),
+                spindle_rpm: tool.spindle_rpm,
+                segments,
+            });
+        }
+    }
+    result
+}
+
+fn checked_tool<'a>(
+    tools: &'a [ToolSpec],
+    id: &str,
+    material: &str,
+    check: &mut Vec<SafetyCheck>,
+    expected: &[&str],
+) -> Option<ToolSpec> {
+    let Some(raw) = tools.iter().find(|t| t.id == id) else {
+        phase3_error(
+            check,
+            "phase3_tool_unavailable",
+            format!("Tool '{id}' tidak ditemukan."),
+        );
+        return None;
+    };
+    if !expected.iter().any(|kind| raw.tool_type == *kind) {
+        phase3_error(
+            check,
+            "phase3_tool_type",
+            format!("Tool '{}' harus bertipe {}.", raw.name, expected.join("/")),
+        );
+        return None;
+    }
+    if !raw.diameter_mm.is_finite()
+        || raw.diameter_mm <= 0.0
+        || !raw.flute_length_mm.is_finite()
+        || raw.flute_length_mm <= 0.0
+        || !raw.pass_depth_mm.is_finite()
+        || raw.pass_depth_mm <= 0.0
+    {
+        phase3_error(
+            check,
+            "phase3_tool_dimensions",
+            "Diameter, flute, dan kedalaman lintasan tool harus positif dan finite.",
+        );
+        return None;
+    }
+    let angle = raw.v_angle_deg;
+    if !angle.is_finite() || !(15.0..=150.0).contains(&angle) {
+        phase3_error(
+            check,
+            "phase3_tool_angle",
+            "Sudut V-tool harus finite dan berada pada 15–150 derajat.",
+        );
+        return None;
+    }
+    Some(effective_tool(tools, id, material))
+}
+
+#[cfg(test)]
 pub fn generate_vcarve_for_sheet(
     sheet: &SheetPlacement,
     side: &str,
@@ -14,100 +271,159 @@ pub fn generate_vcarve_for_sheet(
     cfg: &VCarveConfig,
     safe_z: f64,
 ) -> Vec<ToolpathPass> {
+    generate_vcarve_checked(sheet, side, tools, material, cfg, safe_z, &mut Vec::new())
+}
+
+pub fn generate_vcarve_checked(
+    sheet: &SheetPlacement,
+    side: &str,
+    tools: &[ToolSpec],
+    material: &str,
+    cfg: &VCarveConfig,
+    safe_z: f64,
+    safety: &mut Vec<SafetyCheck>,
+) -> Vec<ToolpathPass> {
     if !cfg.enabled {
         return Vec::new();
     }
-    let tool = effective_tool(tools, &cfg.tool_id, material);
-    let half_angle_rad = (tool.v_angle_deg.clamp(15.0, 150.0) * 0.5) * PI / 180.0;
-    let tan_half = half_angle_rad.tan().max(0.1);
-    let cone_h = (tool.diameter_mm * 0.5) / tan_half;
-    let flat_depth = cfg.flat_depth_mm.min(cone_h).min(tool.flute_length_mm);
-    if flat_depth <= 0.0 {
+    if !cfg.flat_depth_mm.is_finite() || cfg.flat_depth_mm <= 0.0 || !safe_z.is_finite() {
+        phase3_error(
+            safety,
+            "invalid_vcarve_config",
+            "Kedalaman ukir dan safe Z harus finite; kedalaman harus positif.",
+        );
         return Vec::new();
     }
-    let max_offset = flat_depth * tan_half;
-    let step = (tool.diameter_mm * 0.12).clamp(0.35, 1.5);
-
-    let mut passes = Vec::new();
-    for piece in &sheet.pieces {
-        if piece.side != side {
+    let Some(tool) = checked_tool(tools, &cfg.tool_id, material, safety, &["v_bit"]) else {
+        return Vec::new();
+    };
+    let mut found = false;
+    for p in sheet.pieces.iter().filter(|p| p.side == side) {
+        let contours = &p.v_carve_contours;
+        if contours.is_empty() {
             continue;
         }
-        for (c_idx, contour) in piece.v_carve_contours.iter().enumerate() {
-            let ccw = ensure_ccw(contour);
-            if ccw.len() < 3 || signed_area(&ccw) <= 1.0 {
-                continue;
-            }
-            let mut segs = Vec::new();
-            let max_offset = max_offset.min(piece.thickness_mm * tan_half);
-            let mut offset = (step * 0.5).min(max_offset);
-            let mut rings = 0usize;
-            while offset <= max_offset + 1e-4 && rings < 4096 {
-                rings += 1;
-                let Some(ring) = offset_polygon(&ccw, -offset) else {
-                    break;
-                };
-                if signed_area(&ring) <= 0.25 {
-                    break;
-                }
-                let depth = (offset / tan_half).min(flat_depth);
-                let z = -depth;
-                let s = ring[0];
-                let mut z_cursor = safe_z;
-                for cutting_z in z_passes(depth, tool.pass_depth_mm) {
-                    segs.push(ToolpathSegment {
-                        from: [s[0], s[1], z_cursor],
-                        to: [s[0], s[1], cutting_z],
-                        move_kind: "plunge".to_string(),
-                        feed_mm_min: tool.plunge_rate_mm_min,
-                    });
-                    z_cursor = cutting_z;
-                    for i in 0..ring.len() {
-                        let a = ring[i];
-                        let b = ring[(i + 1) % ring.len()];
-                        segs.push(ToolpathSegment {
-                            from: [a[0], a[1], cutting_z],
-                            to: [b[0], b[1], cutting_z],
-                            move_kind: "cut".to_string(),
-                            feed_mm_min: tool.feed_rate_mm_min,
-                        });
+        found = true;
+        if contours.iter().map(Vec::len).sum::<usize>() > 4096 {
+            phase3_error(
+                safety,
+                "vcarve_geometry_too_large",
+                "Terlalu banyak titik kontur ukiran.",
+            );
+            return Vec::new();
+        }
+        if !p.thickness_mm.is_finite()
+            || p.thickness_mm <= 0.0
+            || contours.iter().any(|c| !contour_valid(c))
+        {
+            phase3_error(
+                safety,
+                "ambiguous_vcarve_contour",
+                format!(
+                    "Kontur V-carve pada '{}' tidak valid atau stok tidak memiliki ketebalan.",
+                    p.name
+                ),
+            );
+            return Vec::new();
+        }
+        let min_y = contours
+            .iter()
+            .flatten()
+            .map(|q| q[1])
+            .fold(f64::INFINITY, f64::min);
+        let max_y = contours
+            .iter()
+            .flatten()
+            .map(|q| q[1])
+            .fold(f64::NEG_INFINITY, f64::max);
+        let row_step = (tool.diameter_mm * 0.18).clamp(0.5, 2.0);
+        if (max_y - min_y) / row_step > 100_000.0 {
+            phase3_error(
+                safety,
+                "vcarve_geometry_too_large",
+                format!(
+                    "Area V-carve '{}' melewati batas resolusi lintasan; geometri tidak dipotong sebagian.",
+                    p.name
+                ),
+            );
+            return Vec::new();
+        }
+        for i in 0..contours.len() {
+            for j in i + 1..contours.len() {
+                for a in 0..contours[i].len() {
+                    for b in 0..contours[j].len() {
+                        if segments_cross(
+                            contours[i][a],
+                            contours[i][(a + 1) % contours[i].len()],
+                            contours[j][b],
+                            contours[j][(b + 1) % contours[j].len()],
+                        ) {
+                            phase3_error(
+                                safety,
+                                "ambiguous_vcarve_contours",
+                                format!(
+                                    "Batas kontur pada '{}' berpotongan atau bersentuhan; perlindungan pulau tidak dapat dibuktikan.",
+                                    p.name
+                                ),
+                            );
+                            return Vec::new();
+                        }
                     }
                 }
-                segs.push(ToolpathSegment {
-                    from: [s[0], s[1], z],
-                    to: [s[0], s[1], safe_z],
-                    move_kind: "rapid".to_string(),
-                    feed_mm_min: 3000.0,
-                });
-                if offset >= max_offset {
-                    break;
-                }
-                offset = (offset + step).min(max_offset);
-            }
-
-            if !segs.is_empty() {
-                passes.push(ToolpathPass {
-                    id: format!(
-                        "vcarve_s{}_{side}_{}_{}_{}",
-                        sheet.sheet_index, piece.part_id, piece.instance_index, c_idx
-                    ),
-                    sheet_index: sheet.sheet_index,
-                    side: side.to_string(),
-                    operation: "v_carve".to_string(),
-                    label: format!("Ukir V {}", piece.name),
-                    tool_id: tool.id.clone(),
-                    tool_number: tool.number,
-                    tool_name: tool.name.clone(),
-                    spindle_rpm: tool.spindle_rpm,
-                    segments: segs,
-                });
             }
         }
+    }
+    let passes = vcarve_parity_passes(sheet, side, &tool, cfg, safe_z);
+    if found && passes.is_empty() {
+        phase3_error(
+            safety,
+            "vcarve_unreachable_geometry",
+            "Kontur V-carve valid tetapi tidak menghasilkan lintasan yang dapat dijangkau.",
+        );
+    }
+    // Geometry guard: every emitted cut remains within requested stock depth and cutter cone.
+    let cone = (tool.diameter_mm * 0.5) / ((tool.v_angle_deg * 0.5 * PI / 180.0).tan());
+    if passes.iter().flat_map(|p| &p.segments).any(|s| {
+        s.to[2]
+            < -cfg
+                .flat_depth_mm
+                .min(pieces_thickness(sheet, side))
+                .min(cone)
+                .min(tool.flute_length_mm)
+                - 1e-6
+    }) {
+        phase3_error(
+            safety,
+            "vcarve_depth_unreachable",
+            "Kedalaman lintasan melampaui stok, flute, atau tinggi kerucut V-bit.",
+        );
+        return Vec::new();
     }
     passes
 }
 
+fn pieces_thickness(sheet: &SheetPlacement, side: &str) -> f64 {
+    sheet
+        .pieces
+        .iter()
+        .filter(|p| p.side == side)
+        .map(|p| p.thickness_mm)
+        .fold(f64::INFINITY, f64::min)
+}
+
+#[cfg(test)]
 pub fn generate_chamfer_for_sheet(
+    sheet: &SheetPlacement,
+    side: &str,
+    tools: &[ToolSpec],
+    material: &str,
+    cfg: &ChamferConfig,
+    safe_z: f64,
+) -> Vec<ToolpathPass> {
+    generate_chamfer_for_sheet_unchecked(sheet, side, tools, material, cfg, safe_z)
+}
+
+fn generate_chamfer_for_sheet_unchecked(
     sheet: &SheetPlacement,
     side: &str,
     tools: &[ToolSpec],
@@ -181,6 +497,74 @@ pub fn generate_chamfer_for_sheet(
     passes
 }
 
+/// Checked chamfer generation. This implementation chamfers the outer perimeter only.
+pub fn generate_chamfer_checked(
+    sheet: &SheetPlacement,
+    side: &str,
+    tools: &[ToolSpec],
+    material: &str,
+    cfg: &ChamferConfig,
+    safe_z: f64,
+    safety: &mut Vec<SafetyCheck>,
+) -> Vec<ToolpathPass> {
+    if !cfg.enabled {
+        return Vec::new();
+    }
+    if !cfg.width_mm.is_finite() || cfg.width_mm <= 0.05 || !safe_z.is_finite() {
+        phase3_error(
+            safety,
+            "invalid_chamfer_config",
+            "Lebar chamfer harus finite dan lebih dari 0,05 mm; safe Z harus finite.",
+        );
+        return Vec::new();
+    }
+    let Some(tool) = checked_tool(tools, &cfg.tool_id, material, safety, &["v_bit"]) else {
+        return Vec::new();
+    };
+    let half = tool.v_angle_deg * PI / 360.0;
+    let tangent = half.tan();
+    let wanted_depth = (cfg.width_mm * 1.5) / tangent;
+    let max_depth = (tool.diameter_mm * 0.5 / tangent).min(tool.flute_length_mm);
+    if wanted_depth > max_depth + 1e-6 {
+        phase3_error(
+            safety,
+            "chamfer_tool_reach",
+            format!(
+                "Chamfer {:.2} mm perlu kedalaman {:.2} mm; tool hanya mencapai {:.2} mm. Kurangi lebar atau pilih V-bit lebih besar.",
+                cfg.width_mm, wanted_depth, max_depth
+            ),
+        );
+        return Vec::new();
+    }
+    for p in sheet.pieces.iter().filter(|p| p.side == side) {
+        if !p.thickness_mm.is_finite()
+            || p.thickness_mm <= 0.0
+            || !contour_valid(&p.outline)
+            || wanted_depth > p.thickness_mm
+        {
+            phase3_error(
+                safety,
+                "chamfer_stock_geometry",
+                format!(
+                    "Outline atau ketebalan '{}' tidak valid untuk chamfer.",
+                    p.name
+                ),
+            );
+            return Vec::new();
+        }
+    }
+    let passes = generate_chamfer_for_sheet_unchecked(sheet, side, tools, material, cfg, safe_z);
+    if passes.len() != sheet.pieces.iter().filter(|p| p.side == side).count() {
+        phase3_error(
+            safety,
+            "chamfer_offset_unreachable",
+            "Offset perimeter chamfer gagal; geometri ditolak agar tidak terlewat diam-diam.",
+        );
+        return Vec::new();
+    }
+    passes
+}
+
 pub fn mirror_xy(pt: [f64; 2], sheet_w: f64, sheet_h: f64, flip_axis: &str) -> [f64; 2] {
     if flip_axis.eq_ignore_ascii_case("y") {
         // Flip across horizontal midline (Y mirrored, X stays)
@@ -244,6 +628,7 @@ pub fn mirror_sheet_for_bottom(sheet: &SheetPlacement, flip_axis: &str) -> Sheet
 /// maps every pin onto itself. They are deliberately asymmetric under a 180°
 /// rotation, so the board cannot be registered the wrong way round. The pins are
 /// drilled once, on the top side only — no duplicate bottom pin G-code.
+#[cfg(test)]
 pub fn build_registration_pins(
     sheet: &SheetPlacement,
     cfg: &DoubleSidedConfig,
@@ -251,8 +636,26 @@ pub fn build_registration_pins(
     material: &str,
     safe_z: f64,
 ) -> Result<(Vec<RegistrationPin>, ToolpathPass), SafetyCheck> {
+    build_registration_pins_checked(sheet, cfg, tools, material, safe_z, 2.0)
+}
+
+pub fn build_registration_pins_checked(
+    sheet: &SheetPlacement,
+    cfg: &DoubleSidedConfig,
+    tools: &[ToolSpec],
+    material: &str,
+    safe_z: f64,
+    margin_mm: f64,
+) -> Result<(Vec<RegistrationPin>, ToolpathPass), SafetyCheck> {
     let dia = cfg.pin_diameter_mm;
-    if !dia.is_finite() || dia <= 0.0 || !cfg.pin_depth_mm.is_finite() || cfg.pin_depth_mm <= 0.0 {
+    if !dia.is_finite()
+        || dia <= 0.0
+        || !cfg.pin_depth_mm.is_finite()
+        || cfg.pin_depth_mm <= 0.0
+        || !margin_mm.is_finite()
+        || margin_mm < 0.0
+        || !safe_z.is_finite()
+    {
         return Err(SafetyCheck {
             level: "error".to_string(),
             code: "invalid_pin_dimensions".to_string(),
@@ -261,8 +664,8 @@ pub fn build_registration_pins(
         });
     }
     let rad = dia * 0.5;
-    let edge_clear = rad + 2.0;
-    let part_clear = rad + 3.0;
+    let edge_clear = rad + margin_mm;
+    let part_clear = rad + 3.0 + margin_mm;
     let width = sheet.width_mm;
     let length = sheet.length_mm;
     let axis_raw = cfg.flip_axis.to_ascii_lowercase();
@@ -287,7 +690,14 @@ pub fn build_registration_pins(
             message: "Ketebalan lembar tidak tersedia untuk menghitung lubang pasak.".to_string(),
         });
     }
-    let depth_mm = cfg.pin_depth_mm.max(thickness + 2.0);
+    if cfg.pin_depth_mm > thickness + 2.0 {
+        return Err(SafetyCheck {
+            level: "error".into(),
+            code: "pin_depth_exceeded".into(),
+            message: "Kedalaman minimum pasak melampaui batas alas 2 mm.".into(),
+        });
+    }
+    let depth_mm = thickness + 2.0;
     let fixed = if axis_is_y { length * 0.5 } else { width * 0.5 };
     let span = if axis_is_y { width } else { length };
     let fixed_limit = if axis_is_y { length } else { width };
@@ -306,13 +716,21 @@ pub fn build_registration_pins(
 
     // Sample the free axis and reject positions that clash with a placed part
     // (expanded by the pin radius plus clearance) or the sheet edge.
-    let samples = 48usize;
+    // One millimetre sampling bounds location error. Extremely long axes fail closed.
+    if span.ceil() > 100_000.0 {
+        return Err(SafetyCheck {
+            level: "error".into(),
+            code: "pin_sheet_span_invalid".into(),
+            message: "Bentang sheet terlalu besar untuk pencarian pasak yang terjamin.".into(),
+        });
+    }
+    let samples = (span.ceil() as usize).max(48);
+    let boxes: Vec<_> = sheet.pieces.iter().map(|p| bbox_2d(&p.outline)).collect();
     let mut free = Vec::new();
     for i in 0..=samples {
         let v = edge_clear + (span - 2.0 * edge_clear) * (i as f64) / (samples as f64);
         let (x, y) = if axis_is_y { (v, fixed) } else { (fixed, v) };
-        let blocked = sheet.pieces.iter().any(|piece| {
-            let (lo, hi) = bbox_2d(&piece.outline);
+        let blocked = boxes.iter().any(|(lo, hi)| {
             x >= lo[0] - part_clear
                 && x <= hi[0] + part_clear
                 && y >= lo[1] - part_clear
@@ -331,22 +749,26 @@ pub fn build_registration_pins(
         });
     }
 
-    // Pick positions beyond the centre so their 180° mirrors cannot coincide
-    // with another pin. Fall back to any free positions if the upper half is full.
-    let upper: Vec<f64> = free.iter().copied().filter(|&v| v > span * 0.52).collect();
-    let pool = if upper.len() >= 3 {
-        upper
-    } else {
-        free.clone()
-    };
+    // Maximise span, keeping each location clear of every 180-degree reflection.
     let separation = dia + 4.0;
     let mut chosen: Vec<f64> = Vec::new();
-    for &v in pool.iter().rev() {
-        if chosen.iter().all(|&c| (c - v).abs() >= separation) {
+    for target in [
+        free[0],
+        *free.last().unwrap(),
+        free[0] + (free.last().unwrap() - free[0]) * 0.35,
+    ] {
+        if let Some(v) = free
+            .iter()
+            .copied()
+            .filter(|v| {
+                (2.0 * v - span).abs() >= separation
+                    && chosen
+                        .iter()
+                        .all(|c| (c - v).abs() >= separation && (c + v - span).abs() >= separation)
+            })
+            .min_by(|a, b| (a - target).abs().total_cmp(&(b - target).abs()))
+        {
             chosen.push(v);
-        }
-        if chosen.len() == 3 {
-            break;
         }
     }
     if chosen.len() < 3 {
@@ -356,25 +778,6 @@ pub fn build_registration_pins(
             message: "Posisi pasak terlalu rapat untuk diameter yang diminta.".to_string(),
         });
     }
-    let symmetric = chosen
-        .iter()
-        .all(|&v| chosen.iter().any(|&c| (c - (span - v)).abs() < 1e-3));
-    if symmetric {
-        let alt = free.iter().copied().find(|&v| {
-            chosen.iter().all(|&c| (c - v).abs() >= separation)
-                && chosen.iter().all(|&c| (c - (span - v)).abs() > 1e-3)
-        });
-        match alt {
-            Some(v) => chosen[2] = v,
-            None => {
-                return Err(SafetyCheck {
-                    level: "error".to_string(),
-                    code: "pins_not_flip_invariant".to_string(),
-                    message: "Pola pasak tidak dapat dibedakan arah baliknya.".to_string(),
-                });
-            }
-        }
-    }
     chosen.sort_by(|a, b| b.total_cmp(a));
 
     let pins: Vec<RegistrationPin> = chosen
@@ -383,6 +786,7 @@ pub fn build_registration_pins(
         .map(|(idx, &v)| {
             let top = if axis_is_y { [v, fixed] } else { [fixed, v] };
             RegistrationPin {
+                sheet_index: sheet.sheet_index,
                 index: idx + 1,
                 top_xy_mm: top,
                 bottom_xy_mm: mirror_xy(top, width, length, &cfg.flip_axis),
@@ -413,7 +817,7 @@ pub fn build_registration_pins(
                     t.tool_type.as_str(),
                     "end_mill" | "compression" | "down_cut"
                 ) && t.diameter_mm.is_finite()
-                    && t.diameter_mm <= dia + 0.05
+                    && t.diameter_mm <= dia - 0.6
                     && t.flute_length_mm >= depth_mm
             })
             .max_by(|a, b| a.diameter_mm.total_cmp(&b.diameter_mm));
@@ -446,6 +850,13 @@ pub fn build_registration_pins(
         ));
     }
 
+    if top_segs.is_empty() {
+        return Err(SafetyCheck {
+            level: "error".into(),
+            code: "pin_tool_unavailable".into(),
+            message: "Tidak ada lintasan pasak yang dapat dijangkau.".into(),
+        });
+    }
     Ok((
         pins,
         ToolpathPass {
@@ -468,6 +879,24 @@ mod tests {
     use super::*;
     use crate::model::PlacedPart;
     use crate::phase2_cam25d::default_tools;
+
+    fn tools_with_drill_6() -> Vec<ToolSpec> {
+        let mut tools = default_tools();
+        let mut bit = tools.iter().find(|t| t.id == "drill_5").unwrap().clone();
+        bit.id = "fixture_drill_6".into();
+        bit.number = 88;
+        bit.diameter_mm = 6.0;
+        tools.push(bit);
+        tools
+    }
+
+    #[test]
+    fn pin_rejects_unverified_equal_diameter_endmill() {
+        let sh = test_sheet(vec![part()]);
+        assert!(
+            build_registration_pins(&sh, &pin_cfg("x", 6.), &default_tools(), "mdf", 5.).is_err()
+        );
+    }
 
     fn test_sheet(pieces: Vec<PlacedPart>) -> SheetPlacement {
         SheetPlacement {
@@ -532,9 +961,9 @@ mod tests {
         let sh = test_sheet(vec![part()]);
         let cfg = pin_cfg("y", 6.0);
         let (pins, pass) =
-            build_registration_pins(&sh, &cfg, &default_tools(), "mdf", 5.0).unwrap();
+            build_registration_pins(&sh, &cfg, &tools_with_drill_6(), "mdf", 5.0).unwrap();
         assert!(pins.iter().all(|p| p.depth_mm >= 20.0));
-        let tool = default_tools()
+        let tool = tools_with_drill_6()
             .into_iter()
             .find(|t| t.id == pass.tool_id)
             .unwrap();
@@ -549,7 +978,8 @@ mod tests {
             tool_id: "vbit_90_12".to_string(),
             width_mm: 2.0,
         };
-        let passes = generate_chamfer_for_sheet(&sh, "top", &default_tools(), "mdf", &cfg, 5.0);
+        let passes =
+            generate_chamfer_for_sheet(&sh, "top", &tools_with_drill_6(), "mdf", &cfg, 5.0);
         let p = &passes[0];
         let depth = p
             .segments
@@ -576,7 +1006,7 @@ mod tests {
             tool_id: "vbit_60_12".to_string(),
             flat_depth_mm: 1.0,
         };
-        let passes = generate_vcarve_for_sheet(&sh, "top", &default_tools(), "mdf", &cfg, 5.0);
+        let passes = generate_vcarve_for_sheet(&sh, "top", &tools_with_drill_6(), "mdf", &cfg, 5.0);
         assert!(!passes.is_empty(), "V-carve menghasilkan 0 segmen");
         let min_z = passes[0]
             .segments
@@ -591,9 +1021,14 @@ mod tests {
     fn pins_are_flip_invariant_and_asymmetric_under_180_degrees() {
         for axis in ["x", "y"] {
             let sh = test_sheet(vec![part()]);
-            let (pins, _) =
-                build_registration_pins(&sh, &pin_cfg(axis, 6.0), &default_tools(), "mdf", 5.0)
-                    .unwrap();
+            let (pins, _) = build_registration_pins(
+                &sh,
+                &pin_cfg(axis, 6.0),
+                &tools_with_drill_6(),
+                "mdf",
+                5.0,
+            )
+            .unwrap();
             assert_eq!(pins.len(), 3);
             for pin in &pins {
                 let m = mirror_xy(pin.top_xy_mm, sh.width_mm, sh.length_mm, axis);
@@ -626,7 +1061,9 @@ mod tests {
     fn pins_keep_margin_from_edges_and_parts_and_use_a_6mm_capable_tool() {
         let sh = test_sheet(vec![part()]);
         let (pins, pass) =
-            build_registration_pins(&sh, &pin_cfg("x", 6.0), &default_tools(), "mdf", 5.0).unwrap();
+            build_registration_pins(&sh, &pin_cfg("x", 6.0), &tools_with_drill_6(), "mdf", 5.0)
+                .unwrap();
+        assert!(!pass.segments.is_empty());
         let clear = 3.0 + 3.0; // pin radius + 3 mm part clearance
         for pin in &pins {
             let (x, y) = (pin.top_xy_mm[0], pin.top_xy_mm[1]);
@@ -638,7 +1075,7 @@ mod tests {
                 pin.top_xy_mm
             );
         }
-        let tool = default_tools()
+        let tool = tools_with_drill_6()
             .into_iter()
             .find(|t| t.id == pass.tool_id)
             .expect("tool ditemukan");
@@ -656,13 +1093,191 @@ mod tests {
     fn exact_drill_is_used_and_missing_tool_is_an_error() {
         let sh = test_sheet(vec![part()]);
         let (_, pass) =
-            build_registration_pins(&sh, &pin_cfg("x", 5.0), &default_tools(), "mdf", 5.0).unwrap();
+            build_registration_pins(&sh, &pin_cfg("x", 5.0), &tools_with_drill_6(), "mdf", 5.0)
+                .unwrap();
         assert_eq!(pass.tool_id, "drill_5");
 
-        let only_big = vec![default_tools()[7].clone()]; // drill_8
+        let only_big = vec![tools_with_drill_6()[7].clone()]; // drill_8
         let err =
             build_registration_pins(&sh, &pin_cfg("x", 6.0), &only_big, "mdf", 5.0).unwrap_err();
         assert_eq!(err.level, "error");
         assert_eq!(err.code, "pin_tool_unavailable");
+    }
+
+    #[test]
+    fn vcarve_even_odd_fill_keeps_o_island_unmachined() {
+        let mut p = part();
+        p.v_carve_contours = vec![
+            vec![[100., 100.], [300., 100.], [300., 300.], [100., 300.]],
+            vec![[160., 160.], [240., 160.], [240., 240.], [160., 240.]],
+        ];
+        let sh = test_sheet(vec![p]);
+        let cfg = VCarveConfig {
+            enabled: true,
+            tool_id: "vbit_60_12".into(),
+            flat_depth_mm: 1.0,
+        };
+        let mut safety = Vec::new();
+        let passes = generate_vcarve_checked(
+            &sh,
+            "top",
+            &tools_with_drill_6(),
+            "mdf",
+            &cfg,
+            5.0,
+            &mut safety,
+        );
+        assert!(safety.is_empty(), "{safety:?}");
+        assert!(!passes.is_empty());
+        assert!(parity_contains(
+            [130., 200.],
+            &sh.pieces[0].v_carve_contours
+        ));
+        assert!(!parity_contains(
+            [200., 200.],
+            &sh.pieces[0].v_carve_contours
+        ));
+        assert!(
+            passes
+                .iter()
+                .flat_map(|p| &p.segments)
+                .filter(|s| s.move_kind == "cut")
+                .all(|s| {
+                    parity_contains(
+                        [(s.from[0] + s.to[0]) * 0.5, s.from[1]],
+                        &sh.pieces[0].v_carve_contours,
+                    )
+                })
+        );
+    }
+
+    #[test]
+    fn checked_vcarve_rejects_two_point_and_zero_depth_inputs() {
+        let mut p = part();
+        p.v_carve_contours.push(vec![[0., 0.], [1., 0.]]);
+        let sh = test_sheet(vec![p]);
+        let cfg = VCarveConfig {
+            enabled: true,
+            tool_id: "vbit_60_12".into(),
+            flat_depth_mm: 1.0,
+        };
+        let mut safety = Vec::new();
+        assert!(
+            generate_vcarve_checked(
+                &sh,
+                "top",
+                &tools_with_drill_6(),
+                "mdf",
+                &cfg,
+                5.,
+                &mut safety
+            )
+            .is_empty()
+        );
+        assert_eq!(safety[0].code, "ambiguous_vcarve_contour");
+        safety.clear();
+        let zero = VCarveConfig {
+            flat_depth_mm: 0.0,
+            ..cfg
+        };
+        assert!(
+            generate_vcarve_checked(
+                &sh,
+                "top",
+                &tools_with_drill_6(),
+                "mdf",
+                &zero,
+                5.,
+                &mut safety
+            )
+            .is_empty()
+        );
+        assert_eq!(safety[0].code, "invalid_vcarve_config");
+    }
+
+    #[test]
+    fn checked_chamfer_rejects_width_beyond_tool_cone_and_flute() {
+        let sh = test_sheet(vec![part()]);
+        let cfg = ChamferConfig {
+            enabled: true,
+            tool_id: "vbit_60_12".into(),
+            width_mm: 20.0,
+        };
+        let mut safety = Vec::new();
+        assert!(
+            generate_chamfer_checked(
+                &sh,
+                "top",
+                &tools_with_drill_6(),
+                "mdf",
+                &cfg,
+                5.,
+                &mut safety
+            )
+            .is_empty()
+        );
+        assert_eq!(safety[0].code, "chamfer_tool_reach");
+    }
+
+    #[test]
+    fn checked_pin_builder_applies_requested_edge_margin() {
+        let sh = test_sheet(vec![part()]);
+        let (pins, _) = build_registration_pins_checked(
+            &sh,
+            &pin_cfg("X", 6.),
+            &tools_with_drill_6(),
+            "mdf",
+            5.,
+            20.,
+        )
+        .unwrap();
+        assert!(
+            pins.iter()
+                .all(|p| p.top_xy_mm[0] >= 23.0 && p.top_xy_mm[0] <= sh.width_mm - 23.0)
+        );
+        assert!(pins.iter().all(|p| p.depth_mm >= 20.0));
+        assert!(
+            build_registration_pins_checked(
+                &sh,
+                &pin_cfg("z", 6.),
+                &tools_with_drill_6(),
+                "mdf",
+                5.,
+                2.
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn unreachable_second_letter_rejects_whole_operation() {
+        let mut piece = part();
+        piece.v_carve_contours = vec![
+            vec![[20., 20.], [120., 20.], [120., 120.], [20., 120.]],
+            vec![[150., 30.], [151., 30.], [151., 80.], [150., 80.]],
+        ];
+        let cfg = VCarveConfig {
+            enabled: true,
+            tool_id: "vbit_90_12".into(),
+            flat_depth_mm: 4.,
+        };
+        let mut checks = Vec::new();
+        assert!(
+            generate_vcarve_checked(
+                &test_sheet(vec![piece]),
+                "top",
+                &default_tools(),
+                "mdf",
+                &cfg,
+                5.,
+                &mut checks
+            )
+            .is_empty()
+        );
+        assert!(
+            checks
+                .iter()
+                .any(|c| c.code == "vcarve_unreachable_geometry")
+        );
     }
 }

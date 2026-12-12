@@ -95,53 +95,49 @@
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) { gl.deleteProgram(p); return null; }
     return p;
   }
-  function streamBuffer(gl, arr) {
-    var b = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, b);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(arr), gl.DYNAMIC_DRAW);
+  function streamBuffer(gl, arr, cache, key, target) {
+    target = target || gl.ARRAY_BUFFER;
+    var b = cache[key];
+    if (!b) { b = gl.createBuffer(); cache[key] = b; }
+    gl.bindBuffer(target, b);
+    gl.bufferData(target, target === gl.ELEMENT_ARRAY_BUFFER ? new Uint16Array(arr) : new Float32Array(arr), gl.DYNAMIC_DRAW);
     return b;
   }
-  function drawArrays(gl, prog, mvp, p, n, c, grain, discardZ, mode) {
+  function bindAttribute(gl, prog, name, buffer, size) {
+    var loc = gl.getAttribLocation(prog, name);
+    if (loc < 0 || !buffer) return -1;
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
+    return loc;
+  }
+  function drawArrays(gl, cache, prog, mvp, p, n, c, grain, discardZ, mode) {
     if (!p.length) return;
-    var pb = streamBuffer(gl, p), nb = streamBuffer(gl, n), cb = streamBuffer(gl, c);
+    var pb = streamBuffer(gl, p, cache, 'position'), nb = streamBuffer(gl, n, cache, 'normal'), cb = streamBuffer(gl, c, cache, 'color');
     gl.useProgram(prog);
     gl.uniformMatrix4fv(gl.getUniformLocation(prog, 'uMVP'), false, mvp);
     gl.uniform1f(gl.getUniformLocation(prog, 'uGrain'), grain);
     gl.uniform1f(gl.getUniformLocation(prog, 'uDiscardZ'), discardZ);
-    var aP = gl.getAttribLocation(prog, 'aPos'), aN = gl.getAttribLocation(prog, 'aNorm'), aC = gl.getAttribLocation(prog, 'aCol');
-    if (aP >= 0) { gl.enableVertexAttribArray(aP); gl.bindBuffer(gl.ARRAY_BUFFER, pb); gl.vertexAttribPointer(aP, 3, gl.FLOAT, false, 0, 0); }
-    if (aN >= 0) { gl.enableVertexAttribArray(aN); gl.bindBuffer(gl.ARRAY_BUFFER, nb); gl.vertexAttribPointer(aN, 3, gl.FLOAT, false, 0, 0); }
-    if (aC >= 0) { gl.enableVertexAttribArray(aC); gl.bindBuffer(gl.ARRAY_BUFFER, cb); gl.vertexAttribPointer(aC, 3, gl.FLOAT, false, 0, 0); }
+    bindAttribute(gl, prog, 'aPos', pb, 3); bindAttribute(gl, prog, 'aNorm', nb, 3); bindAttribute(gl, prog, 'aCol', cb, 3);
     gl.drawArrays(mode || gl.TRIANGLES, 0, p.length / 3);
-    gl.deleteBuffer(pb); gl.deleteBuffer(nb); gl.deleteBuffer(cb);
   }
-  function drawIndexed(gl, prog, mvp, mesh, grain, discardZ) {
+  function drawIndexed(gl, cache, prog, mvp, mesh, grain, discardZ) {
     if (!mesh || !mesh.idx.length) return;
-    var pb = streamBuffer(gl, mesh.p), nb = streamBuffer(gl, mesh.n), cb = streamBuffer(gl, mesh.c);
-    var ib = gl.createBuffer();
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(mesh.idx), gl.DYNAMIC_DRAW);
+    var pb = streamBuffer(gl, mesh.p, cache, 'position'), nb = streamBuffer(gl, mesh.n, cache, 'normal'), cb = streamBuffer(gl, mesh.c, cache, 'color');
+    streamBuffer(gl, mesh.idx, cache, 'indices', gl.ELEMENT_ARRAY_BUFFER);
     gl.useProgram(prog);
     gl.uniformMatrix4fv(gl.getUniformLocation(prog, 'uMVP'), false, mvp);
     gl.uniform1f(gl.getUniformLocation(prog, 'uGrain'), grain);
     gl.uniform1f(gl.getUniformLocation(prog, 'uDiscardZ'), discardZ);
-    var aP = gl.getAttribLocation(prog, 'aPos'), aN = gl.getAttribLocation(prog, 'aNorm'), aC = gl.getAttribLocation(prog, 'aCol');
-    if (aP >= 0) { gl.enableVertexAttribArray(aP); gl.bindBuffer(gl.ARRAY_BUFFER, pb); gl.vertexAttribPointer(aP, 3, gl.FLOAT, false, 0, 0); }
-    if (aN >= 0) { gl.enableVertexAttribArray(aN); gl.bindBuffer(gl.ARRAY_BUFFER, nb); gl.vertexAttribPointer(aN, 3, gl.FLOAT, false, 0, 0); }
-    if (aC >= 0) { gl.enableVertexAttribArray(aC); gl.bindBuffer(gl.ARRAY_BUFFER, cb); gl.vertexAttribPointer(aC, 3, gl.FLOAT, false, 0, 0); }
     gl.drawElements(gl.TRIANGLES, mesh.idx.length, gl.UNSIGNED_SHORT, 0);
-    gl.deleteBuffer(pb); gl.deleteBuffer(nb); gl.deleteBuffer(cb); gl.deleteBuffer(ib);
   }
-  function drawLines(gl, prog, mvp, p, c, mode) {
+  function drawLines(gl, cache, prog, mvp, p, c, mode) {
     if (!p.length) return;
-    var pb = streamBuffer(gl, p), cb = streamBuffer(gl, c);
+    var pb = streamBuffer(gl, p, cache, 'linePosition'), cb = streamBuffer(gl, c, cache, 'lineColor');
     gl.useProgram(prog);
     gl.uniformMatrix4fv(gl.getUniformLocation(prog, 'uMVP'), false, mvp);
-    var aP = gl.getAttribLocation(prog, 'aPos'), aC = gl.getAttribLocation(prog, 'aCol');
-    if (aP >= 0) { gl.enableVertexAttribArray(aP); gl.bindBuffer(gl.ARRAY_BUFFER, pb); gl.vertexAttribPointer(aP, 3, gl.FLOAT, false, 0, 0); }
-    if (aC >= 0) { gl.enableVertexAttribArray(aC); gl.bindBuffer(gl.ARRAY_BUFFER, cb); gl.vertexAttribPointer(aC, 3, gl.FLOAT, false, 0, 0); }
+    bindAttribute(gl, prog, 'aPos', pb, 3); bindAttribute(gl, prog, 'aCol', cb, 3);
     gl.drawArrays(mode, 0, p.length / 3);
-    gl.deleteBuffer(pb); gl.deleteBuffer(cb);
   }
   function pushTri(p, n, c, a, b, d, na, nb2, nd, col) {
     [a, b, d].forEach(function (pt, i) {
@@ -242,7 +238,6 @@
       return String(s && (s.moveKind || s.move_kind || s.kind || s.type) || hint || 'cut').toLowerCase();
     }
     function add(from, to, kind) {
-      if (out.length >= 6000) return;
       var a = pt(from), b = pt(to);
       if (!isFinite(a[0]) || !isFinite(a[1]) || !isFinite(b[0]) || !isFinite(b[1])) return;
       out.push({
@@ -259,12 +254,12 @@
         if (x && typeof x === 'object' && !Array.isArray(x) && (x.from !== undefined || x.to !== undefined)) { flat = true; break; }
       }
       if (flat) {
-        for (i = 0; i < list.length && out.length < 6000; i++) {
+        for (i = 0; i < list.length; i++) {
           var s = list[i];
           if (s && typeof s === 'object') add(s.from, s.to, kindOf(s, hint));
         }
       } else {
-        for (j = 0; j < list.length - 1 && out.length < 6000; j++) {
+        for (j = 0; j < list.length - 1; j++) {
           add(list[j], list[j + 1], kindOf(list[j], hint));
         }
       }
@@ -277,7 +272,10 @@
     } else if (Array.isArray(kernel.paths)) {
       kernel.paths.forEach(function (p) { addList(p && (p.segments || p.points || p), ''); });
     }
-    return out;
+    if (out.length <= 6000) return out;
+    var sampled = [], last = out.length - 1;
+    for (i = 0; i < 6000; i++) sampled.push(out[Math.round(i * last / 5999)]);
+    return sampled;
   }
 
   function createRenderer(input) {
@@ -288,7 +286,7 @@
       yaw: PRESETS.iso[0], pitch: PRESETS.iso[1], zoom: 1, panX: 0, panY: 0,
       dragging: false, panning: false, lastX: 0, lastY: 0, disposed: false
     };
-    var gl = null, solidProg = null, lineProg = null, glUsed = false;
+    var gl = null, solidProg = null, lineProg = null, glUsed = false, buffers = Object.create(null);
     var ctx2 = null, overlay = null, signature = '', initError = '';
     var listeners = [];
 
@@ -337,7 +335,9 @@
         lineProg = makeProgram(gl, VS_LINE, FS_LINE);
         if (!solidProg || !lineProg) {
           initError = 'WebGL shader compilation failed';
-          gl = null; useFallback();
+          if (solidProg) gl.deleteProgram(solidProg);
+          if (lineProg) gl.deleteProgram(lineProg);
+          solidProg = null; lineProg = null; gl = null; useFallback();
         } else {
           listen(canvas, 'webglcontextlost', function (e) { if (e && e.preventDefault) e.preventDefault(); gl = null; initError = 'WebGL context lost'; useFallback(); });
         }
@@ -373,13 +373,16 @@
       return s;
     }
 
-    function buildStock(k, mat) {
+    function buildStock(k, mat, side) {
       var d = gridDims(k), gw = d.gw, gh = d.gh;
       var rw = clamp(gw, 2, 180), rh = clamp(gh, 2, 180); // 2×180² + walls < 65536 Uint16 indices
       var bw = clamp(finite(k && k.widthMm, 450), 0.1, 100000);
       var bl = clamp(finite(k && k.lengthMm, 320), 0.1, 100000);
       var th = clamp(finite(k && k.thicknessMm, 18), 0.1, 10000);
-      var top = k && k.topDepths, bottom = k && k.bottomDepths;
+      var isBottom = String(side || '').toLowerCase().indexOf('bottom') >= 0;
+      var activeDepths = isBottom && k && k.bottomDepths ? k.bottomDepths : (k && k.topDepths);
+      var reverseSide = isBottom && !!(k && k.bottomDepths);
+      var top = activeDepths, bottom = reverseSide ? k.topDepths : (k && k.bottomDepths);
       var unit = depthUnit(k, top, bottom); // Uint16 / depthScale, never a maxD guess
       function dep(arr, gx, gy) {
         if (!arr || !arr.length) return 0;
@@ -392,7 +395,8 @@
         var sx = gx * (gw - 1) / (rw - 1), sy = gy * (gh - 1) / (rh - 1);
         var td = clamp(dep(top, sx, sy), 0, th), bd = bottom ? clamp(dep(bottom, sx, sy), 0, th) : 0;
         var idx = gy * rw + gx;
-        zTop[idx] = -td; zBot[idx] = bottom ? -th + bd : -th;
+        zTop[idx] = reverseSide ? -th + td : -td;
+        zBot[idx] = reverseSide ? -bd : (bottom ? -th + bd : -th);
         through[idx] = td + bd >= th - 0.05;
       }
       var p = [], n = [], c = [], idx = [], nv = 0;
@@ -405,14 +409,14 @@
         var zl = at(zTop, gx - 1, gy), zr = at(zTop, gx + 1, gy);
         var zd = at(zTop, gx, gy - 1), zu = at(zTop, gx, gy + 1);
         var nx = (zl - zr) / (2 * dx), ny = (zd - zu) / (2 * dy), l = Math.hypot(nx, ny, 1) || 1;
-        return [nx / l, ny / l, 1 / l];
+        return reverseSide ? [-nx / l, -ny / l, -1 / l] : [nx / l, ny / l, 1 / l];
       }
       var topBase = nv, topNorm = [], topCol = [];
       for (gy = 0; gy < rh; gy++) for (gx = 0; gx < rw; gx++) {
         var id = gy * rw + gx, zt = zTop[id];
         var nrm = normalAt(gx, gy), steep = Math.abs(nrm[2]) < 0.78;
         topNorm[id] = nrm;
-        topCol[id] = zt < -0.05 ? (steep ? mat.wall : mat.cut) : mat.top;
+        topCol[id] = (reverseSide ? zt > -th + 0.05 : zt < -0.05) ? (steep ? mat.wall : mat.cut) : mat.top;
         vertex([gx * dx, gy * dy, zt], nrm, topCol[id]);
       }
       var botBase = nv;
@@ -422,7 +426,8 @@
       for (gy = 0; gy < rh - 1; gy++) for (gx = 0; gx < rw - 1; gx++) {
         var k0 = gy * rw + gx, k1 = k0 + 1, k2 = k0 + rw, k3 = k2 + 1;
         if (!through[k0]) {
-          idx.push(topBase + k0, topBase + k1, topBase + k3, topBase + k0, topBase + k3, topBase + k2);
+          if (reverseSide) idx.push(topBase + k0, topBase + k3, topBase + k1, topBase + k0, topBase + k2, topBase + k3);
+          else idx.push(topBase + k0, topBase + k1, topBase + k3, topBase + k0, topBase + k3, topBase + k2);
           idx.push(botBase + k0, botBase + k2, botBase + k3, botBase + k0, botBase + k3, botBase + k1);
         }
       }
@@ -451,9 +456,9 @@
       gl.enable(gl.DEPTH_TEST);
       gl.depthFunc(gl.LEQUAL);
 
-      var sig = meshSignature(k);
+      var sig = meshSignature(k) + ':' + String(frame.side || 'top');
       if (sig !== signature) {
-        state.mesh = buildStock(k, mat);
+        state.mesh = buildStock(k, mat, frame.side);
         signature = sig;
       }
       if (layers.spoilboard !== false) {
@@ -463,14 +468,14 @@
         pushQuad(spP, spN, spC, [bw + m, -m, top], [bw + m, bl + m, top], [bw + m, bl + m, bot], [bw + m, -m, bot], [1, 0, 0], [0.14, 0.16, 0.20]);
         pushQuad(spP, spN, spC, [bw + m, bl + m, top], [-m, bl + m, top], [-m, bl + m, bot], [bw + m, bl + m, bot], [0, 1, 0], [0.16, 0.18, 0.22]);
         pushQuad(spP, spN, spC, [-m, bl + m, top], [-m, -m, top], [-m, -m, bot], [-m, bl + m, bot], [-1, 0, 0], [0.14, 0.16, 0.20]);
-        drawArrays(gl, solidProg, mvp, spP, spN, spC, 0.02, 1, gl.TRIANGLES);
+        drawArrays(gl, buffers, solidProg, mvp, spP, spN, spC, 0.02, 1, gl.TRIANGLES);
         var gp = [], gc = [], g;
         for (g = -100; g <= bw + 100; g += 100) gp.push(g, -100, top + 0.05, g, bl + 100, top + 0.05), gc.push(0.33, 0.38, 0.46, 0.33, 0.38, 0.46);
         for (g = -100; g <= bl + 100; g += 100) gp.push(-100, g, top + 0.05, bw + 100, g, top + 0.05), gc.push(0.33, 0.38, 0.46, 0.33, 0.38, 0.46);
-        drawLines(gl, lineProg, mvp, gp, gc, gl.LINES);
+        drawLines(gl, buffers, lineProg, mvp, gp, gc, gl.LINES);
       }
       if (layers.stock !== false && state.mesh) {
-        drawIndexed(gl, solidProg, mvp, state.mesh, mat.grain, 1); // keep bottom + side walls (uDiscardZ disabled)
+        drawIndexed(gl, buffers, solidProg, mvp, state.mesh, mat.grain, 1); // keep bottom + side walls (uDiscardZ disabled)
       }
       var segs = state.segments;
       if ((layers.toolpath !== false || layers.rapids !== false) && segs.length) {
@@ -484,14 +489,14 @@
           lc.push(col[0], col[1], col[2], col[0], col[1], col[2]);
           if (s.kind === 'collision') { cp.push(s.to[0], s.to[1], s.to[2] + 2); cc.push(0.96, 0.24, 0.24); }
         }
-        drawLines(gl, lineProg, mvp, lp, lc, gl.LINES);
+        drawLines(gl, buffers, lineProg, mvp, lp, lc, gl.LINES);
         var cols = state.collisions.concat(frame.collisions || []);
         for (var j = 0; j < cols.length; j++) {
           var o = cols[j], at = o && (o.pos || o.position || o.position_mm || o);
           var cx = finite(at && (at.x !== undefined ? at.x : at[0]), NaN), cy = finite(at && (at.y !== undefined ? at.y : at[1]), NaN), cz = finite(at && (at.z !== undefined ? at.z : at[2]), NaN);
           if (isFinite(cx) && isFinite(cy) && isFinite(cz)) { cp.push(cx - ox, cy - oy, cz + 2); cc.push(0.96, 0.20, 0.20); }
         }
-        if (layers.collisions !== false && cp.length) drawLines(gl, lineProg, mvp, cp, cc, gl.POINTS);
+        if (layers.collisions !== false && cp.length) drawLines(gl, buffers, lineProg, mvp, cp, cc, gl.POINTS);
       }
       if (layers.cutter !== false) {
         var pos = frame.pos || [bw / 2, bl / 2, 0];
@@ -503,7 +508,7 @@
         buildRevolve([{ dz: flute, r: shankR }, { dz: flute + 22, r: shankR }], x, y, z, 16, [0.55, 0.60, 0.68], tp, tn, tc);
         buildRevolve([{ dz: flute + 22, r: Math.max(shankR + 2, 10) }, { dz: flute + 42, r: Math.max(shankR + 1, 9) }], x, y, z, 12, [0.22, 0.26, 0.34], tp, tn, tc);
         buildRevolve([{ dz: flute + 42, r: 22 }, { dz: flute + 78, r: 22 }], x, y, z, 18, [0.36, 0.42, 0.50], tp, tn, tc);
-        drawArrays(gl, solidProg, mvp, tp, tn, tc, 0, 1, gl.TRIANGLES);
+        drawArrays(gl, buffers, solidProg, mvp, tp, tn, tc, 0, 1, gl.TRIANGLES);
       }
     }
 
@@ -518,7 +523,9 @@
       var k = state.kernel || {}, th = clamp(finite(k.thicknessMm, 18), 0.1, 10000);
       var bw = clamp(finite(k.widthMm, 450), 0.1, 1e5), bl = clamp(finite(k.lengthMm, 320), 0.1, 1e5);
       var ox = finite(k.originX, 0), oy = finite(k.originY, 0);
-      var d = gridDims(k), gw = d.gw, gh = d.gh, top = k.topDepths, bot = k.bottomDepths;
+      var d = gridDims(k), gw = d.gw, gh = d.gh;
+      var isBottom = String(frame.side || '').toLowerCase().indexOf('bottom') >= 0 && !!k.bottomDepths;
+      var top = isBottom ? k.bottomDepths : k.topDepths, bot = isBottom ? k.topDepths : k.bottomDepths;
       var unit = depthUnit(k, top, bot); // Uint16 / depthScale, never a maxD guess
       function dep(arr, fx, fy) {
         if (!arr || !arr.length) return 0;
@@ -542,7 +549,8 @@
         } else {
           var zl = dep(top, fx - 1, fy), zr = dep(top, fx + 1, fy), zd = dep(top, fx, fy - 1), zu = dep(top, fx, fy + 1);
           var nx = (zl - zr) / 2, ny = (zd - zu) / 2, nl = Math.hypot(nx, ny, 1) || 1;
-          var light = clamp((0.36 + 0.68 * Math.max(0, (-nx * 0.45 - ny * 0.55 + 0.85) / nl)), 0.25, 1.35);
+          var face = isBottom ? -1 : 1;
+          var light = clamp((0.36 + 0.68 * Math.max(0, (face * nx * -0.45 - face * ny * 0.55 + 0.85) / nl)), 0.25, 1.35);
           base = td > 0.05 ? mat.cut : mat.top; shade = light;
         }
         px[idx] = clamp(base[0] * shade * 255, 0, 255);
@@ -625,7 +633,11 @@
       state.disposed = true;
       listeners.forEach(function (l) { try { l[0].removeEventListener(l[1], l[2], l[3]); } catch (e) {} });
       listeners = [];
-      if (gl && solidProg) { try { gl.deleteProgram(solidProg); gl.deleteProgram(lineProg); } catch (e) {} }
+      if (gl && solidProg) {
+        try { gl.deleteProgram(solidProg); if (lineProg) gl.deleteProgram(lineProg); } catch (e) {}
+      }
+      if (gl) Object.keys(buffers).forEach(function (key) { try { gl.deleteBuffer(buffers[key]); } catch (e) {} });
+      buffers = Object.create(null);
       if (overlay && overlay.parentNode) overlay.parentNode.removeChild(overlay);
       gl = null; solidProg = null; lineProg = null; overlay = null;
     }

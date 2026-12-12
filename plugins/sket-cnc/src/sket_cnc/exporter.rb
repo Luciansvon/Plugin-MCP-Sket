@@ -1,7 +1,10 @@
 # frozen_string_literal: true
 
 require 'fileutils'
-require 'tempfile'
+require 'digest/sha2'
+require 'json'
+require 'securerandom'
+require 'tmpdir'
 
 module BimaPlugin_sket_cnc
   module Exporter
@@ -11,9 +14,11 @@ module BimaPlugin_sket_cnc
     DXF_EXTENSIONS = %w[.dxf].freeze
     WINDOWS_DEVICE_NAME = /\A(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])\z/i.freeze
     GCODE_HINT_SUFFIX = /(_lembar\d+(?:_sisi_(?:atas|bawah))?|_sisi_(?:atas|bawah))\z/i.freeze
+    TRANSACTION_PREFIX = '.sket-cnc-txn-'
+    JOURNAL_NAME = 'recovery.json'
+    LOCK = Mutex.new
 
-    # Satu titik validasi untuk semua penulisan berkas: tolak path relatif "..",
-    # NUL byte, ekstensi di luar allowlist, target symlink, dan induk symlink.
+    # Pure preflight: no directory or file is created here.
     def validate_target!(path, allowed_extensions = nil)
       raw = path.to_s
       raise ArgumentError, 'Lokasi simpan berkas tidak boleh kosong.' if raw.strip.empty?
@@ -31,12 +36,9 @@ module BimaPlugin_sket_cnc
       full = File.expand_path(raw)
       dir = File.dirname(full)
       reject_symlink_ancestors!(dir)
-      FileUtils.mkdir_p(dir)
-      File.realpath(dir) # kanonik: gagal bila induk tidak dapat dipakai
-      reject_symlink_ancestors!(dir)
+      raise ArgumentError, 'Direktori tujuan bukan folder.' if File.exist?(dir) && !File.directory?(dir)
       raise ArgumentError, 'Target adalah symlink.' if File.symlink?(full)
       raise ArgumentError, 'Target bukan berkas biasa.' if File.exist?(full) && !File.file?(full)
-
       full
     end
 
@@ -45,6 +47,7 @@ module BimaPlugin_sket_cnc
       if normalized.match?(%r{\A//[?.]/}i)
         raise ArgumentError, 'Prefix path perangkat Windows tidak diizinkan.'
       end
+      raise ArgumentError, 'UNC tidak diizinkan sebagai tujuan ekspor.' if normalized.start_with?('//')
 
       drive_absolute = raw.match?(/\A[A-Za-z]:[\\\/]/)
       path_without_drive = drive_absolute ? raw[2..] : raw
@@ -55,9 +58,7 @@ module BimaPlugin_sket_cnc
 
         clean = component.sub(/[ .]+\z/, '')
         base = clean.split('.', 2).first.to_s.rstrip
-        if WINDOWS_DEVICE_NAME.match?(base)
-          raise ArgumentError, "Nama perangkat Windows '#{base}' tidak diizinkan."
-        end
+        raise ArgumentError, "Nama perangkat Windows '#{base}' tidak diizinkan." if WINDOWS_DEVICE_NAME.match?(base)
       end
     end
 
@@ -73,25 +74,33 @@ module BimaPlugin_sket_cnc
       end
     end
 
+    def ensure_parent!(full)
+      dir = File.dirname(full)
+      FileUtils.mkdir_p(dir)
+      reject_symlink_ancestors!(dir)
+      File.realpath(dir)
+      dir
+    end
+
     def write_atomic(path, content, allowed_extensions = nil)
-      raise ArgumentError, 'Isi berkas kosong.' if content.to_s.empty?
+      bytes = encode_content(content)
+      raise ArgumentError, 'Isi berkas kosong.' if bytes.empty?
 
       full = validate_target!(path, allowed_extensions)
-      Tempfile.create(['sket-cnc-', File.extname(full)], File.dirname(full)) do |tmp|
-        tmp.binmode
-        tmp.write(content.to_s.encode('UTF-8'))
-        tmp.flush
-        tmp.close
-        File.rename(tmp.path, full)
+      ensure_parent!(full)
+      LOCK.synchronize do
+        recover_transactions!(File.dirname(full))
+        publish_set!([full], [bytes])
       end
       path
     end
 
     def export_dxf(path:, dxf_content:)
-      raise ArgumentError, 'Data DXF kosong. Tata papan terlebih dahulu.' if dxf_content.to_s.strip.empty?
+      bytes = encode_content(dxf_content)
+      raise ArgumentError, 'Data DXF kosong. Tata papan terlebih dahulu.' if bytes.strip.empty?
 
-      write_atomic(path, dxf_content, DXF_EXTENSIONS)
-      { 'path' => path, 'bytes' => dxf_content.bytesize }
+      write_atomic(path, bytes, DXF_EXTENSIONS)
+      { 'path' => path, 'bytes' => bytes.bytesize }
     end
 
     def export_gcode(base_path:, gcode_files:)
@@ -105,36 +114,36 @@ module BimaPlugin_sket_cnc
         content = file.is_a?(Hash) ? file['content'].to_s : ''
         raise ArgumentError, 'Isi kode mesin CNC kosong.' if content.strip.empty?
 
-        content
+        encode_content(content)
       end
 
       target_paths = if gcode_files.length == 1
                        [base_target]
                      else
                        suffixes = gcode_files.map { |file| filename_suffix(file) }
-                       if suffixes.uniq.length != suffixes.length
+                       if suffixes.map(&:downcase).uniq.length != suffixes.length
                          raise ArgumentError, 'filename_hint kode mesin harus unik untuk setiap lembar dan sisi.'
                        end
 
-                       root = stem.end_with?(suffixes.first) ? stem[0...-suffixes.first.length] : stem
+                       root = stem.downcase.end_with?(suffixes.first.downcase) ? stem[0...-suffixes.first.length] : stem
                        root = 'sket_cnc' if root.to_s.empty?
                        suffixes.map { |suffix| File.join(dir, "#{root}#{suffix}#{ext}") }
                      end
-      if target_paths.uniq.length != target_paths.length
+      canonical_targets = target_paths.map { |target| canonical_path(target) }
+      if canonical_targets.uniq.length != canonical_targets.length
         raise ArgumentError, 'Nama keluaran kode mesin bertabrakan.'
       end
       target_paths.each { |target| validate_target!(target, GCODE_EXTENSIONS) }
 
-      written = gcode_files.each_with_index.map do |file, index|
-        target_path = target_paths[index]
-        write_atomic(target_path, contents[index], GCODE_EXTENSIONS)
-        {
-          'side' => file['side'],
-          'path' => target_path,
-          'lines' => file['line_count'].to_i
-        }
+      written = LOCK.synchronize do
+        ensure_parent!(base_target)
+        recover_transactions!(dir)
+        target_paths.each { |target| validate_target!(target, GCODE_EXTENSIONS) }
+        publish_set!(target_paths, contents)
       end
-      { 'files' => written }
+      { 'files' => written.each_with_index.map { |path, index|
+        { 'side' => gcode_files[index]['side'], 'path' => path, 'lines' => gcode_files[index]['line_count'].to_i }
+      } }
     end
 
     def filename_suffix(file)
@@ -153,11 +162,181 @@ module BimaPlugin_sket_cnc
       if expected_side && suffix_side && expected_side != suffix_side.downcase
         raise ArgumentError, 'Sisi filename_hint tidak cocok dengan keluaran CAM.'
       end
-      if !%w[top bottom].include?(side)
-        raise ArgumentError, 'Sisi keluaran CNC harus top atau bottom.'
-      end
+      raise ArgumentError, 'Sisi keluaran CNC harus top atau bottom.' unless %w[top bottom].include?(side)
 
       suffix
+    end
+
+    def encode_content(content)
+      value = content.to_s
+      value = value.dup.force_encoding(Encoding::UTF_8) if value.encoding == Encoding::BINARY
+      value.encode(Encoding::UTF_8).b
+    rescue EncodingError
+      raise ArgumentError, 'Isi berkas harus dapat dikodekan sebagai UTF-8.'
+    end
+
+    def canonical_path(path)
+      File.expand_path(path).tr('\\', '/').downcase
+    end
+
+    def publish_set!(targets, contents)
+      dir = File.dirname(targets.first)
+      transaction = File.join(dir, "#{TRANSACTION_PREFIX}#{SecureRandom.hex(12)}")
+      Dir.mkdir(transaction)
+      entries = targets.each_with_index.map do |target, index|
+        basename = File.basename(target)
+        backup = "backup-#{index}"
+        stage = "stage-#{index}"
+        existing = File.file?(target)
+        FileUtils.copy_file(target, File.join(transaction, backup)) if existing
+        File.binwrite(File.join(transaction, stage), contents[index])
+        { 'target' => basename, 'backup' => existing ? backup : nil, 'stage' => stage,
+          'stage_sha256' => Digest::SHA256.hexdigest(contents[index]),
+          'backup_sha256' => existing ? Digest::SHA256.file(File.join(transaction, backup)).hexdigest : nil }
+      end
+      write_journal!(transaction, 'committing', entries)
+
+      begin
+        entries.each do |entry|
+          target = File.join(dir, entry['target'])
+          stage = File.join(transaction, entry['stage'])
+          File.unlink(target) if File.file?(target)
+          File.rename(stage, target)
+          write_journal!(transaction, 'committing', entries)
+        end
+        write_journal!(transaction, 'committed', entries)
+      rescue StandardError => error
+        begin
+          rollback_transaction!(transaction, dir, entries)
+        rescue StandardError => recovery_error
+          raise IOError, "Ekspor gagal dan pemulihan tertahan di #{transaction}: #{recovery_error.message}"
+        end
+        raise error
+      end
+
+      FileUtils.remove_entry(transaction)
+      targets
+    rescue StandardError
+      FileUtils.remove_entry(transaction) if transaction && File.directory?(transaction) && !File.file?(File.join(transaction, JOURNAL_NAME))
+      raise
+    end
+
+    def write_journal!(transaction, state, entries)
+      journal = File.join(transaction, JOURNAL_NAME)
+      temp = File.join(transaction, "#{JOURNAL_NAME}.tmp")
+      File.open(temp, 'wb') do |file|
+        file.write(JSON.generate('version' => 2, 'state' => state, 'entries' => entries))
+        file.flush
+        file.fsync
+      end
+      File.rename(temp, journal)
+    ensure
+      File.unlink(temp) if temp && File.file?(temp)
+    end
+
+    def recover_transactions!(dir)
+      Dir.children(dir).grep(/\A#{Regexp.escape(TRANSACTION_PREFIX)}[a-f0-9]{24}\z/i).each do |name|
+        transaction = File.join(dir, name)
+        next unless File.directory?(transaction) && !File.symlink?(transaction)
+
+        journal_path = File.join(transaction, JOURNAL_NAME)
+        # An empty or half-created directory can belong to a concurrent
+        # exporter. Only a complete, validated journal proves ownership.
+        next unless File.file?(journal_path) && !File.symlink?(journal_path)
+
+        data = JSON.parse(File.binread(journal_path, 1024 * 1024))
+        entries = data['entries']
+        unless data['version'] == 2 && %w[committing committed].include?(data['state']) &&
+               entries.is_a?(Array) && !entries.empty? && safe_journal_entries?(entries) &&
+               safe_transaction_contents?(transaction, entries)
+          raise IOError, "Jurnal pemulihan tidak valid: #{transaction}"
+        end
+        if data['state'] == 'committing'
+          rollback_transaction!(transaction, dir, entries)
+        else
+          FileUtils.remove_entry(transaction)
+        end
+      rescue JSON::ParserError, SystemCallError, IOError => error
+        raise IOError, "Pemulihan ekspor gagal di #{transaction}: #{error.message}"
+      end
+    end
+
+    def safe_journal_entries?(entries)
+      targets = []
+      stages = []
+      backups = []
+      entries.all? do |entry|
+        valid = entry.is_a?(Hash) && entry['target'].is_a?(String) &&
+          !%w[. ..].include?(entry['target']) && !entry['target'].match?(%r{[\\/\x00]}) &&
+          File.basename(entry['target']) == entry['target'] &&
+          entry['stage'].is_a?(String) && entry['stage'].match?(/\Astage-\d+\z/) &&
+          entry['stage_sha256'].is_a?(String) && entry['stage_sha256'].match?(/\A[a-f0-9]{64}\z/) &&
+          (entry['backup'].nil? || (entry['backup'].match?(/\Abackup-\d+\z/) &&
+            entry['backup_sha256'].is_a?(String) && entry['backup_sha256'].match?(/\A[a-f0-9]{64}\z/)))
+        next false unless valid
+
+        targets << entry['target'].downcase
+        stages << entry['stage']
+        backups << entry['backup'] if entry['backup']
+        true
+      end
+      targets.uniq.length == targets.length && stages.uniq.length == stages.length && backups.uniq.length == backups.length
+    end
+
+    def safe_transaction_contents?(transaction, entries)
+      required = [JOURNAL_NAME] + entries.map { |entry| entry['backup'] }.compact
+      optional = entries.map { |entry| entry['stage'] }
+      restore_files = Dir.children(transaction).grep(/\Arestore-[a-f0-9]{12}\z/)
+      allowed = required + optional + restore_files
+      present = Dir.children(transaction)
+      return false unless (required - present).empty? && (present - allowed).empty?
+
+      return false unless present.all? do |name|
+        path = File.join(transaction, name)
+        File.file?(path) && !File.symlink?(path)
+      end
+      restore_hashes = entries.map { |entry| entry['backup_sha256'] }.compact
+      restore_files.all? { |name| restore_hashes.include?(Digest::SHA256.file(File.join(transaction, name)).hexdigest) }
+    rescue SystemCallError
+      false
+    end
+
+    def rollback_transaction!(transaction, dir, entries)
+      entries.reverse_each do |entry|
+        target = File.join(dir, entry['target'])
+        backup = entry['backup'] && File.join(transaction, entry['backup'])
+        stage = File.join(transaction, entry['stage'])
+        staged_hash = entry['stage_sha256']
+        backup_hash = entry['backup_sha256']
+        stage_exists = File.file?(stage) && !File.symlink?(stage)
+        backup_exists = backup && File.file?(backup) && !File.symlink?(backup)
+        if backup && backup_exists && Digest::SHA256.file(backup).hexdigest == backup_hash
+          if File.exist?(target)
+            raise IOError, "target berubah selama pemulihan: #{target}" unless File.file?(target) && !File.symlink?(target)
+            target_hash = Digest::SHA256.file(target).hexdigest
+            next if target_hash == backup_hash
+            raise IOError, "target berubah selama pemulihan: #{target}" unless target_hash == staged_hash
+          end
+          restore = File.join(transaction, "restore-#{SecureRandom.hex(6)}")
+          FileUtils.copy_file(backup, restore)
+          replace_file(restore, target)
+        elsif backup
+          raise IOError, "backup pemulihan tidak valid: #{backup}"
+        elsif !stage_exists && File.exist?(target)
+          raise IOError, "target berubah selama pemulihan: #{target}" unless File.file?(target) && !File.symlink?(target) &&
+            Digest::SHA256.file(target).hexdigest == staged_hash
+          File.unlink(target)
+        end
+      end
+      FileUtils.remove_entry(transaction)
+      true
+    rescue StandardError => error
+      raise IOError, "#{error.message} (salinan pemulihan: #{transaction})"
+    end
+
+    def replace_file(source, target)
+      File.unlink(target) if File.file?(target)
+      File.rename(source, target)
     end
   end
 end

@@ -145,6 +145,12 @@
               <tbody id="tool-rows"></tbody>
             </table>
           </div>
+          <div class="catalog-import-row">
+            <label for="tool-catalog-select">Impor pisau katalog
+              <select id="tool-catalog-select"><option value="">Memuat katalog…</option></select>
+            </label>
+            <button id="tool-catalog-import-btn" type="button" class="mini" disabled>Tambah ke pustaka</button>
+          </div>
         </div>
 
         <div class="stack">
@@ -199,7 +205,7 @@
                 <input id="tool-shank" class="num" type="number" min="2" step="0.5" value="6" required>
               </label>
               <label for="tool-flute">Panjang pisau / flute (mm)
-                <input id="tool-flute" class="num" type="number" min="5" step="1" value="22" required>
+                <input id="tool-flute" class="num" type="number" min="1" step="any" value="22" required>
               </label>
               <label for="tool-cut-dir">Arah spiral potong
                 <select id="tool-cut-dir">
@@ -294,7 +300,7 @@
             <input id="ops-safe-z" class="num" type="number" min="2" step="1" value="5">
           </label>
           <label for="ops-overcut">Kelebihan potong tembus (mm)
-            <input id="ops-overcut" class="num" type="number" min="0" max="3" step="0.1" value="0.3">
+            <input id="ops-overcut" class="num" type="number" min="0" max="1" step="0.1" value="0.3">
           </label>
         </div>
       </div>

@@ -19,7 +19,28 @@ pub struct SimReport {
     pub side: String,
     pub grid: SimulationGrid,
     pub collisions: Vec<SimCollision>,
+    // Same physical lattice on both faces. Never mix profile tabs with blind features.
+    #[serde(skip)]
+    blind: BlindGrid,
 }
+
+#[derive(Clone, Debug, Default)]
+struct BlindGrid {
+    grid_w: usize,
+    grid_h: usize,
+    depths_mm: Vec<f64>,
+}
+
+impl SimReport {
+    pub fn release_blind_grid(&mut self) {
+        self.blind = BlindGrid::default();
+    }
+}
+
+const MAX_GRID_CELLS: usize = 1_048_576;
+const MAX_GRID_DIM: usize = 2048;
+const MAX_SIM_STEPS: usize = 4_000_000;
+const MAX_OVER_CUT_MM: f64 = 1.0;
 
 /// Half-angle tangent used by conical tools. Invalid angles are rejected, not guessed.
 fn cone_half_tan(tool: &ToolSpec) -> Option<f64> {
@@ -158,6 +179,73 @@ fn build_grid(
     }
 }
 
+/// Finds opposing blind cuts that meet through the stock. Cells cut through by
+/// an intentional profile operation are excluded, so a normal part outline is
+/// not reported as an accidental through-cut.
+pub fn check_opposing_cuts(
+    top: &SimReport,
+    bottom: &SimReport,
+    flip_axis: &str,
+) -> Vec<crate::model::SafetyCheck> {
+    use crate::model::SafetyCheck;
+
+    let a = &top.blind;
+    let b = &bottom.blind;
+    if top.sheet_index != bottom.sheet_index
+        || a.grid_w == 0
+        || a.grid_h == 0
+        || a.grid_w != b.grid_w
+        || a.grid_h != b.grid_h
+        || a.depths_mm.len() != a.grid_w.saturating_mul(a.grid_h)
+        || b.depths_mm.len() != b.grid_w.saturating_mul(b.grid_h)
+    {
+        return Vec::new();
+    }
+    let flip_y = flip_axis.trim().eq_ignore_ascii_case("y");
+    let thickness = top.grid.thickness_mm.min(bottom.grid.thickness_mm);
+    if !thickness.is_finite() || thickness <= 0.0 {
+        return Vec::new();
+    }
+    let mut hits = 0usize;
+    let mut first = None;
+    for y in 0..a.grid_h {
+        for x in 0..a.grid_w {
+            let bottom_x = if flip_y { x } else { a.grid_w - 1 - x };
+            let bottom_y = if flip_y { a.grid_h - 1 - y } else { y };
+            let ti = y * a.grid_w + x;
+            let bi = bottom_y * b.grid_w + bottom_x;
+            let top_depth = (-a.depths_mm[ti]).max(0.0);
+            let bottom_depth = (-b.depths_mm[bi]).max(0.0);
+            if top_depth <= 0.05
+                || bottom_depth <= 0.05
+                || top_depth + bottom_depth < thickness - 0.05
+            {
+                continue;
+            }
+            hits += 1;
+            if first.is_none() {
+                first = Some((x, y, top_depth, bottom_depth));
+            }
+        }
+    }
+    let Some((x, y, td, bd)) = first else {
+        return Vec::new();
+    };
+    vec![SafetyCheck {
+        level: "error".to_string(),
+        code: "opposing_blind_cuts".to_string(),
+        message: format!(
+            "Lembar {}: kantong buta sisi atas dan bawah bertemu di sekitar X{:.1} Y{:.1} mm (kedalaman {:.2}+{:.2} mm; {} sel)",
+            top.sheet_index + 1,
+            (x as f64 + 0.5) * top.grid.width_mm / a.grid_w as f64,
+            (y as f64 + 0.5) * top.grid.length_mm / a.grid_h as f64,
+            td,
+            bd,
+            hits
+        ),
+    }]
+}
+
 fn push_collision(
     collisions: &mut Vec<SimCollision>,
     kind: &str,
@@ -215,10 +303,11 @@ pub fn simulate_sheet(
             .iter()
             .filter(|p| p.sheet_index == sheet.sheet_index)
             .flat_map(|p| p.segments.iter())
-            .map(|s| s.from[2].abs().max(s.to[2].abs()))
+            .map(|s| (-s.from[2]).max(-s.to[2]).max(0.0))
             .fold(1.0f64, f64::max)
     });
     let mut collisions = Vec::new();
+    let mut blind = BlindGrid::default();
     let sheet_passes: Vec<_> = toolpaths
         .iter()
         .filter(|p| p.sheet_index == sheet.sheet_index && p.side == side)
@@ -235,29 +324,122 @@ pub fn simulate_sheet(
                 &vec![0.0; view_w * view_h],
             ),
             collisions,
+            blind,
         };
     }
 
-    let min_diameter = sheet_passes
+    let min_diameter = toolpaths
         .iter()
+        .filter(|p| p.sheet_index == sheet.sheet_index)
         .filter_map(|p| tools.iter().find(|t| t.id == p.tool_id))
         .map(|t| t.diameter_mm)
         .fold(6.0f64, f64::min);
+    let area_cell = (width * length / MAX_GRID_CELLS as f64).sqrt();
     let cell = (min_diameter / 4.0)
         .clamp(0.5, 1.5)
-        .max(width.max(length) / 2048.0);
-    let grid_w = ((width / cell).ceil() as usize).max(1);
-    let grid_h = ((length / cell).ceil() as usize).max(1);
+        .max(width.max(length) / MAX_GRID_DIM as f64)
+        .max(if area_cell.is_finite() {
+            area_cell
+        } else {
+            f64::INFINITY
+        });
+    if !cell.is_finite() || cell <= 0.0 {
+        collisions.push(SimCollision {
+            kind: "simulation_budget_exceeded".to_string(),
+            sheet_index: sheet.sheet_index,
+            side: side.to_string(),
+            pass_id: String::new(),
+            seg_index: 0,
+            position_mm: [0.0; 3],
+            severity: "error".to_string(),
+            message: "Ukuran lembar melampaui batas simulasi yang aman".to_string(),
+        });
+        return SimReport {
+            sheet_index: sheet.sheet_index,
+            side: side.to_string(),
+            grid: build_grid(
+                sheet,
+                thickness_mm,
+                view_w,
+                view_h,
+                &vec![0.0; view_w * view_h],
+            ),
+            collisions,
+            blind,
+        };
+    }
+    let grid_w = ((width / cell).floor() as usize).clamp(1, MAX_GRID_DIM);
+    let grid_h = ((length / cell).floor() as usize).clamp(1, MAX_GRID_DIM);
+    if grid_w.saturating_mul(grid_h) > MAX_GRID_CELLS {
+        collisions.push(SimCollision {
+            kind: "simulation_budget_exceeded".to_string(),
+            sheet_index: sheet.sheet_index,
+            side: side.to_string(),
+            pass_id: String::new(),
+            seg_index: 0,
+            position_mm: [0.0; 3],
+            severity: "error".to_string(),
+            message: "Grid simulasi melampaui batas memori".to_string(),
+        });
+        return SimReport {
+            sheet_index: sheet.sheet_index,
+            side: side.to_string(),
+            grid: build_grid(
+                sheet,
+                thickness_mm,
+                view_w,
+                view_h,
+                &vec![0.0; view_w * view_h],
+            ),
+            collisions,
+            blind,
+        };
+    }
     let mut depths = vec![0.0f64; grid_w * grid_h];
+    if toolpaths
+        .iter()
+        .any(|p| p.sheet_index == sheet.sheet_index && p.side != side)
+    {
+        blind = BlindGrid {
+            grid_w,
+            grid_h,
+            depths_mm: depths.clone(),
+        };
+    }
     let cell_w = width / grid_w as f64;
     let cell_h = length / grid_h as f64;
     let min_cell = cell_w.min(cell_h);
 
+    let mut steps_used = 0usize;
+    let mut visits = 0usize;
+    let mut budget_exceeded = false;
     for pass in sheet_passes {
+        if budget_exceeded {
+            break;
+        }
+        let overcut_invalid =
+            !overcut_mm.is_finite() || overcut_mm < 0.0 || overcut_mm > MAX_OVER_CUT_MM;
+        if overcut_invalid {
+            push_collision(
+                &mut collisions,
+                "overcut_exceeded",
+                sheet,
+                side,
+                pass,
+                0,
+                [0.0; 3],
+                "error",
+                format!("Overcut {:.2} mm di luar rentang 0..=1 mm", overcut_mm),
+            );
+        }
         let allowance = if pass.operation == "registration_pin" {
-            overcut_mm.max(2.0)
+            2.0
         } else {
-            overcut_mm.max(0.0)
+            if overcut_mm.is_finite() {
+                overcut_mm.clamp(0.0, MAX_OVER_CUT_MM)
+            } else {
+                0.0
+            }
         };
         let spoil_z = -thickness_mm - allowance - 0.5;
         let floor_z = -thickness_mm - allowance - 1.0;
@@ -281,11 +463,19 @@ pub fn simulate_sheet(
                 None
             }
         });
-        let cone_limit = tool.and_then(|t| tool_z_offset(t, t.diameter_mm * 0.5));
-        let is_conical = tool
-            .map(|t| matches!(t.tool_type.as_str(), "v_bit" | "tapered_ball"))
-            .unwrap_or(false);
-
+        let shank_radius = tool
+            .and_then(|t| {
+                if t.shank_diameter_mm.is_finite() && t.shank_diameter_mm > 0.0 {
+                    Some(t.shank_diameter_mm * 0.5)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(tool_rad)
+            .max(tool_rad.min(0.5));
+        let intentional_profile = pass.operation == "profile_outside"
+            || pass.operation == "profile_inside"
+            || pass.operation == "profile_on";
         let mut spoil_reported = false;
         let mut oob_reported = false;
         let mut shank_reported = false;
@@ -296,11 +486,50 @@ pub fn simulate_sheet(
             if seg.from[2].min(seg.to[2]) >= 0.0 {
                 continue;
             }
-            let steps = if len_xy.is_finite() && min_cell > 0.0 {
-                ((len_xy / (min_cell * 0.5)).ceil() as usize).clamp(1, 8192)
+            if !len_xy.is_finite() {
+                push_collision(
+                    &mut collisions,
+                    "simulation_budget_exceeded",
+                    sheet,
+                    side,
+                    pass,
+                    seg_index,
+                    seg.from,
+                    "error",
+                    "Lintasan tidak terbatas; simulasi dihentikan".to_string(),
+                );
+                budget_exceeded = true;
+                break;
+            }
+            let steps = if min_cell > 0.0 {
+                ((len_xy / (min_cell * 0.5)).ceil() as usize).max(1)
             } else {
                 1
             };
+            let footprint = (2 * rx + 1) as usize * (2 * ry + 1) as usize;
+            visits = visits.saturating_add(steps.saturating_add(1).saturating_mul(footprint));
+            if steps > 8192
+                || visits > 300_000_000
+                || steps_used.saturating_add(steps) > MAX_SIM_STEPS
+            {
+                push_collision(
+                    &mut collisions,
+                    "simulation_budget_exceeded",
+                    sheet,
+                    side,
+                    pass,
+                    seg_index,
+                    seg.from,
+                    "error",
+                    format!(
+                        "Batas simulasi {} sampel per sisi terlampaui",
+                        MAX_SIM_STEPS
+                    ),
+                );
+                budget_exceeded = true;
+                break;
+            }
+            steps_used += steps;
 
             let mut rapid_hit = false;
             let mut shank_hit = false;
@@ -343,12 +572,28 @@ pub fn simulate_sheet(
                     spoil_hit = true;
                     spoil_pos = [px, py, pz];
                 }
-                if !is_rapid && !shank_reported {
-                    if flute_len.is_some_and(|f| pz < -f)
-                        || (is_conical && cone_limit.is_some_and(|h| pz < -h))
+                if !is_rapid && !shank_reported && flute_len.is_some_and(|f| pz < -f) {
+                    let scx = (px / cell_w).floor() as isize;
+                    let scy = (py / cell_h).floor() as isize;
+                    let srx = cell_radius(shank_radius, cell_w, grid_w);
+                    let sry = cell_radius(shank_radius, cell_h, grid_h);
+                    'shank: for gy in scy.saturating_sub(sry).max(0)
+                        ..=scy.saturating_add(sry).min(grid_h as isize - 1)
                     {
-                        shank_hit = true;
-                        shank_pos = [px, py, pz];
+                        for gx in scx.saturating_sub(srx).max(0)
+                            ..=scx.saturating_add(srx).min(grid_w as isize - 1)
+                        {
+                            let cpx = (gx as f64 + 0.5) * cell_w;
+                            let cpy = (gy as f64 + 0.5) * cell_h;
+                            let radial = ((px - cpx).powi(2) + (py - cpy).powi(2)).sqrt();
+                            let shank_start_z = pz + flute_len.unwrap_or(0.0);
+                            let stock_surface = depths[gy as usize * grid_w + gx as usize];
+                            if radial <= shank_radius && stock_surface > shank_start_z + 0.05 {
+                                shank_hit = true;
+                                shank_pos = [px, py, pz];
+                                break 'shank;
+                            }
+                        }
                     }
                 }
 
@@ -385,6 +630,12 @@ pub fn simulate_sheet(
                             let off = tool.and_then(|tl| tool_z_offset(tl, d)).unwrap_or(0.0);
                             let target_z = (pz + off).max(floor_z);
                             depths[idx] = depths[idx].min(target_z);
+                            if !intentional_profile
+                                && pass.operation != "registration_pin"
+                                && !blind.depths_mm.is_empty()
+                            {
+                                blind.depths_mm[idx] = blind.depths_mm[idx].min(target_z);
+                            }
                         }
                     }
                 }
@@ -474,6 +725,7 @@ pub fn simulate_sheet(
         side: side.to_string(),
         grid,
         collisions,
+        blind,
     }
 }
 
@@ -703,5 +955,26 @@ mod tests {
         assert_eq!(report.grid.grid_h, 1);
         assert_eq!(report.grid.depths_mm.len(), 1);
         assert!(report.collisions.is_empty());
+    }
+
+    #[test]
+    fn opposing_blind_pockets_share_stock_coordinates() {
+        let stock = sheet(300., 200., 18.);
+        let tools = [tool("t1", "end_mill", 6., 0., "")];
+        for (axis, x, y) in [("x", 260., 70.), ("y", 40., 130.)] {
+            let a = pass(vec![seg([40., 70., 5.], [40., 70., -12.], "plunge")]);
+            let mut b = pass(vec![seg([x, y, 5.], [x, y, -10.], "plunge")]);
+            b.side = "bottom".into();
+            let both = [a, b];
+            let top = simulate_sheet(&stock, "top", &both, &tools, 0.);
+            let bottom = simulate_sheet(&stock, "bottom", &both, &tools, 0.);
+            assert_eq!(
+                check_opposing_cuts(&top, &bottom, axis)[0].code,
+                "opposing_blind_cuts"
+            );
+            assert!(
+                check_opposing_cuts(&top, &bottom, if axis == "x" { "y" } else { "x" }).is_empty()
+            );
+        }
     }
 }

@@ -8,22 +8,22 @@ mod phase3_advanced;
 mod phase4_surface3d;
 mod post_processor;
 mod sim_engine;
+mod validation;
+
+use validation::{validate_generate_command, validate_parts_and_sheet};
 
 use geom2d::dist3;
 use model::{
     Bounds, CamSummary, Command, GenerateCamResult, JobError, MAX_MESSAGE_BYTES, MAX_POINTS,
-    Outcome, PartSpec, Request, Response, ResponsePayload, SCHEMA_VERSION, SafetyCheck,
-    SheetConfig, SimulationGrid,
+    Outcome, Request, Response, ResponsePayload, SCHEMA_VERSION, SafetyCheck, SimulationGrid,
 };
-use phase1_prep::{build_dxf, nest_parts, run_nest_and_dxf};
-use phase2_cam25d::{
-    default_library_result, default_tools, effective_tool, generate_25d_for_sheet,
-};
+use phase1_prep::{build_dxf_with_flip, nest_parts, run_nest_and_dxf};
+use phase2_cam25d::{default_library_result, default_tools, generate_25d_for_sheet};
 use phase3_advanced::{
-    build_registration_pins, generate_chamfer_for_sheet, generate_vcarve_for_sheet,
+    build_registration_pins_checked, generate_chamfer_checked, generate_vcarve_checked,
     mirror_sheet_for_bottom,
 };
-use phase4_surface3d::generate_3d_surface_passes;
+use phase4_surface3d::generate_3d_checked;
 use post_processor::{generate_gcode_outputs, prepare_toolpaths};
 use std::error::Error;
 use std::fs::{File, OpenOptions};
@@ -70,198 +70,6 @@ fn measure_bounds(points_mm: &[[f64; 3]]) -> Result<Bounds, JobError> {
     })
 }
 
-fn validate_parts_and_sheet(parts: &[PartSpec], sheet: &SheetConfig) -> Result<(), JobError> {
-    let invalid = |code: &'static str, message: &'static str| JobError { code, message };
-    if !sheet.width_mm.is_finite()
-        || !sheet.length_mm.is_finite()
-        || sheet.width_mm <= 0.0
-        || sheet.length_mm <= 0.0
-    {
-        return Err(invalid("invalid_parameter", "Ukuran lembaran tidak valid."));
-    }
-    if !sheet.gap_mm.is_finite() || sheet.gap_mm < 0.0 || sheet.gap_mm > 100.0 {
-        return Err(invalid(
-            "invalid_parameter",
-            "Jarak antar papan tidak valid.",
-        ));
-    }
-    if !sheet.border_margin_mm.is_finite() || sheet.border_margin_mm < 0.0 {
-        return Err(invalid("invalid_parameter", "Margin tepi tidak valid."));
-    }
-    if parts.len() > 200 {
-        return Err(invalid("invalid_parameter", "Jumlah part terlalu banyak."));
-    }
-    if parts
-        .iter()
-        .try_fold(0usize, |sum, p| sum.checked_add(p.qty))
-        .is_none_or(|qty| qty > 500)
-    {
-        return Err(invalid(
-            "invalid_parameter",
-            "Total instans part terlalu banyak.",
-        ));
-    }
-    for part in parts {
-        if !part.thickness_mm.is_finite() || part.thickness_mm <= 0.0 || part.thickness_mm > 500.0 {
-            return Err(invalid("invalid_parameter", "Ketebalan papan tidak valid."));
-        }
-        if part.qty == 0 || part.qty > 500 {
-            return Err(invalid(
-                "invalid_parameter",
-                "Jumlah per part harus antara 1 dan 500.",
-            ));
-        }
-        let finite2 = |p: &[f64; 2]| p.iter().all(|v| v.is_finite() && v.abs() <= 1e5);
-        if !part.outline.iter().all(finite2)
-            || !part.pockets.iter().all(|p| p.points.iter().all(finite2))
-            || !part.through_holes.iter().all(|h| h.iter().all(finite2))
-            || !part.v_carve_contours.iter().all(|h| h.iter().all(finite2))
-            || !part.surface_triangles.iter().all(|t| {
-                t.iter()
-                    .all(|v| v.iter().all(|c| c.is_finite() && c.abs() <= 1e5))
-            })
-            || !part.drills.iter().all(|d| {
-                finite2(&d.center)
-                    && d.diameter_mm.is_finite()
-                    && d.diameter_mm > 0.0
-                    && d.depth_mm.is_finite()
-                    && d.depth_mm > 0.0
-            })
-        {
-            return Err(invalid(
-                "invalid_parameter",
-                "Koordinat geometri tidak valid.",
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn validate_generate_command(cmd: &Command) -> Result<(), JobError> {
-    let invalid = |code: &'static str, message: &'static str| JobError { code, message };
-    match cmd {
-        Command::NestAndDxf { parts, sheet, .. } => validate_parts_and_sheet(parts, sheet),
-        Command::GenerateCam {
-            parts,
-            sheet,
-            tools,
-            ops_25d,
-            v_carve,
-            chamfer,
-            surface_3d,
-            machine,
-            ..
-        } => {
-            validate_parts_and_sheet(parts, sheet)?;
-            if !matches!(
-                machine.to_ascii_lowercase().as_str(),
-                "grbl" | "mach3" | "linuxcnc"
-            ) {
-                return Err(invalid(
-                    "invalid_parameter",
-                    "Kontroler CNC tidak didukung.",
-                ));
-            }
-            if !ops_25d.safe_z_mm.is_finite()
-                || ops_25d.safe_z_mm <= 0.5
-                || ops_25d.safe_z_mm > 1000.0
-            {
-                return Err(invalid(
-                    "invalid_parameter",
-                    "Tinggi angkat aman Z harus antara 0.5 dan 1000 mm.",
-                ));
-            }
-            if !ops_25d.overcut_mm.is_finite()
-                || ops_25d.overcut_mm < 0.0
-                || ops_25d.overcut_mm > 10.0
-            {
-                return Err(invalid(
-                    "invalid_parameter",
-                    "Overcut harus antara 0 dan 10 mm.",
-                ));
-            }
-            if ops_25d.tab_count > 200 {
-                return Err(invalid(
-                    "invalid_parameter",
-                    "Jumlah jembatan penahan terlalu banyak.",
-                ));
-            }
-            let mut ids = std::collections::HashSet::new();
-            let mut numbers = std::collections::HashSet::new();
-            for tool in tools {
-                if tool.number == 0 || !ids.insert(&tool.id) || !numbers.insert(tool.number) {
-                    return Err(invalid(
-                        "invalid_parameter",
-                        "ID dan nomor mata pisau harus unik dan nomor harus lebih dari nol.",
-                    ));
-                }
-                if !tool.diameter_mm.is_finite()
-                    || tool.diameter_mm <= 0.0
-                    || tool.diameter_mm > 500.0
-                    || tool.flutes == 0
-                    || !tool.v_angle_deg.is_finite()
-                    || !tool.stepover_pct.is_finite()
-                    || !tool.tip_radius_mm.is_finite()
-                    || !tool.shank_diameter_mm.is_finite()
-                    || tool.shank_diameter_mm <= 0.0
-                    || !tool.flute_length_mm.is_finite()
-                    || tool.flute_length_mm <= 0.0
-                {
-                    return Err(invalid(
-                        "invalid_parameter",
-                        "Spesifikasi mata pisau tidak valid.",
-                    ));
-                }
-                if tool.spindle_rpm == 0 || tool.spindle_rpm > 60000 {
-                    return Err(invalid("invalid_parameter", "Putaran spindle tidak valid."));
-                }
-                let depth_limit = (1.5 * tool.diameter_mm).min(tool.flute_length_mm);
-                if tool.pass_depth_mm <= 0.0
-                    || tool.pass_depth_mm > depth_limit
-                    || !tool.pass_depth_mm.is_finite()
-                    || !tool.feed_rate_mm_min.is_finite()
-                    || !(1.0..=model::MAX_CUT_FEED_MM_MIN).contains(&tool.feed_rate_mm_min)
-                    || !tool.plunge_rate_mm_min.is_finite()
-                    || !(1.0..=model::MAX_PLUNGE_FEED_MM_MIN.min(tool.feed_rate_mm_min))
-                        .contains(&tool.plunge_rate_mm_min)
-                {
-                    return Err(invalid(
-                        "unsafe_tool_cut_parameters",
-                        "Setelan kedalaman per lapis, kecepatan makan, atau kecepatan turun mata pisau melewati batas.",
-                    ));
-                }
-            }
-            if let Some(cfg) = v_carve {
-                if cfg.enabled && (!cfg.flat_depth_mm.is_finite() || cfg.flat_depth_mm < 0.0) {
-                    return Err(invalid(
-                        "invalid_parameter",
-                        "Kedalaman V-carve tidak valid.",
-                    ));
-                }
-            }
-            if let Some(cfg) = chamfer {
-                if cfg.enabled && (!cfg.width_mm.is_finite() || cfg.width_mm <= 0.0) {
-                    return Err(invalid("invalid_parameter", "Lebar chamfer tidak valid."));
-                }
-            }
-            if let Some(cfg) = surface_3d {
-                if cfg.enabled
-                    && (!cfg.stock_to_leave_mm.is_finite()
-                        || cfg.stock_to_leave_mm < 0.0
-                        || !cfg.finishing_stepover_pct.is_finite())
-                {
-                    return Err(invalid(
-                        "invalid_parameter",
-                        "Parameter permukaan 3D tidak valid.",
-                    ));
-                }
-            }
-            Ok(())
-        }
-        _ => Ok(()),
-    }
-}
-
 fn generate_cam(request_cmd: &Command) -> Result<GenerateCamResult, JobError> {
     validate_generate_command(request_cmd)?;
     let Command::GenerateCam {
@@ -290,196 +98,88 @@ fn generate_cam(request_cmd: &Command) -> Result<GenerateCamResult, JobError> {
     } else {
         tools.clone()
     };
-    let enabled_tools = [
-        Some(ops_25d.profile_tool_id.as_str()),
-        v_carve
-            .as_ref()
-            .filter(|c| c.enabled)
-            .map(|c| c.tool_id.as_str()),
-        chamfer
-            .as_ref()
-            .filter(|c| c.enabled)
-            .map(|c| c.tool_id.as_str()),
-        surface_3d
-            .as_ref()
-            .filter(|c| c.enabled)
-            .map(|c| c.roughing_tool_id.as_str()),
-        surface_3d
-            .as_ref()
-            .filter(|c| c.enabled)
-            .map(|c| c.finishing_tool_id.as_str()),
-    ];
-    if enabled_tools
-        .into_iter()
-        .flatten()
-        .any(|id| !tool_list.iter().any(|t| t.id == id))
-    {
-        return Err(JobError {
-            code: "invalid_tool_id",
-            message: "Pilih mata pisau yang tersedia untuk setiap operasi CNC.",
-        });
-    }
-
-    let mut cam_sheet = sheet.clone();
-    let profile_tool = effective_tool(&tool_list, &ops_25d.profile_tool_id, material);
-    let diameter = profile_tool.diameter_mm;
-    if ops_25d.profile_cut_side == "outside" {
-        // Two external offsets consume one diameter between part outlines.
-        // Keep a full cutter diameter plus clearance between their tool centres.
-        cam_sheet.gap_mm = cam_sheet.gap_mm.max(2.0 * diameter + 0.502);
-        cam_sheet.border_margin_mm = cam_sheet.border_margin_mm.max(diameter + 0.002);
-    } else if ops_25d.profile_cut_side == "on" {
-        cam_sheet.gap_mm = cam_sheet.gap_mm.max(diameter + 0.502);
-        cam_sheet.border_margin_mm = cam_sheet.border_margin_mm.max(diameter * 0.5 + 0.002);
-    }
+    let cam_sheet = validation::planning_sheet(request_cmd, &tool_list)?;
     let (sheets, unplaced, _) = nest_parts(parts, &cam_sheet, corner_relief)?;
-    let dxf_content = build_dxf(&sheets);
-    let mut safety_checks: Vec<SafetyCheck> = Vec::new();
+    let flip = double_sided.as_ref().filter(|cfg| cfg.enabled);
+    let ds_enabled = flip.is_some();
+    let dxf_content = build_dxf_with_flip(&sheets, flip.map(|cfg| cfg.flip_axis.as_str()));
+    let mut safety_checks = Vec::new();
     let mut all_passes = Vec::new();
     let mut reg_pins = Vec::new();
-    let ds_enabled = double_sided.as_ref().is_some_and(|d| d.enabled);
+    let mut segment_count = 0usize;
 
     for sh in &sheets {
-        let mut sheet_top_passes = Vec::new();
-        if let Some(ds_cfg) = double_sided.as_ref().filter(|d| d.enabled) {
-            match build_registration_pins(sh, ds_cfg, &tool_list, material, ops_25d.safe_z_mm) {
-                Ok((pins, top_pin_pass)) => {
-                    if sh.sheet_index == 0 {
-                        reg_pins = pins;
-                    }
-                    // Pins sit on the mirror axis, so the same holes register
-                    // both sides. Never drill them again in the bottom G-code.
-                    sheet_top_passes.push(top_pin_pass);
+        let mirrored = flip.map(|cfg| mirror_sheet_for_bottom(sh, &cfg.flip_axis));
+        if let Some(cfg) = flip {
+            match build_registration_pins_checked(
+                sh,
+                cfg,
+                &tool_list,
+                material,
+                ops_25d.safe_z_mm,
+                cam_sheet.border_margin_mm,
+            ) {
+                Ok((pins, pass)) => {
+                    reg_pins.extend(pins);
+                    all_passes.push(pass);
                 }
                 Err(check) => safety_checks.push(check),
             }
-
-            // Top 2.5D
-            sheet_top_passes.extend(generate_25d_for_sheet(
-                sh,
-                "top",
+        }
+        let faces = std::iter::once(("top", sh)).chain(mirrored.as_ref().map(|s| ("bottom", s)));
+        for (side, face) in faces {
+            let first = all_passes.len();
+            all_passes.extend(generate_25d_for_sheet(
+                face,
+                side,
                 &tool_list,
                 material,
                 ops_25d,
-                false,
+                !ds_enabled || side == "bottom",
                 &mut safety_checks,
             ));
-            if let Some(vc) = v_carve {
-                sheet_top_passes.extend(generate_vcarve_for_sheet(
-                    sh,
-                    "top",
+            if let Some(cfg) = v_carve {
+                all_passes.extend(generate_vcarve_checked(
+                    face,
+                    side,
                     &tool_list,
                     material,
-                    vc,
+                    cfg,
                     ops_25d.safe_z_mm,
+                    &mut safety_checks,
                 ));
             }
-            if let Some(ch) = chamfer {
-                sheet_top_passes.extend(generate_chamfer_for_sheet(
-                    sh,
-                    "top",
+            if let Some(cfg) = chamfer {
+                all_passes.extend(generate_chamfer_checked(
+                    face,
+                    side,
                     &tool_list,
                     material,
-                    ch,
+                    cfg,
                     ops_25d.safe_z_mm,
+                    &mut safety_checks,
                 ));
             }
-            if let Some(s3) = surface_3d {
-                sheet_top_passes.extend(generate_3d_surface_passes(
-                    sh,
-                    "top",
+            if let Some(cfg) = surface_3d {
+                all_passes.extend(generate_3d_checked(
+                    face,
+                    side,
                     &tool_list,
                     material,
-                    s3,
+                    cfg,
                     ops_25d.safe_z_mm,
+                    &mut safety_checks,
                 ));
             }
-            all_passes.extend(sheet_top_passes);
-
-            // Bottom mirrored passes
-            let mirrored = mirror_sheet_for_bottom(sh, &ds_cfg.flip_axis);
-            let mut sheet_bot_passes = Vec::new();
-            sheet_bot_passes.extend(generate_25d_for_sheet(
-                &mirrored,
-                "bottom",
-                &tool_list,
-                material,
-                ops_25d,
-                true,
-                &mut safety_checks,
-            ));
-            if let Some(vc) = v_carve {
-                sheet_bot_passes.extend(generate_vcarve_for_sheet(
-                    &mirrored,
-                    "bottom",
-                    &tool_list,
-                    material,
-                    vc,
-                    ops_25d.safe_z_mm,
-                ));
+            for pass in &all_passes[first..] {
+                segment_count = segment_count.saturating_add(pass.segments.len());
             }
-            if let Some(ch) = chamfer {
-                sheet_bot_passes.extend(generate_chamfer_for_sheet(
-                    &mirrored,
-                    "bottom",
-                    &tool_list,
-                    material,
-                    ch,
-                    ops_25d.safe_z_mm,
-                ));
+            if segment_count > 250_000 {
+                return Err(JobError {
+                    code: "job_too_large",
+                    message: "Lintasan terlalu banyak untuk satu hasil. Pisahkan pekerjaan per lembar.",
+                });
             }
-            if let Some(s3) = surface_3d {
-                sheet_bot_passes.extend(generate_3d_surface_passes(
-                    &mirrored,
-                    "bottom",
-                    &tool_list,
-                    material,
-                    s3,
-                    ops_25d.safe_z_mm,
-                ));
-            }
-            all_passes.extend(sheet_bot_passes);
-        } else {
-            sheet_top_passes.extend(generate_25d_for_sheet(
-                sh,
-                "top",
-                &tool_list,
-                material,
-                ops_25d,
-                true,
-                &mut safety_checks,
-            ));
-            if let Some(vc) = v_carve {
-                sheet_top_passes.extend(generate_vcarve_for_sheet(
-                    sh,
-                    "top",
-                    &tool_list,
-                    material,
-                    vc,
-                    ops_25d.safe_z_mm,
-                ));
-            }
-            if let Some(ch) = chamfer {
-                sheet_top_passes.extend(generate_chamfer_for_sheet(
-                    sh,
-                    "top",
-                    &tool_list,
-                    material,
-                    ch,
-                    ops_25d.safe_z_mm,
-                ));
-            }
-            if let Some(s3) = surface_3d {
-                sheet_top_passes.extend(generate_3d_surface_passes(
-                    sh,
-                    "top",
-                    &tool_list,
-                    material,
-                    s3,
-                    ops_25d.safe_z_mm,
-                ));
-            }
-            all_passes.extend(sheet_top_passes);
         }
     }
 
@@ -489,6 +189,12 @@ fn generate_cam(request_cmd: &Command) -> Result<GenerateCamResult, JobError> {
         material,
         ops_25d.safe_z_mm,
     ));
+    if all_passes.iter().map(|p| p.segments.len()).sum::<usize>() > 250_000 {
+        return Err(JobError {
+            code: "job_too_large",
+            message: "Jumlah gerak termasuk penghubung melampaui batas. Pisahkan pekerjaan.",
+        });
+    }
     if !unplaced.is_empty() {
         safety_checks.push(SafetyCheck {
             level: "error".to_string(),
@@ -515,7 +221,7 @@ fn generate_cam(request_cmd: &Command) -> Result<GenerateCamResult, JobError> {
                 est_min += d / 3000.0;
             } else {
                 cut_len += d;
-                est_min += d / seg.feed_mm_min.max(50.0);
+                est_min += d / seg.feed_mm_min;
             }
         }
     }
@@ -565,6 +271,18 @@ fn generate_cam(request_cmd: &Command) -> Result<GenerateCamResult, JobError> {
                 });
             }
             sim_reports.push(report);
+        }
+        if let Some(cfg) = flip {
+            let start = sim_reports.len() - 2;
+            let pair = &mut sim_reports[start..];
+            safety_checks.extend(sim_engine::check_opposing_cuts(
+                &pair[0],
+                &pair[1],
+                &cfg.flip_axis,
+            ));
+            for report in pair {
+                report.release_blind_grid();
+            }
         }
     }
     let simulation = sim_reports.first().map_or_else(
@@ -617,6 +335,7 @@ fn generate_cam(request_cmd: &Command) -> Result<GenerateCamResult, JobError> {
         summary,
         simulation,
         registration_pins: reg_pins,
+        effective_sheet: cam_sheet,
         gcode_files,
         dxf_content,
         sim_reports,
@@ -633,6 +352,11 @@ fn solve(request: &Request) -> Outcome {
         };
     }
 
+    if matches!(request.command, Command::NestAndDxf { .. }) {
+        if let Err(error) = validate_generate_command(&request.command) {
+            return Outcome::Failed { error };
+        }
+    }
     match &request.command {
         Command::MeasureBounds { points_mm } => match measure_bounds(points_mm) {
             Ok(result) => Outcome::Succeeded {
@@ -681,6 +405,9 @@ fn run(input: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
     }
 
     let header: RequestHeader = serde_json::from_slice(&bytes)?;
+    if header.job_id.len() != 32 || !header.job_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid job id").into());
+    }
     if header.schema_version != Some(SCHEMA_VERSION) {
         return write_response(
             output,
@@ -697,9 +424,6 @@ fn run(input: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
         );
     }
     let request: Request = serde_json::from_slice(&bytes)?;
-    if request.job_id.len() != 32 || !request.job_id.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid job id").into());
-    }
 
     write_response(
         output,
@@ -713,11 +437,37 @@ fn run(input: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
 
 fn write_response(output: &Path, response: &Response<'_>) -> Result<(), Box<dyn Error>> {
     let mut tmp_os = output.as_os_str().to_os_string();
-    tmp_os.push(".tmp");
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    tmp_os.push(format!(".{}-{nonce}.tmp", std::process::id()));
     let tmp = PathBuf::from(tmp_os);
     let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
     let result = (|| -> Result<(), Box<dyn Error>> {
-        serde_json::to_writer(&mut file, response)?;
+        // Buffer small JSON writes and enforce the same response cap as Ruby.
+        // A partial result is never published, even for a highly repetitive job.
+        {
+            let mut writer = io::BufWriter::new(&mut file);
+            serde_json::to_writer(&mut writer, response)?;
+            writer.flush()?;
+        }
+        if file.metadata()?.len() >= MAX_MESSAGE_BYTES as u64 {
+            file.set_len(0)?;
+            std::io::Seek::rewind(&mut file)?;
+            serde_json::to_writer(
+                &mut file,
+                &Response {
+                    schema_version: SCHEMA_VERSION,
+                    job_id: response.job_id,
+                    outcome: Outcome::Failed {
+                        error: JobError {
+                            code: "response_too_large",
+                            message: "Hasil melebihi 32 MiB. Pisahkan pekerjaan per lembar atau kurangi detail.",
+                        },
+                    },
+                },
+            )?;
+        }
         file.write_all(b"\n")?;
         file.sync_all()?;
         drop(file);
@@ -787,6 +537,111 @@ mod tests {
             ]],
             surface_triangles: vec![],
         }
+    }
+
+    #[test]
+    fn audit_commands_reject_invalid_parts_before_planning() {
+        let mut panel = sample_panel_part();
+        panel.qty = 0;
+        let rejected = |parts: Vec<PartSpec>, sheet: SheetConfig| {
+            let request = Request {
+                schema_version: 1,
+                job_id: "c".repeat(32),
+                command: Command::NestAndDxf {
+                    parts,
+                    sheet,
+                    corner_relief: CornerReliefConfig::default(),
+                },
+            };
+            assert!(matches!(solve(&request), Outcome::Failed { .. }));
+        };
+        rejected(vec![panel.clone()], SheetConfig::default());
+        panel.qty = 1;
+        rejected(
+            vec![panel.clone()],
+            SheetConfig {
+                gap_mm: 101.0,
+                ..Default::default()
+            },
+        );
+        rejected(vec![panel.clone(), panel.clone()], SheetConfig::default());
+        panel.pockets[0].depth_mm = 1e100;
+        rejected(vec![panel], SheetConfig::default());
+        let mut repeated = sample_panel_part();
+        repeated.qty = 500;
+        assert!(validate_parts_and_sheet(&[repeated.clone()], &SheetConfig::default()).is_ok());
+        repeated.outline = vec![[0.0, 0.0]; 201];
+        assert!(validate_parts_and_sheet(&[repeated], &SheetConfig::default()).is_err());
+    }
+
+    #[test]
+    fn audit_rejects_mismatched_tools_and_lost_operations() {
+        let mut cmd = cam_cmd(sample_panel_part(), Ops25dConfig::default());
+        if let Command::GenerateCam { v_carve, .. } = &mut cmd {
+            *v_carve = Some(VCarveConfig {
+                enabled: true,
+                tool_id: "endmill_6".into(),
+                flat_depth_mm: 2.0,
+            });
+        }
+        assert!(generate_cam(&cmd).is_err());
+        let mut p = sample_panel_part();
+        p.drills[0].side = "bottom".into();
+        assert!(generate_cam(&cam_cmd(p, Ops25dConfig::default())).is_err());
+        for id in ["drill_5", "forstner_35", "keyhole_10", "roundover_r3"] {
+            let ops = Ops25dConfig {
+                profile_tool_id: id.into(),
+                ..Default::default()
+            };
+            assert!(generate_cam(&cam_cmd(sample_panel_part(), ops)).is_err());
+        }
+    }
+
+    #[test]
+    fn audit_bore_cannot_cross_a_concave_boundary() {
+        let mut panel = sample_panel_part();
+        panel.outline = vec![
+            [0., 0.],
+            [600., 0.],
+            [600., 400.],
+            [310., 400.],
+            [310., 205.],
+            [309., 205.],
+            [309., 400.],
+            [0., 400.],
+        ];
+        panel.drills[0].diameter_mm = 24.0;
+        assert!(validate_parts_and_sheet(&[panel], &SheetConfig::default()).is_err());
+    }
+
+    #[test]
+    fn audit_invalid_settings_cannot_fall_back_to_defaults() {
+        let board = sample_panel_part();
+        for ops in [
+            Ops25dConfig {
+                profile_cut_side: "center".into(),
+                ..Default::default()
+            },
+            Ops25dConfig {
+                peck_step_mm: 0.,
+                ..Default::default()
+            },
+            Ops25dConfig {
+                tab_height_mm: 50.,
+                ..Default::default()
+            },
+            Ops25dConfig {
+                ramp_length_mm: -1.,
+                ..Default::default()
+            },
+        ] {
+            assert!(validate_generate_command(&cam_cmd(board.clone(), ops)).is_err());
+        }
+        let mut cmd = cam_cmd(board, Ops25dConfig::default());
+        if let Command::GenerateCam { material, .. } = &mut cmd {
+            *material = "aluminum".into();
+        }
+        assert!(validate_generate_command(&cmd).is_err());
     }
 
     #[test]
@@ -958,7 +813,11 @@ mod tests {
             .any(|s| s.move_kind == "ramp");
         assert!(has_tab);
         assert!(has_ramp);
-        assert!(res.simulation.through_cut_detected);
+        assert!(
+            res.simulation.through_cut_detected,
+            "{:?}",
+            res.safety_checks
+        );
         assert!(res.gcode_files[0].content.contains("G21"));
         assert!(res.gcode_files[0].content.contains("M3 S"));
     }
@@ -985,6 +844,7 @@ mod tests {
         };
         let res = generate_cam(&cmd).unwrap();
         assert!(res.safety_checks.iter().any(|c| c.code == "no_tabs"));
+        assert!(!res.gcode_files.is_empty(), "{:?}", res.safety_checks);
         assert!(res.gcode_files[0].content.contains("T2 M6"));
         assert!(res.gcode_files[0].content.contains("M30"));
     }
@@ -1019,7 +879,7 @@ mod tests {
             double_sided: Some(DoubleSidedConfig {
                 enabled: true,
                 flip_axis: "x".to_string(),
-                pin_diameter_mm: 6.0,
+                pin_diameter_mm: 5.0,
                 pin_depth_mm: 10.0,
             }),
             surface_3d: None,
@@ -1030,7 +890,7 @@ mod tests {
         assert_eq!(res.registration_pins.len(), 3);
         assert!(res.toolpaths.iter().any(|t| t.operation == "v_carve"));
         assert!(res.toolpaths.iter().any(|t| t.operation == "chamfer"));
-        assert_eq!(res.gcode_files.len(), 2);
+        assert_eq!(res.gcode_files.len(), 2, "{:?}", res.safety_checks);
         assert!(res.gcode_files[0].content.contains("G64 P0.05"));
         assert_eq!(res.gcode_files[1].side, "bottom");
     }
@@ -1040,6 +900,10 @@ mod tests {
         let mut p = sample_panel_part();
         p.qty = 1;
         p.outline = vec![[0.0, 0.0], [80.0, 0.0], [80.0, 80.0], [0.0, 80.0]];
+        // The original sample panel's features sit outside this smaller stock.
+        p.drills.clear();
+        p.pockets.clear();
+        p.v_carve_contours.clear();
         // Sloped 3D dome-like triangle pair (Z from 0 down to -10)
         p.surface_triangles = vec![
             [[0.0, 0.0, 0.0], [80.0, 0.0, -8.0], [80.0, 80.0, -10.0]],
@@ -1242,23 +1106,13 @@ mod tests {
             "undersized hole must not export .nc"
         );
 
-        // Simulation error: overcut drives the cutter into the spoilboard.
+        // Reject excessive overcut before a matching simulation allowance can mask it.
         let mut part = sample_panel_part();
         part.qty = 1;
         let mut ops = Ops25dConfig::default();
         ops.overcut_mm = 8.0;
-        let res = generate_cam(&cam_cmd(part, ops)).unwrap();
-        assert!(
-            res.safety_checks
-                .iter()
-                .any(|c| c.level == "error" && c.code.starts_with("sim_")),
-            "expected a simulation error, got {:?}",
-            res.safety_checks
-        );
-        assert!(
-            res.gcode_files.is_empty(),
-            "sim collision must not export .nc"
-        );
+        let error = generate_cam(&cam_cmd(part, ops)).unwrap_err();
+        assert_eq!(error.code, "invalid_parameter");
     }
 
     #[test]

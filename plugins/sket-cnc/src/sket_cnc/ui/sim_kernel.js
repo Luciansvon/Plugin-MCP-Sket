@@ -7,6 +7,8 @@
   var MAX_DEPTH_UNITS = 60000; // 600 mm ceiling, keeps Uint16 math finite
   var MAX_W = 512;
   var MAX_H = 1024;
+  var MAX_SEGMENTS = 200000;
+  var MAX_SEEK_STEPS = 4000000;
   var FULL_CELL_MM = 2.0;
   var FOCUS_CELL_MM = 0.5;
 
@@ -94,7 +96,8 @@
       diameter_mm: Math.min(200, dia),
       v_angle_deg: finite(o.v_angle_deg, finite(o.v_angle, 90)),
       tip_radius_mm: Math.max(0, finite(o.tip_radius_mm, finite(o.tip_radius, 0))),
-      flute_length_mm: Math.max(0, finite(o.flute_length_mm, 20))
+      flute_length_mm: Math.max(0, finite(o.flute_length_mm, 20)),
+      shank_diameter_mm: Math.max(0, finite(o.shank_diameter_mm, dia))
     };
   }
 
@@ -164,6 +167,8 @@
           index: segments.length,
           passIndex: pi,
           passId: passId,
+          localIndex: si,
+          sheetIndex: finite(pass.sheet_index, 0),
           side: segSide,
           operation: String(pass.operation || ''),
           label: String(pass.label || ''),
@@ -229,21 +234,77 @@
     var cellW = widthMm / gridW;
     var cellH = lengthMm / gridH;
     var doubleSided = !!o.doubleSided;
+    var configuredOvercut = finite(o.overcut_mm, finite(o.overcutMm, 0));
+    var overcutInvalid = configuredOvercut < 0 || configuredOvercut > 1;
+    var overcutMm = clamp(configuredOvercut, 0, 1);
+    var sheetWidthMm = Math.max(widthMm, finite(o.sheetWidthMm, widthMm));
+    var sheetLengthMm = Math.max(lengthMm, finite(o.sheetLengthMm, lengthMm));
     var topDepths = new Uint16Array(gridW * gridH);
     var bottomDepths = doubleSided ? new Uint16Array(gridW * gridH) : null;
     var maxUnits = Math.min(MAX_DEPTH_UNITS, Math.round((thickness + 2) * DEPTH_SCALE));
 
     var built = flatten(o.toolpaths, o.tools, o.segments);
     var segments = built.segments;
+    var segmentBudgetExceeded = segments.length > MAX_SEGMENTS;
+    if (segmentBudgetExceeded) segments.length = MAX_SEGMENTS;
     var total = segments.length;
     var version = 0, lastTarget = -1, lastFrac = -1, gridChanged = false, lastSeekResult = null;
     var interval = Math.max(60, Math.floor(total / 20));
     var keyframes = [];
     var collisions = [];
     var collisionCount = 0;
+    var baseCollisions = [];
+    var initializing = true;
     var dirty = { minX: gridW, minY: gridH, maxX: -1, maxY: -1 };
     var pos = total ? segments[0].from.slice() : [0, 0, 0];
     var activeSegment = total ? segments[0] : null;
+    var workUsed = 0;
+    var budgetCollisionAdded = false;
+
+    function addCollision(collision) {
+      var duplicate = collisions.some(function (old) {
+        return old.kind === collision.kind && old.passId === collision.passId && old.segIndex === collision.segIndex;
+      });
+      if (!duplicate) {
+        collisions.push(collision); collisionCount++;
+        if (initializing) baseCollisions.push(collision);
+      }
+    }
+    function budgetCollision(seg) {
+      if (budgetCollisionAdded) return;
+      budgetCollisionAdded = true;
+      addCollision({ kind: 'simulation_budget_exceeded', severity: 'error',
+        segIndex: seg ? seg.index : -1, seg_index: seg ? seg.index : -1,
+        passId: seg ? seg.passId : '', side: seg ? seg.side : 'top',
+        position: seg ? seg.from.slice() : [0, 0, 0],
+        message: 'Simulation sampling budget exceeded; remaining segments were not evaluated' });
+    }
+    if (overcutInvalid) addCollision({ kind: 'overcut_exceeded', severity: 'error',
+      segIndex: -1, seg_index: -1, passId: '', side: 'top', position: [0, 0, 0],
+      message: 'overcut_mm must be between 0 and 1 mm' });
+    if (segmentBudgetExceeded) budgetCollision(null);
+    initializing = false;
+
+    var externalByIndex = Object.create(null);
+    (Array.isArray(o.sim_reports) ? o.sim_reports : Array.isArray(o.simReports) ? o.simReports : []).forEach(function (report) {
+      (Array.isArray(report && report.collisions) ? report.collisions : []).forEach(function (collision) {
+        var side = String(collision.side || report.side || 'top').toLowerCase().indexOf('bot') >= 0 ? 'bottom' : 'top';
+        var passId = String(collision.pass_id || collision.passId || '');
+        var localIndex = finite(collision.seg_index, finite(collision.segIndex, -1));
+        var match = segments.find(function (seg) {
+          return seg.passId === passId && seg.side === side && seg.localIndex === localIndex &&
+            (report.sheet_index == null || seg.sheetIndex === finite(report.sheet_index, 0));
+        });
+        if (!match) return;
+        (externalByIndex[match.index] || (externalByIndex[match.index] = [])).push({
+          kind: String(collision.kind || 'backend_collision'),
+          severity: String(collision.severity || 'error'),
+          segIndex: match.index, seg_index: match.index, passId: passId, side: side,
+          position: collision.position_mm || collision.position || match.from.slice(),
+          message: String(collision.message || 'Backend simulation collision')
+        });
+      });
+    });
 
     function resetDirty() {
       dirty.minX = gridW; dirty.minY = gridH; dirty.maxX = -1; dirty.maxY = -1;
@@ -258,7 +319,7 @@
       return { minX: dirty.minX, minY: dirty.minY, maxX: dirty.maxX, maxY: dirty.maxY };
     }
 
-    function stamp(px, py, pz, tool, side) {
+    function stamp(px, py, pz, tool, side, operation) {
       if (!(pz < 0)) return;
       var r = tool.diameter_mm * 0.5;
       var minGX = Math.max(0, Math.floor((px - r - originX) / cellW));
@@ -274,7 +335,8 @@
           if (dist > r) continue;
           var effZ = pz + toolZOffset(tool, dist);
           if (!(effZ < 0)) continue;
-          var units = Math.round(-effZ * DEPTH_SCALE);
+          var allowance = operation === 'registration_pin' ? 2 : overcutMm;
+          var units = Math.round(Math.min(-effZ, thickness + allowance) * DEPTH_SCALE);
           if (!(units > 0)) continue;
           if (units > maxUnits) units = maxUnits;
           var idx = gy * gridW + gx;
@@ -283,21 +345,35 @@
       }
     }
 
-    function detectCollision(seg, tEnd) {
+    function detectCollision(seg, tStart, tEnd) {
       var a = seg.from, b = seg.to;
-      var dx = (b[0] - a[0]) * tEnd, dy = (b[1] - a[1]) * tEnd, dz = (b[2] - a[2]) * tEnd;
+      var range = Math.max(0, tEnd - tStart);
+      var sx = a[0] + (b[0] - a[0]) * tStart;
+      var sy = a[1] + (b[1] - a[1]) * tStart;
+      var sz = a[2] + (b[2] - a[2]) * tStart;
+      var dx = (b[0] - a[0]) * range, dy = (b[1] - a[1]) * range, dz = (b[2] - a[2]) * range;
       var len = Math.sqrt(dx * dx + dy * dy);
-      var steps = clamp(Math.ceil(len / Math.max(cellW, cellH)), 1, 32);
+      var steps = clamp(Math.ceil(len / Math.max(0.25, Math.min(cellW, cellH) * 0.5)), 1, 8192);
+      if (workUsed + steps > MAX_SEEK_STEPS) { budgetCollision(seg); return; }
+      workUsed += steps;
       var arr = seg.side === 'bottom' && bottomDepths ? bottomDepths : topDepths;
       var kind = null, severity = 'error', message = '', hit = null;
+      var spoilLimit = thickness + (seg.operation === 'registration_pin' ? 2 : overcutMm) + 0.5;
       // A pure vertical retract is not a rapid through stock (AUD-04).
       var fullXY = Math.sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1]));
       var verticalRetract = b[2] > a[2] && fullXY < 1e-4;
       for (var s = 0; s <= steps; s++) {
         var u = s / steps;
-        var px = a[0] + dx * u, py = a[1] + dy * u, pz = a[2] + dz * u;
-        if (pz < -(thickness + 0.5)) {
+        var px = sx + dx * u, py = sy + dy * u, pz = sz + dz * u;
+        if (pz < -spoilLimit) {
           kind = 'spoilboard_hit'; message = 'Spindle cut below spoilboard at Z' + pz.toFixed(2); hit = [px, py, pz]; break;
+        }
+        var cutting = seg.moveKind !== 'rapid' && seg.moveKind !== 'g0';
+        var depth = Math.max(0, -pz);
+        var footprint = seg.tool.diameter_mm * 0.5;
+        if (cutting && depth > 0 && (px - footprint < 0 || py - footprint < 0 ||
+            px + footprint > sheetWidthMm || py + footprint > sheetLengthMm)) {
+          kind = 'sheet_oob'; message = 'Cutter footprint leaves the sheet'; hit = [px, py, pz]; break;
         }
         if ((seg.moveKind === 'rapid' || seg.moveKind === 'g0') && !verticalRetract) {
           var gx = Math.floor((px - originX) / cellW), gy = Math.floor((py - originY) / cellH);
@@ -313,6 +389,21 @@
             }
           }
         }
+        if (!kind && cutting && seg.tool.flute_length_mm > 0 && pz < -seg.tool.flute_length_mm) {
+          var shankR = Math.max(seg.tool.shank_diameter_mm * 0.5, Math.min(footprint, 0.5));
+          var gx0 = Math.max(0, Math.floor((px - shankR - originX) / cellW));
+          var gx1 = Math.min(gridW - 1, Math.ceil((px + shankR - originX) / cellW));
+          var gy0 = Math.max(0, Math.floor((py - shankR - originY) / cellH));
+          var gy1 = Math.min(gridH - 1, Math.ceil((py + shankR - originY) / cellH));
+          for (var gy2 = gy0; gy2 <= gy1 && !kind; gy2++) for (var gx2 = gx0; gx2 <= gx1; gx2++) {
+            var cx2 = originX + (gx2 + 0.5) * cellW, cy2 = originY + (gy2 + 0.5) * cellH;
+            var radial2 = Math.sqrt((px - cx2) * (px - cx2) + (py - cy2) * (py - cy2));
+            var stockZ = -(arr[gy2 * gridW + gx2] / DEPTH_SCALE);
+            if (radial2 <= shankR && stockZ > pz + seg.tool.flute_length_mm + 0.05) {
+              kind = 'shank_gouge'; message = 'Shank intersects stock beyond flute length'; hit = [px, py, pz]; break;
+            }
+          }
+        }
       }
       if (!kind && seg.tool.tool_type === 'v_bit') {
         var angle = clamp(finite(seg.tool.v_angle_deg, 90), 15, 150);
@@ -324,36 +415,43 @@
         }
       }
       if (kind) {
-        collisions.push({
+        addCollision({
           kind: kind, severity: severity,
           segIndex: seg.index, seg_index: seg.index,
           passId: seg.passId, side: seg.side,
           position: hit, position_mm: hit,
           message: message, fraction: tEnd
         });
-        collisionCount++;
       }
     }
 
     // Replays the requested range from a keyframe, so seeking backwards always
     // clears cuts that belong to the discarded future.
-    function applySegment(i, tEnd) {
+    function applySegment(i, tStart, tEnd) {
       var seg = segments[i];
       if (!seg) return;
       var a = seg.from, b = seg.to;
+      var range = Math.max(0, tEnd - tStart);
+      var sx = a[0] + (b[0] - a[0]) * tStart;
+      var sy = a[1] + (b[1] - a[1]) * tStart;
+      var sz = a[2] + (b[2] - a[2]) * tStart;
       var px = a[0] + (b[0] - a[0]) * tEnd;
       var py = a[1] + (b[1] - a[1]) * tEnd;
       var pz = a[2] + (b[2] - a[2]) * tEnd;
       pos = [px, py, pz];
       activeSegment = seg;
-      detectCollision(seg, tEnd);
+      detectCollision(seg, tStart, tEnd);
+      (externalByIndex[i] || []).forEach(addCollision);
+      if (!(range > 0)) return;
       if (seg.moveKind === 'rapid' || seg.moveKind === 'g0') return;
-      var len = Math.sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1])) * tEnd;
-      var steps = clamp(Math.ceil(len / Math.max(0.25, Math.min(cellW, cellH) * 0.5)), 1, 256);
-      var vx = (b[0] - a[0]) * tEnd, vy = (b[1] - a[1]) * tEnd, vz = (b[2] - a[2]) * tEnd;
+      var len = Math.sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1])) * range;
+      var steps = clamp(Math.ceil(len / Math.max(0.25, Math.min(cellW, cellH) * 0.5)), 1, 8192);
+      if (workUsed + steps * 2 > MAX_SEEK_STEPS) { budgetCollision(seg); return; }
+      workUsed += steps * 2;
+      var vx = (b[0] - a[0]) * range, vy = (b[1] - a[1]) * range, vz = (b[2] - a[2]) * range;
       for (var s = 0; s <= steps; s++) {
         var u = s / steps;
-        stamp(a[0] + vx * u, a[1] + vy * u, a[2] + vz * u, seg.tool, seg.side);
+        stamp(sx + vx * u, sy + vy * u, sz + vz * u, seg.tool, seg.side, seg.operation);
       }
     }
 
@@ -362,6 +460,8 @@
       var f = clamp(finite(frac, 1), 0, 1);
       if (target === lastTarget && f === lastFrac && lastSeekResult) return lastSeekResult;
       gridChanged = false;
+      // The work cap applies to one seek/replay, not the lifetime of the kernel.
+      workUsed = 0;
       var start = 0, kf = null, k;
       for (k = keyframes.length - 1; k >= 0; k--) {
         if (keyframes[k].nextIndex <= target) { kf = keyframes[k]; break; }
@@ -376,8 +476,9 @@
       } else {
         topDepths.fill(0);
         if (bottomDepths) bottomDepths.fill(0);
-        collisionCount = 0;
         collisions.length = 0;
+        baseCollisions.forEach(function (collision) { collisions.push(collision); });
+        collisionCount = baseCollisions.length;
         start = 0;
         pos = total ? segments[0].from.slice() : [0, 0, 0];
       }
@@ -385,7 +486,7 @@
       activeSegment = start > 0 ? segments[start - 1] : (total ? segments[0] : null);
       for (var i = start; i <= target; i++) {
         var isLast = i === target;
-        applySegment(i, isLast ? f : 1);
+        applySegment(i, 0, isLast ? f : 1);
         if (!isLast && (i + 1) % interval === 0 &&
             (!keyframes.length || keyframes[keyframes.length - 1].nextIndex < i + 1)) {
           keyframes.push({

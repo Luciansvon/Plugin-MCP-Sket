@@ -6,9 +6,11 @@ import json
 import sys
 import tempfile
 import unittest
-import tomllib
 from pathlib import Path
+from unittest.mock import patch
 from zipfile import ZipFile
+
+import tomllib
 
 SCRIPT_DIR = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPT_DIR))
@@ -20,18 +22,34 @@ import package_plugin
 def valid_pe32_plus() -> bytes:
     pe_offset = 0x80
     optional_header_size = 0xF0
-    image = bytearray(pe_offset + 24 + optional_header_size)
+    section_table = pe_offset + 24 + optional_header_size
+    image = bytearray(section_table + 40 + 4)
     image[:2] = b"MZ"
     image[0x3C : 0x40] = pe_offset.to_bytes(4, "little")
     image[pe_offset : pe_offset + 4] = b"PE\0\0"
     image[pe_offset + 4 : pe_offset + 6] = package_plugin.PE_MACHINE_AMD64.to_bytes(2, "little")
+    image[pe_offset + 6 : pe_offset + 8] = (1).to_bytes(2, "little")
     image[pe_offset + 20 : pe_offset + 22] = optional_header_size.to_bytes(2, "little")
+    image[pe_offset + 22 : pe_offset + 24] = package_plugin.PE_EXECUTABLE_IMAGE.to_bytes(2, "little")
     optional_header = pe_offset + 24
     image[optional_header : optional_header + 2] = package_plugin.PE_MAGIC_PE32_PLUS.to_bytes(2, "little")
+    image[section_table + 16 : section_table + 20] = (4).to_bytes(4, "little")
+    image[section_table + 20 : section_table + 24] = (section_table + 40).to_bytes(4, "little")
     return bytes(image)
 
 
+def install_members() -> dict[str, bytes]:
+    return {package_plugin.LOADER: b"new loader", f"{package_plugin.PLUGIN_ID}/main.rb": b"new plugin"}
+
+
 class PackagingTests(unittest.TestCase):
+    def test_quoted_windows_flags(self):
+        env, _ = package_plugin._cargo_build_environment(SCRIPT_DIR, {
+            'RUSTFLAGS': r'-C linker="C:\Build Tools\link.exe" -C opt-level=2'
+        })
+        self.assertEqual(env["CARGO_ENCODED_RUSTFLAGS"].split("\x1f")[:4],
+                         ["-C", r"linker=C:\Build Tools\link.exe", "-C", "opt-level=2"])
+
     def test_release_profile_has_required_hardening(self) -> None:
         manifest = SCRIPT_DIR.parent / "native" / "backend" / "Cargo.toml"
         with manifest.open("rb") as source:
@@ -56,6 +74,55 @@ class PackagingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"PE32\+"):
             package_plugin._validate_windows_x64_pe32_plus(bytes(wrong_magic))
 
+    def test_worker_rejects_dll_non_executable_and_missing_or_truncated_sections(self) -> None:
+        dll = bytearray(valid_pe32_plus())
+        dll[0x96:0x98] = (package_plugin.PE_EXECUTABLE_IMAGE | package_plugin.PE_DLL).to_bytes(2, "little")
+        with self.assertRaisesRegex(ValueError, "bukan DLL"):
+            package_plugin._validate_windows_x64_pe32_plus(bytes(dll))
+
+        non_executable = bytearray(valid_pe32_plus())
+        non_executable[0x96:0x98] = (0).to_bytes(2, "little")
+        with self.assertRaisesRegex(ValueError, "executable"):
+            package_plugin._validate_windows_x64_pe32_plus(bytes(non_executable))
+
+        no_sections = bytearray(valid_pe32_plus())
+        no_sections[0x86:0x88] = (0).to_bytes(2, "little")
+        with self.assertRaisesRegex(ValueError, "section"):
+            package_plugin._validate_windows_x64_pe32_plus(bytes(no_sections))
+
+        truncated = valid_pe32_plus()[:-1]
+        with self.assertRaisesRegex(ValueError, "Data section"):
+            package_plugin._validate_windows_x64_pe32_plus(truncated)
+
+    def test_manifest_rejects_unsafe_names_and_case_collisions(self) -> None:
+        bad_names = ["/absolute.txt", "C:/absolute.txt", "../escape.txt", "a/../escape.txt", "a\\b.txt", "a//b.txt", "CON/data.txt", "bad?.txt", "trailing."]
+        for name in bad_names:
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                package_plugin.validate_members({name: b"x"})
+        with self.assertRaisesRegex(ValueError, "kapitalisasi"):
+            package_plugin.validate_members({"Assets/tool.PNG": b"a", "assets/TOOL.png": b"b"})
+        with self.assertRaisesRegex(ValueError, "root"):
+            package_plugin.validate_members({"elsewhere/file.rb": b"x"}, allowed_roots={package_plugin.PLUGIN_ID})
+
+    def test_payload_collects_uppercase_asset_extensions_and_tool_catalog(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "src"
+            plugin = source / package_plugin.PLUGIN_ID
+            plugin.mkdir(parents=True)
+            (source / package_plugin.LOADER).write_text("VERSION = '1.2.3'\n", encoding="utf-8")
+            (plugin / "main.rb").write_text("# main\n", encoding="utf-8")
+            (plugin / "tool_catalog.json").write_text("{}\n", encoding="utf-8")
+            (plugin / "ICON.PNG").write_bytes(b"png")
+            (plugin / "bin").mkdir()
+            (plugin / "bin" / "ignored.exe").write_bytes(b"exe")
+            with patch.object(package_plugin, "ROOT", root), patch.object(package_plugin, "worker_bytes", return_value=valid_pe32_plus()):
+                version, members = package_plugin.payload()
+        self.assertEqual(version, "1.2.3")
+        self.assertIn(f"{package_plugin.PLUGIN_ID}/tool_catalog.json", members)
+        self.assertIn(f"{package_plugin.PLUGIN_ID}/ICON.PNG", members)
+        self.assertNotIn(f"{package_plugin.PLUGIN_ID}/bin/ignored.exe", members)
+
     def test_worker_build_adds_remap_flag_without_losing_encoded_flags(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             crate = Path(directory) / "crate with spaces"
@@ -66,6 +133,7 @@ class PackagingTests(unittest.TestCase):
 
         flags = environment["CARGO_ENCODED_RUSTFLAGS"].split("\x1f")
         self.assertEqual(options, [])
+        self.assertIn("link-arg=/Brepro",flags)
         self.assertEqual(flags[:2], ["--cfg", "feature=local"])
         self.assertEqual(flags[2], "--remap-path-prefix")
         self.assertTrue(flags[3].endswith("crate with spaces=."))
@@ -83,7 +151,7 @@ class PackagingTests(unittest.TestCase):
         self.assertIn("native/backend=.", remaps)
         self.assertIn("./native/backend=.", remaps)
         self.assertIn(".\\native\\backend=.", remaps)
-        self.assertTrue(any(prefix.endswith("/crate=.") or prefix.endswith("\\crate=.") for prefix in remaps))
+        self.assertTrue(any(prefix.endswith(("/crate=.", "\\crate=.")) for prefix in remaps))
 
     def test_rbz_bytes_and_member_order_are_independent_of_mapping_order(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -100,6 +168,40 @@ class PackagingTests(unittest.TestCase):
             with ZipFile(first) as archive:
                 self.assertEqual(archive.namelist(), ["a/file.txt", "z/file.txt"])
                 self.assertIsNone(archive.testzip())
+
+    def test_rbz_rejects_bad_members_before_creating_output_or_staging(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "space dir" / "bad.rbz"
+            with self.assertRaises(ValueError):
+                build_rbz.build(output, {"../escape": b"bad"})
+            self.assertFalse(output.parent.exists())
+
+    def test_install_refuses_stale_staging_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / package_plugin.INSTALL_STAGE_NAME).mkdir()
+            with self.assertRaisesRegex(ValueError, "Staging lama"):
+                package_plugin.install(root, install_members())
+
+    def test_install_rolls_back_partial_replacement(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / package_plugin.LOADER).write_bytes(b"old loader")
+            old_plugin = root / package_plugin.PLUGIN_ID
+            old_plugin.mkdir()
+            (old_plugin / "main.rb").write_bytes(b"old plugin")
+            original_replace = Path.replace
+
+            def fail_loader_install(path: Path, target: Path) -> Path:
+                if path == root / package_plugin.INSTALL_STAGE_NAME / "new" / package_plugin.LOADER:
+                    raise OSError("injected install failure")
+                return original_replace(path, target)
+
+            with patch.object(Path, "replace", fail_loader_install), self.assertRaisesRegex(OSError, "injected"):
+                package_plugin.install(root, install_members())
+            self.assertEqual((root / package_plugin.LOADER).read_bytes(), b"old loader")
+            self.assertEqual((root / package_plugin.PLUGIN_ID / "main.rb").read_bytes(), b"old plugin")
+            self.assertFalse((root / package_plugin.INSTALL_STAGE_NAME).exists())
 
 
 if __name__ == "__main__":

@@ -49,11 +49,36 @@ def run(backend, directory, name, parts, **settings):
     for entry in files:
         assert entry["line_count"] == len(entry["content"].splitlines())
         check_gcode(entry["content"], settings.get("ops_25d", {}).get("safe_z_mm", 5))
+        check_motion(entry, result["toolpaths"])
         (directory / entry["filename_hint"]).write_bytes(entry["content"].encode("ascii"))
     print(f"{name}: {len(result['sheets'])} sheets, {len(files)} programs, "
           f"{result['summary']['total_segments']} segments, {elapsed:.3f} s, "
           f"response {response.stat().st_size:,} bytes")
     return result
+
+
+def check_motion(entry, toolpaths):
+    """Compare every coordinate-changing move after initial XY positioning."""
+    index = int(re.search(r"\(Sheet (\d+) ", entry["content"])[1])-1
+    expected = iter(s for p in toolpaths if p["sheet_index"]==index and p["side"]==entry["side"]
+                    for s in p["segments"])
+    position = {}
+    for raw in entry["content"].splitlines():
+        words = re.sub(r"^N\d+ ", "", raw).split()
+        if words[0] not in ("G0","G1"):
+            continue
+        motion = {w[0]:float(w[1:]) for w in words[1:]}
+        target = {**position,**{k:v for k,v in motion.items() if k in "XYZ"}}
+        if len(position)==3 and position!=target:
+            seg = next(expected,None)
+            assert seg is not None,raw
+            assert seg["from"]==[position[k] for k in "XYZ"], (raw,seg,position)
+            assert seg["to"]==[target[k] for k in "XYZ"], (raw,seg,target)
+            assert (seg["move_kind"]=="rapid")== (words[0]=="G0"), (raw,seg)
+            if words[0]=="G1":
+                assert abs(motion["F"]-seg["feed_mm_min"])<=0.00051, (raw,seg)
+        position=target
+    assert next(expected,None) is None,entry["filename_hint"]
 
 
 def check_gcode(program, safe_z):
@@ -69,7 +94,7 @@ def check_gcode(program, safe_z):
         line = re.sub(r"^N\d+ ", "", raw)
         if line.startswith("("):
             assert line.count("(") == line.count(")") == 1
-            restart = re.match(r"\(RESTART [NL](\d+) ", line)
+            restart = re.match(r"\(RESTART NAVIGATION ONLY [NL](\d+) ", line)
             assert not restart or int(restart[1]) == index + 1
             continue
         words = line.split()
@@ -168,7 +193,7 @@ def main():
 
     two_sided = {**rectangular, "through_holes": [[[50, 50], [75, 50], [75, 75], [50, 75]]]}
     result = run(backend, output, "T5-flip-and-release", [two_sided], double_sided={
-        "enabled": True, "flip_axis": "Y",
+        "enabled": True, "flip_axis": "Y", "pin_diameter_mm": 5.0,
     })
     assert [entry["side"] for entry in result["gcode_files"]] == ["top", "bottom"]
     assert all(abs(pin["top_xy_mm"][1] - 1220) < 1e-6 for pin in result["registration_pins"])
@@ -178,7 +203,7 @@ def main():
 
     thin = {**two_sided, "thickness_mm": 12}
     result = run(backend, output, "T5-thin-stock", [thin], double_sided={
-        "enabled": True, "flip_axis": "Y",
+        "enabled": True, "flip_axis": "Y", "pin_diameter_mm": 5.0,
     })
     assert len(result["gcode_files"]) == 2
     assert all(pin["depth_mm"] == 14.0 for pin in result["registration_pins"])

@@ -2,6 +2,71 @@
 
 Catatan bukti uji untuk pengaya **Sket CNC** (`sket_cnc` v0.1.0). Semua pemeriksaan berikut dijalankan secara lokal di luar SketchUp Desktop.
 
+## Kandidat uji dari audit 5379c5c
+
+**Status 12 Desember 2026. Tahan produksi.** [Rencana terpadu](../../../docs/superpowers/plans/2026-12-12-sket-cnc-5379c5c-audit-terpadu.md) memetakan 199 ID dari dua versi. Hasil di sini hanya mencakup kasus yang dijalankan. Bukti lokal ada di `plugins/sket-cnc/artifacts/audit-1000/` dan tidak disertakan dalam Git.
+
+| Objek | Hasil terukur | Bukti lokal |
+| --- | --- | --- |
+| Paket Windows x64 | 22 anggota, CRC dan byte sumber cocok. Dua build bersih pada jalur berbeda identik dengan kandidat | `build.log`, `rebuilds.log` |
+| Worker | 91 tes Rust debug dan 91 release lulus | `rust-release.log` |
+| Ruby dengan worker dari RBZ | 41 tes, 257 asersi, tanpa gagal atau skip. Mencakup transfer panel bertahap dan job sinkron | `ruby-isolated.log` |
+| I/O dan katalog | 13 tes transaksi, 43 asersi. 10 tes katalog, 79 asersi. Rust memeriksa 49 entri yang dapat diimpor pada lima bahan | `io.log`, `catalog.log` |
+| Panel dan renderer | Chromium 1040x720 dan 420x520, 11 profil, 5 uji renderer. Host SketchUp tiruan | `panel.log`, `renderer.log`, `.artifacts/panel/` di root plugin |
+| Skenario produksi sintetis | T1 sampai T10 menghasilkan 23 program yang diperiksa dan sejumlah penolakan yang diharapkan | `production3.log` |
+| Audit kritis dan beban | 26 skenario, masing-masing 2 eksekusi dengan SHA respons identik. 19 diterima, 7 diblokir tanpa program. 25 program diperiksa | `critical/evidence.json` |
+| DXF dua sisi | ezdxf membaca AC1015, satuan mm, lima entitas termasuk dua bor bawah. Audit menghasilkan nol error dan nol koreksi | `ezdxf.log` |
+| Distribusi | 13 tes packaging lulus. Pipeline integrasi offline memverifikasi instalasi sembilan komponen di folder sementara | `packaging.log`, `dev-check.log` |
+
+SHA-256 RBZ `2484378ebb3cd001471904de9f49098131e289a3b256e6b2d64c39e98004104a`. SHA-256 worker `caeb64da84a614eb2b91f75cebb6279678752d68891f36608c1db2af3739eff5`. Pemeriksaan ekosistem dilakukan selama integrasi. Uji terfokus dan dua build bersih diulang pada kandidat akhir.
+
+### Hasil per paket
+
+| Paket | Perubahan dan pengujian | Batas yang masih berlaku |
+| --- | --- | --- |
+| 01 | Validator bersama untuk nesting dan CAM, batas instans, geometri, alat, operasi dan respons | Input lebih besar harus dibagi |
+| 02 | Model, revisi, sumber, job dan ID hasil dicocokkan saat ekspor. Respons lama dibatalkan | Perlu uji perubahan model di SketchUp asli |
+| 03 | Kontrol job terserialisasi, waktu tunggu dan ukuran respons terbatas | Belum diuji pada CEF dengan pekerjaan nyata |
+| 04 | Ekspor beberapa file memakai staging, jurnal dan pemeriksaan hash saat pemulihan | Uji kegagalan disuntikkan, belum menguji kehilangan daya |
+| 05 | Skala bertingkat, normal, batas bidang cekung, geometri tersembunyi, mesh dan transformasi singular | Host tiruan. Bidang bercabang ditolak |
+| 06 | S200-01 menolak lengan 2 mm yang rusak dan menguji acuan lengan 8 mm. S200-02 menguji sapuan kantong C | Pemeriksaan sapuan berupa sampel |
+| 07 | S200-03 memisahkan stok 12 dan 18 mm. S500-28 memperbesar celah mengikuti alat. Rotasi bebas hanya saat part tanpa serat tidak muat secara aksial | Pencarian orientasi terbatas pada arah tepi dan 2.048 titik |
+| 08 | S200-05 menolak endmill untuk ukiran V. Migrasi menjaga slot pengguna | Katalog berisi usulan yang belum diuji fisik |
+| 09 | S200-06 menolak bor 120 mm di papan 80 mm. Uji kontinuitas dan sapuan dasar lubang besar | Saran pisau kantong terbatas pada kandidat yang cocok secara geometris |
+| 10 | S500-27 menguji dogbone dan T-bone pada kisi 2 mm di dalam kantong. Uji slot pas, C, 360 mm dan jig bertingkat | Belum ada pembuktian lengkap sisa material di sudut dan kantong terbuka |
+| 11 | Tab di tepi yang cukup panjang, kontrol lebar dan tinggi serta penolakan permintaan yang mustahil | Ramp dibatasi ruang pada sisi awal. Kasus pendek dapat kembali ke gerak turun langsung |
+| 12 | S1000-76 memeriksa tapak V di sekitar pulau O. Huruf terpisah yang tidak terjangkau membatalkan pekerjaan | Tidak membuktikan seluruh variasi A, B, 8 atau kontur font nyata |
+| 13 | S200-04 mencapai Z=0 pada kedua puncak sintetis lebar 500 dan 1.200 mm. S500-29 menolak titik +8 mm. Datum bidang negatif tetap | Belum diverifikasi lewat simulator penghilangan material independen |
+| 14 | Pembalikan X/Y, bor bawah, pasak per lembar, penolakan jika alat tidak cocok, kontrol stok 12 mm dan pembacaan DXF | Kecocokan fisik setelah balik belum terukur |
+| 15 | Parser mengecek titik awal dan akhir, gerak cepat dan feed setelah penempatan XY awal pada 48 program. Mach3 130.703 baris | Waktu sebatas estimasi gerak. Pengendali fisik, dwell dan restart belum diuji |
+| 16 | Dua kantong buntu 12 dan 10 mm pada stok 18 mm diblokir di kedua sumbu. Grid kerja dipisah dari layar | Grid diskret dapat melewatkan detail lebih kecil dari sel |
+| 17 | Uji hasil terlambat, perubahan 2.5D, tombol Putar, pratinjau dan pustaka | Perlu HtmlDialog native |
+| 18 | Uji WebGL, Canvas2D, seek, jeda saat tersembunyi dan jarak tampilan lembar | Perlu GPU dan viewport SketchUp sasaran |
+| 19 | Uji PE, nama anggota, staging, rollback dan reproduksibilitas lintas folder | Satu lingkungan Windows x64 |
+| 20 | T1 sampai T10, sepuluh P0, J1 sampai J5, kitchen set, bodi gitar, bingkai, waffle, 200 part, Mach3 panjang | Seluruh korpus rekonstruksi sintetis. Job TA, simulator independen, SketchUp Desktop dan uji tanpa pemotongan oleh operator masih terbuka |
+
+### Ulangi di folder plugin
+
+Gunakan direktori uji baru. Perintah ini memisahkan berkas uji dari instalasi SketchUp aktif.
+
+```powershell
+$out = Join-Path $env:TEMP ("sket-cnc-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path "$out/src" -Force
+python scripts/build_rbz.py --output "$out/test.rbz"
+python -m zipfile -e "$out/test.rbz" "$out/src"
+Copy-Item -LiteralPath tests -Destination "$out/tests" -Recurse
+$worker = "$out/src/sket_cnc/bin/x86_64-pc-windows-msvc/sket_cnc-backend.exe"
+cargo test --locked --release --manifest-path native/backend/Cargo.toml
+ruby "$out/tests/test_scanner.rb"
+ruby tests/test_io.rb
+ruby tests/test_catalog.rb
+python tests/test_packaging.py
+uv run --with playwright python tests/panel_smoke.py
+uv run --with playwright python tests/test_renderer.py
+python tests/production_smoke.py --backend $worker --output "$out/production"
+python tests/audit_regression.py --backend $worker --output "$out/critical"
+```
+
 ## Perbaikan Audit `51ad2b7`
 
 Paket Windows x64 sudah lolos pengujian lokal untuk instalasi uji. Rilis produksi menunggu regresi job TA asli, verifikasi SketchUp Desktop, dan *air-cut* pada pengendali yang dipakai.

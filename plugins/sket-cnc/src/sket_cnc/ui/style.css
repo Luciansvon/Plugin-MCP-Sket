@@ -96,6 +96,9 @@ button.active-toggle, button.secondary.active-chip {
   background: var(--selection); border-color: var(--accent); color: var(--ink);
 }
 button.mini { padding: 3px 8px; min-height: 26px; font-size: 12px; }
+button.danger { color: var(--danger, #b42318); }
+.catalog-import-row { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.catalog-import-row label { flex: 1; min-width: 180px; }
 
 .viewbar {
   display: flex; justify-content: space-between; align-items: center;

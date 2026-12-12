@@ -4,11 +4,12 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import struct
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Mapping
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_ID = "sket_cnc"
@@ -17,24 +18,86 @@ TARGET = "x86_64-pc-windows-msvc"
 SOURCE_TYPES = {".rb", ".html", ".css", ".js", ".json", ".png", ".svg", ".jpg", ".jpeg", ".webp", ".woff2"}
 PE_MACHINE_AMD64 = 0x8664
 PE_MAGIC_PE32_PLUS = 0x020B
+PE_EXECUTABLE_IMAGE = 0x0002
+PE_DLL = 0x2000
 MAX_WORKER_BYTES = 16 * 1024 * 1024
+INSTALL_STAGE_NAME = f".{PLUGIN_ID}-installing"
+_WINDOWS_INVALID = set('<>:"|?*')
+_WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+
+
+def validate_members(members: Mapping[str, bytes], *, allowed_roots: set[str] | None = None) -> dict[str, bytes]:
+    """Validate and copy a package manifest before any filesystem mutation."""
+    if not isinstance(members, Mapping) or not members:
+        raise ValueError("Daftar anggota paket harus berupa mapping yang tidak kosong.")
+    checked: dict[str, bytes] = {}
+    folded: dict[str, str] = {}
+    for raw_name, data in members.items():
+        if not isinstance(raw_name, str) or not raw_name or "\\" in raw_name:
+            raise ValueError(f"Nama anggota paket tidak valid: {raw_name!r}")
+        if raw_name.startswith("/") or re.match(r"^[A-Za-z]:", raw_name):
+            raise ValueError(f"Path absolut tidak diizinkan: {raw_name!r}")
+        parts = raw_name.split("/")
+        if any(part in {"", ".", ".."} for part in parts):
+            raise ValueError(f"Path relatif tidak diizinkan: {raw_name!r}")
+        for part in parts:
+            if any(ord(char) < 32 or char in _WINDOWS_INVALID for char in part) or part.endswith((" ", ".")):
+                raise ValueError(f"Nama anggota tidak aman untuk Windows: {raw_name!r}")
+            if part.split(".", 1)[0].upper() in _WINDOWS_RESERVED:
+                raise ValueError(f"Nama perangkat Windows tidak diizinkan: {raw_name!r}")
+        if allowed_roots is not None and parts[0] not in allowed_roots:
+            raise ValueError(f"Path anggota berada di luar root yang diizinkan: {raw_name!r}")
+        key = raw_name.casefold()
+        if key in folded:
+            raise ValueError(f"Nama anggota bentrok tanpa membedakan kapitalisasi: {folded[key]!r} dan {raw_name!r}")
+        if not isinstance(data, bytes):
+            raise TypeError(f"Isi anggota harus berupa bytes: {raw_name!r}")
+        folded[key] = raw_name
+        checked[raw_name] = data
+    return checked
+
+
+def _contained_path(root: Path, relative: str) -> Path:
+    destination = root.joinpath(*relative.split("/"))
+    try:
+        destination.resolve(strict=False).relative_to(root.resolve(strict=True))
+    except ValueError as error:
+        raise ValueError(f"Target anggota berada di luar root yang diizinkan: {relative}") from error
+    return destination
 
 
 def _cargo_build_environment(crate: Path, base_env: Mapping[str, str] | None = None) -> tuple[dict[str, str], list[str]]:
     environment = dict(os.environ if base_env is None else base_env)
     absolute = crate.resolve()
-    prefixes = dict.fromkeys(
-        (str(absolute), absolute.as_posix(), "native/backend", "./native/backend", ".\\native\\backend")
-    )
-    remap_args = [argument for prefix in prefixes for argument in ("--remap-path-prefix", f"{prefix}=.")]
+    prefixes: dict[str, str] = {}
 
+    def add_prefix(path: Path | str, replacement: str) -> None:
+        value = str(path)
+        if not value:
+            return
+        for candidate in (value, value.replace("\\", "/"), value.replace("/", "\\")):
+            prefixes.setdefault(candidate, replacement)
+
+    add_prefix(absolute, ".")
+    add_prefix("native/backend", ".")
+    add_prefix("./native/backend", ".")
+    add_prefix(".\\native\\backend", ".")
+    home = Path(environment.get("USERPROFILE") or environment.get("HOME", str(Path.home())))
+    add_prefix(Path(environment.get("CARGO_HOME", str(home / ".cargo"))), "CARGO_HOME")
+    add_prefix(Path(environment.get("RUSTUP_HOME", str(home / ".rustup"))), "RUSTUP_HOME")
+    remap_args = [argument for prefix, replacement in prefixes.items() for argument in ("--remap-path-prefix", f"{prefix}={replacement}")]
+
+    # The Windows linker otherwise embeds timestamps and a random PDB identifier.
+    remap_args.extend(["-C", "link-arg=/Brepro"])
     if "CARGO_ENCODED_RUSTFLAGS" in environment:
         encoded_flags = environment["CARGO_ENCODED_RUSTFLAGS"]
         flags = encoded_flags.split("\x1f") if encoded_flags else []
-    elif "CARGO_BUILD_RUSTFLAGS" in environment:
-        flags = environment["CARGO_BUILD_RUSTFLAGS"].split()
-    elif "RUSTFLAGS" in environment:
-        flags = environment["RUSTFLAGS"].split()
+    elif "RUSTFLAGS" in environment or "CARGO_BUILD_RUSTFLAGS" in environment:
+        lexer = shlex.shlex(environment.get("RUSTFLAGS", environment.get("CARGO_BUILD_RUSTFLAGS", "")), posix=True)
+        lexer.escape = ""
+        lexer.commenters = ""
+        lexer.whitespace_split = True
+        flags = list(lexer)
     else:
         config = f"target.{TARGET}.rustflags={json.dumps(remap_args)}"
         return environment, ["--config", config]
@@ -53,21 +116,36 @@ def _validate_windows_x64_pe32_plus(image: bytes) -> None:
     pe_offset = struct.unpack_from("<I", image, 0x3C)[0]
     if (
         pe_offset < 0x40
-        or pe_offset > len(image) - 26
+        or pe_offset > len(image) - 24
         or image[pe_offset : pe_offset + 4] != b"PE\0\0"
     ):
         raise ValueError("Worker tidak memiliki header PE yang lengkap.")
 
     machine = struct.unpack_from("<H", image, pe_offset + 4)[0]
+    section_count = struct.unpack_from("<H", image, pe_offset + 6)[0]
     optional_header_size = struct.unpack_from("<H", image, pe_offset + 20)[0]
+    characteristics = struct.unpack_from("<H", image, pe_offset + 22)[0]
     optional_header = pe_offset + 24
     if machine != PE_MACHINE_AMD64:
         raise ValueError("Worker harus berarsitektur Windows x64 (PE machine 0x8664).")
+    if not characteristics & PE_EXECUTABLE_IMAGE or characteristics & PE_DLL:
+        raise ValueError("Worker PE harus berupa executable dan bukan DLL.")
+    if section_count == 0:
+        raise ValueError("Worker PE tidak memiliki section.")
     if optional_header_size < 2 or optional_header + optional_header_size > len(image):
         raise ValueError("Optional header worker PE tidak lengkap.")
+    section_table = optional_header + optional_header_size
+    section_table_end = section_table + section_count * 40
+    if section_table_end > len(image):
+        raise ValueError("Tabel section worker PE tidak lengkap.")
     magic = struct.unpack_from("<H", image, optional_header)[0]
     if magic != PE_MAGIC_PE32_PLUS:
         raise ValueError("Worker harus memakai format PE32+ (0x020B).")
+    for index in range(section_count):
+        header = section_table + index * 40
+        raw_size, raw_offset = struct.unpack_from("<II", image, header + 16)
+        if raw_size and (raw_offset < section_table_end or raw_offset > len(image) or raw_size > len(image) - raw_offset):
+            raise ValueError("Data section worker PE tidak lengkap.")
 
 
 def worker_bytes() -> bytes:
@@ -94,18 +172,20 @@ def payload() -> tuple[str, dict[str, bytes]]:
     plugin = source / PLUGIN_ID
     files = [source / LOADER]
     for path in sorted(plugin.rglob("*")):
-        if "bin" not in path.relative_to(plugin).parts and path.is_file() and path.suffix in SOURCE_TYPES:
+        relative = path.relative_to(plugin)
+        if (not relative.parts or relative.parts[0].casefold() != "bin") and path.is_file() and path.suffix.lower() in SOURCE_TYPES:
             files.append(path)
     members: dict[str, bytes] = {}
     for path in files:
         if path.resolve(strict=True) != path or not path.is_file():
             raise ValueError(f"Path berkas sumber tidak valid: {path}")
         data = path.read_bytes()
-        if path.suffix in {".rb", ".html", ".css", ".js", ".json", ".svg"}:
+        if path.suffix.lower() in {".rb", ".html", ".css", ".js", ".json", ".svg"}:
             data = data.replace(b"\r\n", b"\n")
             if data.startswith(b"\xef\xbb\xbf") or not data.decode("utf-8").strip():
                 raise ValueError(f"Sumber UTF-8 kosong atau memakai BOM: {path}")
         members[path.relative_to(source).as_posix()] = data
+    members = validate_members(members, allowed_roots={PLUGIN_ID, LOADER})
     version = re.search(rb"^\s*VERSION\s*=\s*'(\d+\.\d+\.\d+)'", members[LOADER], re.MULTILINE)
     if not version or f"{PLUGIN_ID}/main.rb" not in members:
         raise ValueError("Loader VERSION atau file main.rb tidak ditemukan.")
@@ -138,15 +218,18 @@ def install(target: Path, members: dict[str, bytes]) -> Path:
     root = target.resolve(strict=True)
     if not root.is_dir():
         raise ValueError("Target Plugins harus berupa direktori.")
+    members = validate_members(members, allowed_roots={LOADER, PLUGIN_ID})
     names = (LOADER, PLUGIN_ID)
     for name in names:
-        destination = root / name
-        if destination.resolve() != destination:
+        destination = _contained_path(root, name)
+        if destination.exists() and destination.resolve(strict=True) != destination:
             raise ValueError(f"Path plugin terpasang tidak aman: {destination}")
 
-    stage = root / f".{PLUGIN_ID}-installing"
+    stage = root / INSTALL_STAGE_NAME
+    if stage.exists() or stage.is_symlink():
+        raise ValueError(f"Staging lama ditemukan: {stage}; pulihkan atau pindahkan folder ini sebelum memasang ulang.")
     stage.mkdir()
-    if stage.resolve().parent != root:
+    if stage.resolve(strict=True).parent != root:
         raise ValueError("Direktori transaksional installer berada di luar target.")
     incoming = stage / "new"
     previous = stage / "old"
@@ -154,8 +237,9 @@ def install(target: Path, members: dict[str, bytes]) -> Path:
     keep_recovery = False
     try:
         previous.mkdir()
+        incoming.mkdir()
         for path, data in members.items():
-            destination = incoming / path
+            destination = _contained_path(incoming, path)
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
         for name in names:
@@ -167,7 +251,7 @@ def install(target: Path, members: dict[str, bytes]) -> Path:
             (incoming / name).replace(root / name)
             installed.append(name)
         for path, data in members.items():
-            if (root / path).read_bytes() != data:
+            if _contained_path(root, path).read_bytes() != data:
                 raise OSError(f"Verifikasi hasil pemasangan gagal: {path}")
     except BaseException:
         try:

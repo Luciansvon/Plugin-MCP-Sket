@@ -47,6 +47,8 @@ module BimaPlugin_sket_cnc
                parts: 'Daftar part hasil scan_parts (opsional; otomatis memindai jika kosong).',
                sheet: 'Setelan ukuran lembaran {width_mm, length_mm, gap_mm, border_margin_mm}.',
                corner_relief: 'Setelan coakan sudut {mode: none|dogbone|t_bone, tool_diameter_mm}.') do |model, args|
+            DialogController.remember_cam(nil)
+            DialogController.remember_nest(nil)
             parts = resolve_parts(model, args)
             result = Backend.run_sync({
               'operation' => 'nest_and_dxf',
@@ -54,7 +56,8 @@ module BimaPlugin_sket_cnc
               'sheet' => args.fetch('sheet', {}),
               'corner_relief' => args.fetch('corner_relief', {})
             })
-            DialogController.remember_nest(result)
+            result = result_with_id(result)
+            DialogController.remember_nest(result, model: model, source: 'mcp')
             result
           end,
           tool('generate_cam', 'Hitung seluruh jalur potong 2.5D/3D, simulasi, dan kode mesin GRBL/Mach3/LinuxCNC.',
@@ -68,6 +71,8 @@ module BimaPlugin_sket_cnc
                double_sided: 'Opsi potong dua sisi {enabled, flip_axis, pin_diameter_mm, pin_depth_mm}.',
                surface_3d: 'Opsi ukir 3D {enabled, roughing_tool_id, finishing_tool_id, stock_to_leave_mm, finishing_stepover_pct, raster_angle_deg}.',
                machine: 'grbl, mach3, atau linuxcnc.') do |model, args|
+            DialogController.remember_cam(nil)
+            DialogController.remember_nest(nil)
             parts = resolve_parts(model, args)
             lib = ToolLibrary.load(model)
             tools = args['tools'].is_a?(Array) && !args['tools'].empty? ? args['tools'] : lib['tools']
@@ -87,12 +92,13 @@ module BimaPlugin_sket_cnc
               'machine' => args.fetch('machine', 'grbl'),
               'project_name' => ModelScanner.model_label(model)
             })
-            DialogController.remember_cam(result)
+            result = result_with_id(result)
+            DialogController.remember_cam(result, model: model, source: 'mcp')
             result
           end,
           tool('export_files', 'Tulis hasil hitungan DXF atau kode mesin CNC ke disk yang dipilih pengguna.',
-               kind: 'dxf atau gcode.') do |_model, args|
-            export_files(args)
+                kind: 'dxf atau gcode.', result_id: 'ID hasil nest_and_dxf atau generate_cam.') do |model, args|
+            export_files(args, model: model)
           end,
           tool('toggle_preview', 'Tampilkan atau bersihkan pratinjau jalur pisau di jendela SketchUp.',
                writes_model: true,
@@ -115,10 +121,16 @@ module BimaPlugin_sket_cnc
 
     # Ekspor tidak pernah menerima path/konten dari pemanggil: keduanya berasal
     # dari hasil hitungan terakhir dan dialog UI.savepanel.
-    def export_files(args)
+    def export_files(args, model: nil)
       case args['kind'].to_s
       when 'dxf'
-        dxf = DialogController.last_nest&.dig('dxf_content') || DialogController.last_cam&.dig('dxf_content')
+        kind = args['result_kind'].to_s == 'cam' ? :cam : :nest
+        unless DialogController.result_eligible?(kind, model: model, revision: nil, source: 'mcp', result_id: args['result_id'])
+          raise ArgumentError, 'Hasil DXF tidak cocok dengan model atau ID hasil. Hitung ulang lalu kirim result_id.'
+        end
+        DialogController.reject_unsafe_cam!(DialogController.last_cam) if kind == :cam
+        result = kind == :nest ? DialogController.last_nest : DialogController.last_cam
+        dxf = result&.dig('dxf_content')
         raise ArgumentError, 'Tata papan terlebih dahulu sebelum menyimpan DXF.' if dxf.to_s.strip.empty?
 
         path = savepanel_path('Simpan Berkas DXF CNC', 'sket_cnc_lembaran.dxf')
@@ -127,6 +139,9 @@ module BimaPlugin_sket_cnc
         Exporter.export_dxf(path: path, dxf_content: dxf)
       when 'gcode'
         cam = DialogController.last_cam
+        unless DialogController.result_eligible?(:cam, model: model, revision: nil, source: 'mcp', result_id: args['result_id'])
+          raise ArgumentError, 'Hasil kode CNC tidak cocok dengan model atau ID hasil. Hitung ulang lalu kirim result_id.'
+        end
         blockers = DialogController.safety_errors(cam)
         unless blockers.empty?
           detail = blockers.filter_map { |item| item['message'].to_s }.reject(&:empty?).uniq.first(3).join('; ')
@@ -148,6 +163,11 @@ module BimaPlugin_sket_cnc
       end
     end
 
+    def result_with_id(result)
+      result['result_id'] ||= "sket-cnc-#{Time.now.to_f}-#{result.object_id}"
+      result
+    end
+
     def savepanel_path(title, default_name)
       return nil unless defined?(UI) && UI.respond_to?(:savepanel)
 
@@ -159,7 +179,11 @@ module BimaPlugin_sket_cnc
       provided = args['parts']
       return provided if provided.is_a?(Array) && !provided.empty?
 
-      ModelScanner.scan(model, scope: 'auto').fetch('parts')
+      scanned = ModelScanner.scan(model, scope: 'auto')
+      errors = Array(scanned['diagnostics']).reject { |entry| entry['code'] == 'hidden_entity_skipped' }
+      raise ArgumentError, errors.first.fetch('message') unless errors.empty?
+
+      scanned.fetch('parts')
     end
 
     def tool(name, description, writes_model: false, **parameters, &block)

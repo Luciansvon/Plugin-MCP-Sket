@@ -21,7 +21,19 @@
     miniPreviews: new Map(),
     simPlayer: null,
     simPlaying: false,
-    simCollisions: []
+    simCollisions: [],
+    revision: 0,
+    modelKey: '',
+    nestRevision: null,
+    camRevision: null,
+    nestJobId: null,
+    camJobId: null,
+    panelReady: false,
+    catalog: [],
+    nestModelKey: '',
+    camModelKey: '',
+    nestSource: '',
+    camSource: ''
   };
 
   const TOOL_TYPES = {
@@ -104,10 +116,11 @@
     };
   }
 
-  function collectCollisions(res) {
+  function collectCollisions(res, activeSheet) {
     const out = [];
     const cam = res || {};
     (Array.isArray(cam.sim_reports) ? cam.sim_reports : []).forEach((report) => {
+      if (activeSheet !== undefined && report && report.sheet_index !== undefined && Number(report.sheet_index) !== Number(activeSheet)) return;
       (Array.isArray(report && report.collisions) ? report.collisions : []).forEach((c) => {
         const n = normalizeCollision(c);
         if (n) out.push(n);
@@ -166,8 +179,13 @@
   function callHost(action, data) {
     return new Promise((resolve, reject) => {
       const id = 'req_' + (state.seq++);
-      state.pending.set(id, { resolve, reject });
-      const payload = JSON.stringify({ id, action, data: data || {} });
+      const requestData = Object.assign({ model_key: state.modelKey, revision: state.revision }, data || {});
+      const timer = setTimeout(() => {
+        state.pending.delete(id);
+        reject(new Error('SketchUp tidak merespons dalam 15 detik. Coba lagi.'));
+      }, 15000);
+      state.pending.set(id, { resolve, reject, timer, action, revision: requestData.revision, modelKey: requestData.model_key });
+      const payload = JSON.stringify({ id, action, data: requestData });
       if (window.sketchup && typeof window.sketchup.cnc_command === 'function') {
         window.sketchup.cnc_command(payload);
       } else {
@@ -178,23 +196,38 @@
   }
 
   async function runBackend(action, data) {
+    const revision = state.revision;
     const start = await callHost(action, data);
     if (!start.job_id) return start;
     const jobId = start.job_id;
+    state.activeJobId = jobId;
     let status = start;
-    while (status.state === 'running' || status.state === 'cancelling') {
-      await new Promise((resolve) => setTimeout(resolve, 150));
-      status = await callHost('cnc_job_status', { job_id: jobId });
+    const deadline = Date.now() + 120000;
+    try {
+      while (status.state === 'running' || status.state === 'cancelling') {
+        if (revision !== state.revision || Date.now() >= deadline) {
+          throw new Error(revision !== state.revision ? 'Setelan berubah saat hitungan berjalan. Hasil lama dibatalkan.' : 'Hitungan CNC melewati batas 120 detik. Coba lagi.');
+        }
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        status = await callHost('cnc_job_status', { job_id: jobId });
+      }
+      if (status.state !== 'succeeded') throw new Error(status.error?.message || 'Penghitungan CNC gagal.');
+      if (revision !== state.revision) throw new Error('Setelan berubah saat hitungan selesai. Hasil lama tidak dipakai.');
+      const chunks = [];
+      for (let index = 0; index < status.chunk_count; index += 1) {
+        const part = await callHost('cnc_job_chunk', { job_id: jobId, index });
+        if (revision !== state.revision) throw new Error('Setelan berubah saat hasil diterima. Hasil lama tidak dipakai.');
+        chunks.push(part.chunk);
+      }
+      const result = JSON.parse(chunks.join(''));
+      result.__job_id = jobId;
+      return result;
+    } catch (error) {
+      callHost('cnc_job_cancel', { job_id: jobId }).catch(() => {});
+      throw error;
+    } finally {
+      if (state.activeJobId === jobId) state.activeJobId = null;
     }
-    if (status.state !== 'succeeded') {
-      throw new Error(status.error?.message || 'Penghitungan CNC gagal.');
-    }
-    const chunks = [];
-    for (let index = 0; index < status.chunk_count; index += 1) {
-      const part = await callHost('cnc_job_chunk', { job_id: jobId, index });
-      chunks.push(part.chunk);
-    }
-    return JSON.parse(chunks.join(''));
   }
 
   function hasDxf(result) {
@@ -206,6 +239,15 @@
       const entry = state.pending.get(msg.id);
       if (!entry) return;
       state.pending.delete(msg.id);
+      clearTimeout(entry.timer);
+      if (entry.action !== 'panel_ready' && (entry.revision !== state.revision || entry.modelKey !== state.modelKey)) {
+        const result = msg && msg.result;
+        if (['generate_cam', 'nest_and_dxf'].includes(entry.action) && result && result.job_id) {
+          callHost('cnc_job_cancel', { job_id: result.job_id }).catch(() => {});
+        }
+        entry.reject(new Error('Respons lama diabaikan karena model atau setelan berubah.'));
+        return;
+      }
       if (msg.error) {
         entry.reject(new Error(msg.error));
       } else {
@@ -216,6 +258,7 @@
       if (!state.parts.length) {
         setNotice(count > 0 ? `${count} objek dipilih. Klik Pindai pilihan.` : 'Pilih komponen di SketchUp, lalu pindai papan.', false);
       }
+      invalidateResults('Pilihan model berubah. Pindai ulang sebelum ekspor.');
     }
   };
 
@@ -224,15 +267,38 @@
     document.body.setAttribute('aria-busy', busy ? 'true' : 'false');
     BUSY_BUTTONS.forEach((id) => {
       const btn = el(id);
-      if (btn) btn.disabled = busy;
+      if (btn) btn.disabled = busy || !state.panelReady;
     });
     if (!busy) {
       const blocked = hasSafetyError(state.camResult);
       el('nest-btn').disabled = state.parts.length === 0;
-      el('export-dxf-btn').disabled = blocked || (!hasDxf(state.nestResult) && !hasDxf(state.camResult));
-      el('preview-su-btn').disabled = blocked || !state.camResult;
-      el('save-gcode-btn').disabled = blocked || !state.camResult;
+      el('export-dxf-btn').disabled = !eligibleDxf();
+      el('preview-su-btn').disabled = blocked || !eligibleCam();
+      el('save-gcode-btn').disabled = blocked || !eligibleCam();
     }
+    updatePrimaryAction();
+  }
+
+  function eligibleNest() { return state.panelReady && state.nestResult && state.nestRevision === state.revision && state.nestModelKey === state.modelKey && state.nestSource === 'panel' && !!state.nestJobId; }
+  function eligibleCam() { return state.panelReady && state.camResult && state.camRevision === state.revision && state.camModelKey === state.modelKey && state.camSource === 'panel' && !!state.camJobId; }
+  function eligibleDxf() {
+    if (eligibleCam()) return !hasSafetyError(state.camResult) && hasDxf(state.camResult);
+    return eligibleNest() && hasDxf(state.nestResult);
+  }
+
+  function invalidateResults(message) {
+    state.revision += 1;
+    state.nestRevision = null;
+    state.camRevision = null;
+    const clearPreview = state.previewVisible;
+    if (state.camResult || state.nestResult) clearDerivedResults();
+    state.previewVisible = false;
+    el('export-dxf-btn').disabled = true;
+    el('preview-su-btn').disabled = true;
+    el('save-gcode-btn').disabled = true;
+    if (state.activeJobId) callHost('cnc_job_cancel', { job_id: state.activeJobId }).catch(() => {});
+    if (clearPreview && state.modelKey) callHost('toggle_preview', { visible: false }).catch(() => {});
+    if (message) setNotice(message, false);
     updatePrimaryAction();
   }
 
@@ -298,20 +364,33 @@
     if (!state.parts.length) {
       btn.textContent = 'Pindai pilihan';
       btn.dataset.step = 'scan';
-    } else if (!state.nestResult && state.activeView === 'parts') {
+    } else if (!eligibleNest() && state.activeView === 'parts') {
       btn.textContent = 'Tata papan';
       btn.dataset.step = 'nest';
-    } else if (!state.camResult) {
+    } else if (!eligibleCam()) {
       btn.textContent = 'Hitung semua jalur';
       btn.dataset.step = 'cam';
     } else {
       btn.textContent = 'Simpan kode mesin';
       btn.dataset.step = 'export_gcode';
     }
-    btn.disabled = state.busy || (btn.dataset.step === 'export_gcode' && hasSafetyError(state.camResult));
+    btn.disabled = !state.panelReady || state.busy || (btn.dataset.step === 'export_gcode' && (!eligibleCam() || hasSafetyError(state.camResult)));
+  }
+
+  function requireParameters(selector) {
+    for (const input of document.querySelectorAll(selector)) {
+      if (input.disabled || input.type !== 'number') continue;
+      if (!input.value.trim() || !Number.isFinite(input.valueAsNumber) ||
+          input.validity.rangeOverflow || input.validity.rangeUnderflow ||
+          (input.id === 'ops-tab-count' && !Number.isInteger(input.valueAsNumber))) {
+        const label = input.closest('label')?.firstChild?.textContent?.trim() || input.id;
+        throw new Error('Periksa nilai ' + label + '.');
+      }
+    }
   }
 
   function sheetConfig() {
+    requireParameters('#view-parts input.num');
     return {
       width_mm: parseNum('sheet-w', 1220, 1),
       length_mm: parseNum('sheet-h', 2440, 1),
@@ -328,6 +407,7 @@
   }
 
   function ops25dConfig() {
+    requireParameters('#view-ops25d input.num, #view-advanced input.num');
     return {
       profile_tool_id: el('ops-tool-id').value || 'endmill_6',
       profile_cut_side: el('ops-cut-side').value,
@@ -339,7 +419,7 @@
       tab_height_mm: parseNum('ops-tab-height', 2.5, 0),
       ramp_length_mm: parseNum('ops-ramp-len', 0, 0),
       safe_z_mm: parseNum('ops-safe-z', 5, 0),
-      overcut_mm: parseNum('ops-overcut', 0.3, 0, 3)
+      overcut_mm: parseNum('ops-overcut', 0.3, 0, 1)
     };
   }
 
@@ -402,7 +482,7 @@
       const grain = document.createElement('select');
       grain.dataset.partGrain = String(idx);
       grain.setAttribute('aria-label', `Arah serat ${p.name}`);
-      [['none', 'Bebas'], ['x', 'Sumbu X'], ['y', 'Sumbu Y']].forEach(([value, label]) => {
+      [['none', 'Bebas'], ['x', 'X'], ['y', 'Y']].forEach(([value, label]) => {
         const opt = document.createElement('option');
         opt.value = value;
         opt.textContent = label;
@@ -417,9 +497,9 @@
       const qty = document.createElement('input');
       qty.type = 'number';
       qty.min = '1';
-      qty.max = '200';
+      qty.max = '500';
       qty.className = 'qty-input num';
-      qty.value = String(p.qty || 1);
+      qty.value = String(p.qty ?? 1);
       qty.dataset.partQty = String(idx);
       qty.setAttribute('aria-label', `Jumlah ${p.name}`);
       qtyTd.appendChild(qty);
@@ -434,7 +514,11 @@
     });
     tbody.querySelectorAll('[data-part-qty]').forEach((inp) => {
       inp.addEventListener('change', (e) => {
-        state.parts[Number(e.target.dataset.partQty)].qty = Math.max(1, parseInt(e.target.value || '1', 10));
+        const qty = Number(e.target.value);
+        e.target.setCustomValidity(Number.isInteger(qty) && qty >= 1 && qty <= 500 ? '' : 'Jumlah harus bilangan bulat 1–500.');
+        if (!e.target.reportValidity()) { state.parts[Number(e.target.dataset.partQty)].qty = null; return; }
+        state.parts[Number(e.target.dataset.partQty)].qty = qty;
+        invalidateResults('Jumlah papan berubah. Hitung ulang sebelum ekspor.');
       });
     });
     updatePrimaryAction();
@@ -461,6 +545,13 @@
       edit.dataset.editTool = String(idx);
       edit.textContent = 'Ubah';
       actionTd.appendChild(edit);
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'mini danger';
+      remove.dataset.deleteTool = String(idx);
+      remove.setAttribute('aria-label', `Hapus ${t.name} dari daftar aktif`);
+      remove.textContent = 'Hapus';
+      actionTd.appendChild(remove);
       tr.appendChild(actionTd);
       tr.addEventListener('click', () => {
         state.selectedToolId = t.id;
@@ -495,6 +586,24 @@
     fillSelect('s3d-rough-tool', (t) => PROFILE_TOOLS.indexOf(t.tool_type) >= 0, 'endmill_6');
     fillSelect('s3d-finish-tool', (t) => FINISH_TOOLS.indexOf(t.tool_type) >= 0, 'ball_6');
     updateMiniPreviews();
+  }
+
+  function renderToolCatalog() {
+    const select = el('tool-catalog-select');
+    select.replaceChildren();
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = state.catalog.length ? 'Pilih pisau katalog' : 'Tidak ada pisau baru';
+    select.appendChild(placeholder);
+    state.catalog.forEach((tool) => {
+      const option = document.createElement('option');
+      option.value = tool.id;
+      const blocked = tool.catalog_only || tool.cam_supported === false;
+      option.textContent = `${tool.name} · ${tool.diameter_mm} mm${blocked ? ' (belum didukung CAM)' : ''}`;
+      option.disabled = !!blocked;
+      select.appendChild(option);
+    });
+    el('tool-catalog-import-btn').disabled = !state.catalog.some((tool) => !tool.catalog_only && tool.cam_supported !== false);
   }
 
   function makeToolRow(t) {
@@ -549,14 +658,13 @@
   }
 
   function nextToolNumber(excludeId) {
-    return state.tools.reduce((max, t) => {
-      if (excludeId && t.id === excludeId) return max;
-      return Math.max(max, Math.round(numeric(t.number, 0)));
-    }, 0) + 1;
+    const used = new Set(state.tools.filter((t) => !excludeId || t.id !== excludeId).map((t) => Number(t.number)));
+    for (let number = 1; number <= 99; number += 1) if (!used.has(number)) return number;
+    return null;
   }
 
   function clampedToolNumber(excludeId) {
-    return Math.max(1, Math.min(99, nextToolNumber(excludeId)));
+    return nextToolNumber(excludeId);
   }
 
   function uniqueToolId() {
@@ -664,7 +772,9 @@
   function resetToolForm() {
     el('tool-form-title').textContent = 'Tambah Mata Pisau Baru';
     el('tool-id').value = '';
-    el('tool-number').value = String(clampedToolNumber());
+    const available = clampedToolNumber();
+    el('tool-number').value = available == null ? '' : String(available);
+    el('tool-number').disabled = available == null;
     el('tool-name').value = '';
     el('tool-type').value = 'end_mill';
     el('tool-dia').value = 4;
@@ -680,6 +790,13 @@
     el('tool-rpm').value = 15000;
     state.selectedToolId = '';
     updateToolPreview();
+  }
+
+  function validQuantities() {
+    const quantities = state.parts.map((part) => Number(part.qty === undefined ? 1 : part.qty));
+    return quantities.length > 0 && quantities.every((n) => Number.isInteger(n) && n >= 1)
+      && quantities.reduce((sum, n) => sum + n, 0) <= 500
+      && Array.from(document.querySelectorAll('[data-part-qty]')).every((input) => input.value && input.validity.valid);
   }
 
   function drawSheets(nest) {
@@ -777,11 +894,11 @@
 
   function populateSimControls() {
     const cam = state.camResult || {};
-    const sheets = cam.sheets || [];
+    const sheets = cam.sheets || (cam.effective_sheet ? [cam.effective_sheet] : []);
     replaceOptions(el('sim-sheet-select'), sheets.map((s, i) => [String(s.sheet_index !== undefined ? s.sheet_index : i), `Lembar ${i + 1}`]));
 
     const parts = state.parts.map((p, i) => [p.id || `part_${i}`, `Fokus 1 Part: ${p.name}`]);
-    replaceOptions(el('sim-focus-part-select'), [['sheet', '1 Lembar Penuh (Zoom Jauh)']].concat(parts));
+    replaceOptions(el('sim-focus-part-select'), [['sheet', 'Seluruh lembar']].concat(parts));
 
     const toolpaths = cam.toolpaths || [];
     const prevOp = el('sim-op-select').value;
@@ -792,7 +909,8 @@
       el('sim-op-select').value = prevOp;
     }
 
-    syncCollisionButton(collectCollisions(cam).concat(state.simCollisions));
+    const selectedSheet = parseNum('sim-sheet-select', 0, 0, 999);
+    syncCollisionButton(collectCollisions(cam, selectedSheet).concat(state.simCollisions));
     el('sim-state-box').hidden = sheets.length > 0;
     if (sheets.length) el('sim-state-box').textContent = '';
     else el('sim-state-box').textContent = 'Belum ada hasil simulasi untuk lembaran ini.';
@@ -827,6 +945,7 @@
       syncCollisionButton(state.simCollisions.concat(hudCollisions));
     }
     const pct = firstValue(hud.percent, hud.progress, hud.pct);
+    if (typeof hud.playing === 'boolean') simPlayingLabel(hud.playing);
     const progress = pct !== undefined ? Math.max(0, Math.min(100, numeric(pct, 0))) / 100 : 0;
     const estimate = firstValue(
       hud.summary && hud.summary.estimated_minutes,
@@ -852,16 +971,23 @@
     state.simCollisions = [];
     const side = el('sim-side-select').value;
     const focusSelection = el('sim-focus-part-select').value;
+    const sheetIndex = parseNum('sim-sheet-select', 0, 0, 999);
+    const sheetReports = (state.camResult.sim_reports || []).filter((report) => report.sheet_index === undefined || Number(report.sheet_index) === Number(sheetIndex));
+    const simResult = Object.assign({}, state.camResult, {
+      sheets: state.camResult.sheets || (state.camResult.effective_sheet ? [state.camResult.effective_sheet] : []),
+      sim_reports: sheetReports
+    });
     const opts = {
       tools: state.tools,
       material: el('material-select').value,
-      sheetIndex: parseNum('sim-sheet-select', 0, 0, 999),
+      sheetIndex,
       side,
       focusPartId: focusSelection && focusSelection !== 'sheet' ? focusSelection : null,
-      combinedDoubleSided: side === 'both'
+      combinedDoubleSided: side === 'both',
+      overcut_mm: numeric(firstValue(state.camResult.overcut_mm, state.camResult.ops_25d && state.camResult.ops_25d.overcut_mm, parseNum('ops-overcut', 0.3, 0, 1)), 0)
     };
     try {
-      state.simPlayer.load(state.camResult, opts);
+      state.simPlayer.load(simResult, opts);
     } catch (err) {
       el('sim-state-box').hidden = false;
       el('sim-state-box').textContent = `Simulasi tidak dapat dimuat: ${err.message}`;
@@ -921,13 +1047,24 @@
 
   function renderCamResult(res) {
     state.camResult = res;
+    if (res.effective_sheet && Array.isArray(res.sheets)) {
+      drawSheets(res);
+      const { gap_mm, border_margin_mm } = res.effective_sheet;
+      el('nest-summary').hidden = false;
+      el('nest-summary').textContent = 'Tata letak CAM aktif. Celah ' + gap_mm + ' mm, margin ' + border_margin_mm + ' mm.';
+    }
+    state.camRevision = state.revision;
+    state.camJobId = res.__job_id || null;
+    state.camModelKey = state.modelKey;
+    state.camSource = 'panel';
     const blocked = hasSafetyError(res);
     el('preview-su-btn').disabled = blocked;
     el('save-gcode-btn').disabled = blocked;
-    el('export-dxf-btn').disabled = blocked || !hasDxf(res);
+    el('export-dxf-btn').disabled = !eligibleDxf();
     if (blocked) {
-      const messages = (res.safety_checks || []).filter(isSafetyError).map((c) => c.message || c.code || 'kesalahan keamanan');
-      setNotice(`Ekspor kode mesin ditahan: ${messages.slice(0, 2).join('; ')}. Perbaiki sebelum mengekspor.`, true);
+      const messages = Array.from(new Set((res.safety_checks || []).filter(isSafetyError).map((c) => c.message || c.code || 'kesalahan keamanan')));
+      const extra = Math.max(0, messages.length - 1);
+      setNotice(`Ekspor kode mesin ditahan: ${messages[0]}${extra ? `; ${extra} alasan lain` : ''}. Perbaiki sebelum mengekspor.`, true);
     }
 
     const sum = res.summary || {};
@@ -940,6 +1077,7 @@
 
     const list = el('safety-list');
     list.replaceChildren();
+    list.dataset.seen = '';
     if (!res.safety_checks || !res.safety_checks.length) {
       const li = document.createElement('li');
       li.className = 'ok';
@@ -947,12 +1085,16 @@
       list.appendChild(li);
     } else {
       res.safety_checks.forEach((c) => {
+        const key = `${c.level}|${c.code || ''}|${c.message || ''}`;
+        if (list.dataset.seen && list.dataset.seen.split('\n').includes(key)) return;
+        list.dataset.seen = `${list.dataset.seen || ''}${list.dataset.seen ? '\n' : ''}${key}`;
         const li = document.createElement('li');
         li.className = c.level === 'error' ? 'error' : 'warning';
         li.textContent = c.message;
         list.appendChild(li);
       });
     }
+    list.dataset.seen = '';
 
     const firstCode = res.gcode_sample || res.gcode_files?.[0]?.content || '';
     el('gcode-sample').textContent = firstCode.split('\n').slice(0, 45).join('\n') || 'Belum ada keluaran.';
@@ -966,6 +1108,11 @@
     state.nestResult = null;
     state.camResult = null;
     state.previewVisible = false;
+    state.nestModelKey = '';
+    state.camModelKey = '';
+    state.nestSource = '';
+    state.camSource = '';
+    drawSheets(null);
     el('nest-summary').hidden = true;
     el('nest-summary').textContent = '';
     el('cam-summary').textContent = 'Belum ada jalur potong yang dihitung.';
@@ -985,7 +1132,13 @@
   }
 
   async function scanParts(scope) {
+    if (state.camResult || state.nestResult) invalidateResults();
     const res = await callHost('scan_parts', { scope });
+    if (res.diagnostics?.some((item) => item.code !== "hidden_entity_skipped")) {
+      state.parts = [];
+      renderParts();
+      throw new Error(res.diagnostics.map((item) => item.message || item.code).join(' '));
+    }
     state.parts = res.parts || [];
     clearDerivedResults();
     if (res.model_title) {
@@ -997,13 +1150,24 @@
   }
 
   async function runNest() {
+    state.camRevision = null;
+    state.nestRevision = null;
+    if (!validQuantities()) throw new Error('Periksa jumlah setiap papan. Maksimal 500 papan per pekerjaan. Gunakan bilangan bulat 1–500.');
+    const revision = state.revision;
     const res = await runBackend('nest_and_dxf', {
       parts: state.parts,
       sheet: sheetConfig(),
-      corner_relief: cornerReliefConfig()
+      corner_relief: cornerReliefConfig(),
+      revision,
+      model_key: state.modelKey
     });
+    if (revision !== state.revision) return;
     state.nestResult = res;
-    el('export-dxf-btn').disabled = !hasDxf(res);
+    state.nestRevision = revision;
+    state.nestJobId = res.__job_id || null;
+    state.nestModelKey = state.modelKey;
+    state.nestSource = 'panel';
+    el('export-dxf-btn').disabled = !eligibleDxf();
     el('nest-summary').hidden = false;
     el('nest-summary').textContent = `${res.sheets.length} lembar · Efisiensi ${res.efficiency_pct}% · Sisa ${res.waste_pct}% · Coakan sudut ditambahkan: ${res.relief_points_added}`;
     drawSheets(res);
@@ -1016,7 +1180,11 @@
       setNotice('Pindai papan terlebih dahulu sebelum menghitung jalur potong.', true);
       return;
     }
+    state.camRevision = null;
+    state.nestRevision = null;
     const adv = advancedConfigs();
+    if (!validQuantities()) throw new Error('Periksa jumlah setiap papan. Maksimal 500 papan per pekerjaan. Gunakan bilangan bulat 1–500.');
+    const revision = state.revision;
     const res = await runBackend('generate_cam', {
       parts: state.parts,
       sheet: sheetConfig(),
@@ -1028,8 +1196,11 @@
       chamfer: adv.chamfer,
       double_sided: adv.double_sided,
       surface_3d: adv.surface_3d,
-      machine: el('machine-select').value
+      machine: el('machine-select').value,
+      revision,
+      model_key: state.modelKey
     });
+    if (revision !== state.revision) return;
     renderCamResult(res);
     switchView('output');
     if (!hasSafetyError(res)) {
@@ -1038,10 +1209,14 @@
   }
 
   async function saveTools() {
+    if (!state.panelReady) throw new Error('Tunggu pustaka selesai dimuat sebelum menyimpan.');
+    if (!state.tools.length) throw new Error('Pustaka harus memiliki minimal satu mata pisau.');
     const res = await callHost('save_tools', {
       tools: state.tools,
       material: el('material-select').value
     });
+    if ((res.tools && JSON.stringify(res.tools) !== JSON.stringify(state.tools)) ||
+        (res.material && res.material !== el('material-select').value)) invalidateResults();
     state.tools = res.tools || state.tools;
     state.material = res.material || state.material;
     el('material-select').value = state.material;
@@ -1050,16 +1225,21 @@
   }
 
   async function exportDxf() {
-    const res = await callHost('export_dxf');
+    if (!eligibleDxf()) throw new Error('DXF lama tidak lagi cocok dengan setelan. Hitung ulang penataan atau CAM.');
+    const useNest = !eligibleCam() && eligibleNest() && hasDxf(state.nestResult);
+    const res = await callHost('export_dxf', {
+      result_source: useNest ? 'nest' : 'cam', source: 'panel',
+      job_id: useNest ? state.nestJobId : state.camJobId
+    });
     if (!res.cancelled) setNotice(`Berkas DXF tersimpan: ${res.path}`, false);
   }
 
   async function exportGcode() {
-    if (hasSafetyError(state.camResult)) {
+    if (!eligibleCam() || hasSafetyError(state.camResult)) {
       setNotice('Ekspor kode mesin ditahan karena pemeriksaan keamanan bermasalah.', true);
       return;
     }
-    const res = await callHost('export_gcode');
+    const res = await callHost('export_gcode', { source: 'panel', job_id: state.camJobId });
     if (!res.cancelled && res.files) {
       setNotice(`${res.files.length} berkas kode mesin CNC berhasil disimpan.`, false);
     }
@@ -1079,19 +1259,16 @@
     const player = state.simPlayer;
 
     el('sim-play-btn').addEventListener('click', () => {
-      simPlayingLabel(!state.simPlaying);
-      try { player.togglePlay(); } catch (err) { simPlayingLabel(false); }
+      try { player.togglePlay(); } catch (err) { /* HUD remains the source of truth */ }
+      updateSimHud(player.getState());
     });
     el('sim-prev-btn').addEventListener('click', () => {
-      simPlayingLabel(false);
       try { player.stepPrev(); } catch (err) { /* ignore */ }
     });
     el('sim-next-btn').addEventListener('click', () => {
-      simPlayingLabel(false);
       try { player.stepNext(); } catch (err) { /* ignore */ }
     });
     el('sim-scrubber').addEventListener('input', (e) => {
-      simPlayingLabel(false);
       const pct = Number(e.target.value);
       el('sim-pct-label').textContent = `${pct}%`;
       el('hud-progress').textContent = `${pct}%`;
@@ -1105,12 +1282,10 @@
     });
     el('sim-op-select').addEventListener('change', (e) => {
       if (e.target.value) {
-        simPlayingLabel(false);
         try { player.jumpToOperation(e.target.value); } catch (err) { /* ignore */ }
       }
     });
     el('sim-collision-btn').addEventListener('click', () => {
-      simPlayingLabel(false);
       try { player.jumpToNextCollision(); } catch (err) { /* ignore */ }
     });
 
@@ -1174,7 +1349,7 @@
     el('calc-all-btn').addEventListener('click', () => runGuarded(runGenerateCam, 'Menghitung semua operasi…'));
     el('save-gcode-btn').addEventListener('click', () => runGuarded(exportGcode, 'Menyimpan kode mesin CNC…'));
     el('machine-select').addEventListener('change', () => {
-      if (state.parts.length && state.camResult) runGuarded(runGenerateCam, 'Menghitung ulang jalur potong…');
+      invalidateResults('Pengendali berubah. Hitung ulang jalur sebelum ekspor.');
     });
 
     el('mode-path-btn').addEventListener('click', () => {
@@ -1191,10 +1366,17 @@
 
     el('preview-su-btn').addEventListener('click', () => runGuarded(async () => {
       const nextVisible = !state.previewVisible;
-      await callHost('toggle_preview', {
-        visible: nextVisible
-      });
+      const revision = state.revision;
       state.previewVisible = nextVisible;
+      await callHost('toggle_preview', {
+        visible: nextVisible,
+        source: 'panel',
+        job_id: state.camJobId
+      });
+      if (revision !== state.revision) {
+        if (nextVisible) callHost('toggle_preview', { visible: false }).catch(() => {});
+        return;
+      }
       el('preview-su-btn').textContent = nextVisible ? 'Hapus pratinjau SketchUp' : 'Pratinjau di SketchUp';
       setNotice(nextVisible ? 'Pratinjau jalur pisau ditampilkan di SketchUp.' : 'Pratinjau jalur pisau dibersihkan.', false);
     }, 'Mengubah pratinjau di SketchUp…'));
@@ -1202,22 +1384,101 @@
     el('tool-form').addEventListener('submit', (e) => {
       e.preventDefault();
       const tool = toolFromForm();
+      if (tool.pass_depth_mm > Math.min(tool.diameter_mm * 1.5, tool.flute_length_mm)
+          || tool.plunge_rate_mm_min > Math.min(tool.feed_rate_mm_min, 3000)
+          || tool.feed_rate_mm_min > 10000 || tool.tip_radius_mm > tool.diameter_mm / 2) {
+        setNotice('Periksa kedalaman per lapis, radius ujung dan laju mata pisau.', true);
+        return;
+      }
       if (!tool.name) {
         setNotice('Isi nama mata pisau sebelum menerapkan.', true);
         return;
       }
       const idx = state.tools.findIndex((t) => t.id === tool.id);
+      const duplicateNumber = state.tools.find((t) => Number(t.number) === Number(tool.number) && t.id !== tool.id);
+      if (duplicateNumber) {
+        setNotice('Nomor T sudah dipakai oleh ' + duplicateNumber.name + '. Pilih nomor lain.', true);
+        return;
+      }
       if (idx >= 0) state.tools[idx] = tool;
       else {
-        if (state.tools.some((t) => Number(t.number) === Number(tool.number))) {
-          tool.number = clampedToolNumber();
-        }
         state.tools.push(tool);
       }
+      invalidateResults('Pustaka pisau berubah. Hitung ulang sebelum ekspor.');
       state.selectedToolId = tool.id;
       renderTools();
       updateToolPreview();
       setNotice(`Mata pisau "${tool.name}" diperbarui. Klik Simpan pustaka agar ikut tersimpan di model.`, false);
+    });
+
+    el('tool-catalog-import-btn').addEventListener('click', () => {
+      const id = el('tool-catalog-select').value;
+      const candidate = state.catalog.find((tool) => tool.id === id);
+      if (!candidate) return;
+      if (candidate.catalog_only || candidate.cam_supported === false) {
+        setNotice('Pisau ini hanya katalog dan belum dapat dipakai CAM.', true);
+        return;
+      }
+      if (state.tools.some((tool) => tool.id === candidate.id)) {
+        setNotice('Pisau tersebut sudah ada di pustaka aktif.', true);
+        return;
+      }
+      const number = clampedToolNumber();
+      if (number == null) {
+        setNotice('Pustaka penuh. Hapus satu mata pisau sebelum mengimpor.', true);
+        return;
+      }
+      const imported = Object.assign({}, candidate, { number });
+      delete imported.reference;
+      delete imported.settings_status;
+      delete imported.number_is_proposal;
+      delete imported.catalog_only;
+      delete imported.cam_supported;
+      state.tools.push(imported);
+      state.catalog = state.catalog.filter((tool) => tool.id !== imported.id);
+      state.selectedToolId = imported.id;
+      invalidateResults('Pustaka pisau berubah. Hitung ulang sebelum ekspor.');
+      renderTools();
+      fillToolForm(imported);
+      setNotice(`Pisau ${imported.name} ditambahkan sebagai T${number}. Parameter katalog belum diverifikasi. Cocokkan dengan alat fisik sebelum menyimpan.`, false);
+      renderToolCatalog();
+    });
+
+    el('tool-rows').addEventListener('click', (event) => {
+      const button = event.target.closest('[data-delete-tool]');
+      if (!button) return;
+      event.stopPropagation();
+      if (state.tools.length <= 1) {
+        setNotice('Pustaka harus memiliki minimal satu mata pisau.', true);
+        return;
+      }
+      const index = Number(button.dataset.deleteTool);
+      const removed = state.tools[index];
+      if (!removed) return;
+      state.tools.splice(index, 1);
+      if (state.selectedToolId === removed.id) resetToolForm();
+      invalidateResults('Pustaka pisau berubah. Hitung ulang sebelum ekspor.');
+      renderTools();
+      setNotice(`${removed.name} dihapus dari daftar aktif. Simpan pustaka untuk menyimpan perubahan ke model.`, false);
+    });
+
+    ['view-parts', 'view-ops25d', 'view-advanced'].forEach((viewId) => {
+      const root = el(viewId);
+      root.addEventListener('input', (event) => {
+        if (event.target.matches('input, select, textarea')) invalidateResults('Setelan berubah. Hitung ulang sebelum ekspor.');
+      });
+      root.addEventListener('change', (event) => {
+        if (event.target.matches('select')) invalidateResults('Setelan berubah. Hitung ulang sebelum ekspor.');
+      });
+    });
+    el('material-select').addEventListener('change', () => invalidateResults('Bahan berubah. Hitung ulang sebelum ekspor.'));
+    document.querySelectorAll('[role="tab"]').forEach((tab) => {
+      tab.addEventListener('click', () => {
+        if (tab.dataset.view !== 'output' && state.simPlayer && state.simPlaying) {
+          state.simPlayer.pause();
+          updateSimHud(state.simPlayer.getState());
+        }
+      });
     });
   }
 
@@ -1226,12 +1487,17 @@
     bindEvents();
     bindPreviewEvents();
     bindSimEvents();
+    el('save-tools-btn').disabled = true;
+    ['primary-action', 'scan-selection-btn', 'scan-model-btn', 'nest-btn', 'calc-25d-btn', 'calc-all-btn'].forEach((id) => { el(id).disabled = true; });
     syncCamMode();
     resetToolForm();
     el('sim-state-box').hidden = false;
     el('sim-state-box').textContent = 'Pindai papan, lalu hitung jalur potong untuk memulai simulasi 3D.';
     try {
       const ready = await callHost('panel_ready', {});
+      state.modelKey = ready.model_key || '';
+      state.panelReady = true;
+      el('save-tools-btn').disabled = false;
       if (ready.model_title) {
         el('model-label').textContent = ready.model_title;
         el('model-label').hidden = false;
@@ -1240,14 +1506,21 @@
         state.tools = ready.library.tools || [];
         state.materials = ready.library.materials || [];
         state.material = ready.library.material || 'softwood';
+        state.catalog = (ready.library.catalog || []).filter((tool) => tool && !state.tools.some((active) => active.id === tool.id));
         if (Array.prototype.some.call(el('material-select').options, (o) => o.value === state.material)) {
           el('material-select').value = state.material;
         }
         renderTools();
+        renderToolCatalog();
+        if (ready.library.tool_errors?.length) {
+          setNotice(ready.library.tool_errors.map((entry) => entry.message).join(' '), true);
+        }
         if (state.tools.length) fillToolForm(state.tools[0]);
       }
+      ['scan-selection-btn', 'scan-model-btn'].forEach((id) => { el(id).disabled = false; });
       updatePrimaryAction();
     } catch (err) {
+      state.panelReady = false;
       setNotice(err.message, true);
     }
   }

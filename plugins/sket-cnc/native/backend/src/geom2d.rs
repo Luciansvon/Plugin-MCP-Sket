@@ -39,7 +39,143 @@ pub fn clean_polygon(pts: &[[f64; 2]]) -> Vec<[f64; 2]> {
     if out.len() > 1 && dist(out[0], *out.last().unwrap()) <= EPS {
         out.pop();
     }
-    out
+    // Linear stack cleanup avoids quadratic behavior on dense jittered edges.
+    let mut compact: Vec<[f64; 2]> = Vec::with_capacity(out.len());
+    for p in out {
+        compact.push(p);
+        while compact.len() >= 3 {
+            let n = compact.len();
+            if nearly_collinear(compact[n - 3], compact[n - 2], compact[n - 1]) {
+                compact.remove(n - 2);
+            } else {
+                break;
+            }
+        }
+    }
+    while compact.len() >= 3 {
+        let n = compact.len();
+        if nearly_collinear(compact[n - 2], compact[n - 1], compact[0]) {
+            compact.pop();
+        } else if nearly_collinear(compact[n - 1], compact[0], compact[1]) {
+            compact.remove(0);
+        } else {
+            break;
+        }
+    }
+    compact
+}
+
+fn nearly_collinear(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> bool {
+    let ab = [b[0] - a[0], b[1] - a[1]];
+    let bc = [c[0] - b[0], c[1] - b[1]];
+    let scale = ab[0].hypot(ab[1]).max(bc[0].hypot(bc[1]));
+    let cross = ab[0] * bc[1] - ab[1] * bc[0];
+    let dot = ab[0] * bc[0] + ab[1] * bc[1];
+    scale > EPS && cross.abs() <= 1e-9 * scale * scale && dot >= -EPS * scale
+}
+
+/// Return false for malformed, degenerate, self-crossing, or over-budget rings.
+/// The x-sorted sweep prunes most segment pairs; a hard candidate budget keeps
+/// adversarial dense input bounded and fails closed.
+pub fn is_simple_polygon(pts: &[[f64; 2]]) -> bool {
+    const MAX_CANDIDATES: usize = 1_000_000;
+    let p = clean_polygon(pts);
+    let n = p.len();
+    if n < 3 || signed_area(&p).abs() <= EPS || p.iter().flatten().any(|v| !v.is_finite()) {
+        return false;
+    }
+    let mut edges: Vec<(usize, [f64; 2], [f64; 2], f64, f64, f64, f64)> = (0..n)
+        .map(|i| {
+            let a = p[i];
+            let b = p[(i + 1) % n];
+            (
+                i,
+                a,
+                b,
+                a[0].min(b[0]),
+                a[0].max(b[0]),
+                a[1].min(b[1]),
+                a[1].max(b[1]),
+            )
+        })
+        .collect();
+    edges.sort_by(|a, b| a.3.total_cmp(&b.3));
+    let mut active: Vec<(usize, [f64; 2], [f64; 2], f64, f64, f64, f64)> = Vec::new();
+    let mut checks = 0usize;
+    for edge in edges {
+        active.retain(|e| e.4 + EPS >= edge.3);
+        for other in &active {
+            if other.6 + EPS < edge.5 || edge.6 + EPS < other.5 {
+                continue;
+            }
+            let adjacent = other.0 + 1 == edge.0
+                || edge.0 + 1 == other.0
+                || (other.0 == 0 && edge.0 == n - 1)
+                || (edge.0 == 0 && other.0 == n - 1);
+            if adjacent {
+                // Adjacent edges may share only their common endpoint; a
+                // reversal/overlap is not a simple boundary.
+                let endpoints = [
+                    (other.1, edge.1),
+                    (other.1, edge.2),
+                    (other.2, edge.1),
+                    (other.2, edge.2),
+                ];
+                let Some((shared_a, shared_b)) =
+                    endpoints.into_iter().find(|(a, b)| dist(*a, *b) <= EPS)
+                else {
+                    return false;
+                };
+                let a = if dist(other.1, shared_a) <= EPS {
+                    other.2
+                } else {
+                    other.1
+                };
+                let b = if dist(edge.1, shared_b) <= EPS {
+                    edge.2
+                } else {
+                    edge.1
+                };
+                let va = [a[0] - shared_a[0], a[1] - shared_a[1]];
+                let vb = [b[0] - shared_b[0], b[1] - shared_b[1]];
+                let cross = va[0] * vb[1] - va[1] * vb[0];
+                let dot = va[0] * vb[0] + va[1] * vb[1];
+                if cross.abs() <= EPS * va[0].hypot(va[1]).max(vb[0].hypot(vb[1])) && dot > 0.0 {
+                    return false;
+                }
+                continue;
+            }
+            checks += 1;
+            if checks > MAX_CANDIDATES || segments_intersect(other.1, other.2, edge.1, edge.2) {
+                return false;
+            }
+        }
+        active.push(edge);
+    }
+    true
+}
+
+fn segments_intersect(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
+    let orient = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| {
+        (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    };
+    let on = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| {
+        r[0] >= p[0].min(q[0]) - EPS
+            && r[0] <= p[0].max(q[0]) + EPS
+            && r[1] >= p[1].min(q[1]) - EPS
+            && r[1] <= p[1].max(q[1]) + EPS
+    };
+    let o1 = orient(a, b, c);
+    let o2 = orient(a, b, d);
+    let o3 = orient(c, d, a);
+    let o4 = orient(c, d, b);
+    let t1 = EPS * dist(a, b).max(1.0);
+    let t2 = EPS * dist(c, d).max(1.0);
+    (o1 > t1 && o2 < -t1 || o1 < -t1 && o2 > t1) && (o3 > t2 && o4 < -t2 || o3 < -t2 && o4 > t2)
+        || o1.abs() <= t1 && on(a, b, c)
+        || o2.abs() <= t1 && on(a, b, d)
+        || o3.abs() <= t2 && on(c, d, a)
+        || o4.abs() <= t2 && on(c, d, b)
 }
 
 pub fn dist(a: [f64; 2], b: [f64; 2]) -> f64 {
@@ -76,7 +212,7 @@ pub fn rotate_poly_90_cw_shifted(pts: &[[f64; 2]]) -> Vec<[f64; 2]> {
 /// Fit a circle to a closed polygon (>= 12 vertices) like OpenCutList::CircleFinder.
 pub fn fit_circle(pts: &[[f64; 2]]) -> Option<CircleFit> {
     let cleaned = clean_polygon(pts);
-    if cleaned.len() < 12 {
+    if cleaned.len() < 12 || !is_simple_polygon(&cleaned) {
         return None;
     }
     let n = cleaned.len();
@@ -121,7 +257,7 @@ pub fn offset_polygon(pts: &[[f64; 2]], delta_mm: f64) -> Option<Vec<[f64; 2]>> 
     }
     let ccw = ensure_ccw(pts);
     let n = ccw.len();
-    if n < 3 {
+    if n < 3 || !is_simple_polygon(&ccw) {
         return None;
     }
     if delta_mm.abs() <= EPS {
@@ -160,6 +296,9 @@ pub fn offset_polygon(pts: &[[f64; 2]], delta_mm: f64) -> Option<Vec<[f64; 2]>> 
             let angle = (delta_mm * n1[1]).atan2(delta_mm * n1[0]);
             let turn = cross.atan2(dot);
             let steps = (turn.abs() / arc_step).ceil().max(1.0) as usize;
+            if out.len().saturating_add(steps + 1) > 100_000 {
+                return None;
+            }
             for step in 0..=steps {
                 let a = angle + turn * step as f64 / steps as f64;
                 out.push([curr[0] + radius * a.cos(), curr[1] + radius * a.sin()]);
@@ -197,13 +336,13 @@ pub fn offset_polygon(pts: &[[f64; 2]], delta_mm: f64) -> Option<Vec<[f64; 2]>> 
         }
     }
     let out = clean_polygon(&out);
-    if out.len() < 3 || signed_area(&out) <= 0.0 {
+    if out.len() < 3 || signed_area(&out) <= 0.0 || !is_simple_polygon(&out) {
         return None;
     }
     if delta_mm < 0.0 {
         // Inward offset collapsed if sign flipped or area shrank to tiny sliver
         let area = signed_area(&out);
-        if area <= 0.2 {
+        if area <= 0.2 || area >= signed_area(&ccw) - EPS {
             return None;
         }
         // Verify bounding box didn't invert wildly
@@ -256,12 +395,56 @@ mod audit_tests {
             ]
         );
     }
+
+    #[test]
+    fn simplicity_accepts_concave_and_rejects_bow_tie_and_hourglass() {
+        let concave = [[0.0, 0.0], [8.0, 0.0], [8.0, 8.0], [4.0, 4.0], [0.0, 8.0]];
+        let bow_tie = [[0.0, 0.0], [8.0, 8.0], [0.0, 8.0], [8.0, 0.0]];
+        let hourglass = [
+            [0.0, 0.0],
+            [8.0, 0.0],
+            [3.0, 4.0],
+            [8.0, 8.0],
+            [0.0, 8.0],
+            [5.0, 4.0],
+        ];
+        assert!(is_simple_polygon(&concave));
+        assert!(!is_simple_polygon(&bow_tie));
+        assert!(!is_simple_polygon(&hourglass));
+    }
+
+    #[test]
+    fn inward_offset_fails_closed_when_channel_collapses() {
+        let c_channel = [
+            [0.0, 0.0],
+            [30.0, 0.0],
+            [30.0, 30.0],
+            [0.0, 30.0],
+            [0.0, 20.0],
+            [20.0, 20.0],
+            [20.0, 10.0],
+            [0.0, 10.0],
+        ];
+        assert!(offset_polygon(&c_channel, -6.0).is_none());
+    }
+
+    #[test]
+    fn dense_simple_ring_stays_within_candidate_budget() {
+        let points: Vec<[f64; 2]> = (0..12_000)
+            .map(|i| {
+                let a = std::f64::consts::TAU * i as f64 / 12_000.0;
+                [100.0 * a.cos(), 100.0 * a.sin()]
+            })
+            .collect();
+        assert!(is_simple_polygon(&points));
+    }
 }
 
 /// Intersect an ascending sequence of rows with the polygon's active edges.
+#[cfg(test)]
 pub fn raster_x_intervals(poly: &[[f64; 2]], rows: &[f64]) -> Vec<Vec<(f64, f64)>> {
     const EDGE_EPS: f64 = 1e-9;
-    if poly.len() < 3 || poly.iter().flatten().any(|v| !v.is_finite()) {
+    if poly.len() < 3 || poly.iter().flatten().any(|v| !v.is_finite()) || !is_simple_polygon(poly) {
         return vec![Vec::new(); rows.len()];
     }
     let mut edges: Vec<_> = poly
@@ -297,4 +480,73 @@ pub fn raster_x_intervals(poly: &[[f64; 2]], rows: &[f64]) -> Vec<Vec<(f64, f64)
                 .collect()
         })
         .collect()
+}
+
+/// Slice an even-odd fill after removing the open radius-neighbourhood of
+/// every edge. Each capsule is a rectangle plus its two circular end caps.
+pub fn inset_spans<'a>(
+    rings: impl Iterator<Item = &'a [[f64; 2]]>,
+    y: f64,
+    r: f64,
+) -> Vec<(f64, f64)> {
+    let mut hits = Vec::new();
+    let mut blocked = Vec::new();
+    for ring in rings {
+        for (&a, &b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+            let dx = b[0] - a[0];
+            let dy = b[1] - a[1];
+            if (a[1] > y) != (b[1] > y) {
+                hits.push(a[0] + dx * (y - a[1]) / dy);
+            }
+            if y <= a[1].min(b[1]) - r || y >= a[1].max(b[1]) + r {
+                continue;
+            }
+            let len = dx.hypot(dy);
+            if len < 1e-10 {
+                continue;
+            }
+            let mut left = f64::INFINITY;
+            let mut right = f64::NEG_INFINITY;
+            for q in [a, b] {
+                let d2 = r * r - (y - q[1]).powi(2);
+                if d2 >= 0.0 {
+                    left = left.min(q[0] - d2.sqrt());
+                    right = right.max(q[0] + d2.sqrt());
+                }
+            }
+            for shift in [-r / len, r / len] {
+                let t = (y - a[1] - dx * shift) / dy;
+                if (0.0..=1.0).contains(&t) {
+                    let x = a[0] + t * dx - dy * shift;
+                    left = left.min(x);
+                    right = right.max(x);
+                }
+            }
+            if left < right {
+                blocked.push((left, right));
+            }
+        }
+    }
+    hits.sort_by(f64::total_cmp);
+    blocked.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut spans = Vec::new();
+    let mut k = 0;
+    for pair in hits.chunks_exact(2) {
+        let mut x = pair[0];
+        while k < blocked.len() && blocked[k].0 < pair[1] {
+            let (a, b) = blocked[k];
+            if a > x {
+                spans.push((x, a));
+            }
+            x = x.max(b);
+            if b >= pair[1] {
+                break;
+            }
+            k += 1;
+        }
+        if x < pair[1] {
+            spans.push((x, pair[1]));
+        }
+    }
+    spans
 }

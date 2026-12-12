@@ -116,12 +116,29 @@ module BimaPlugin_sket_cnc
     end
 
     def dispatch(model, action, data)
+      if data['model_key'] && data['model_key'] != model_key(model)
+        raise ArgumentError, 'Model SketchUp berubah. Muat ulang panel sebelum melanjutkan.' unless %w[panel_ready cnc_job_cancel].include?(action)
+      end
+      revision = data['revision']
+      if action != 'cnc_job_cancel' && revision.is_a?(Integer) && revision >= 0 && revision <= 2**53
+        revisions = (@panel_revisions ||= {})
+        key = model_key(model)
+        previous = revisions[key]
+        raise ArgumentError, 'Permintaan panel sudah usang. Muat ulang panel lalu coba lagi.' if action != 'panel_ready' && previous && revision < previous
+        revisions[key] = revision
+      end
+      if %w[scan_parts nest_and_dxf generate_cam].include?(action)
+        remember_cam(nil)
+        remember_nest(nil)
+      end
       case action
       when 'panel_ready'
         lib = ToolLibrary.load(model)
+        lib['catalog'] = optional_tool_catalog(lib['tools'])
         caps = Backend.capabilities
         {
           'model_title' => model ? ModelScanner.model_label(model) : nil,
+          'model_key' => model_key(model),
           'selection_count' => model&.selection ? model.selection.length : 0,
           'backend' => caps,
           'library' => lib
@@ -140,9 +157,10 @@ module BimaPlugin_sket_cnc
           'operation' => 'nest_and_dxf',
           'parts' => data.fetch('parts', []),
           'sheet' => data.fetch('sheet', {}),
-          'corner_relief' => data.fetch('corner_relief', {})
+          'corner_relief' => data.fetch('corner_relief', {}),
+          'revision' => data['revision'],
+          'model_key' => model_key(model)
         }
-        @last_nest = nil
         start_panel_job(model, cmd)
       when 'generate_cam'
         cmd = {
@@ -158,24 +176,39 @@ module BimaPlugin_sket_cnc
           'double_sided' => data['double_sided'],
           'surface_3d' => data['surface_3d'],
           'machine' => data.fetch('machine', 'grbl'),
-          'project_name' => model ? ModelScanner.model_label(model) : 'sket_cnc'
+          'project_name' => model ? ModelScanner.model_label(model) : 'sket_cnc',
+          'revision' => data['revision'],
+          'model_key' => model_key(model)
         }
-        @last_cam = nil
         start_panel_job(model, cmd)
       when 'cnc_job_status'
         panel_job_status(model, data.fetch('job_id'))
+      when 'cnc_job_cancel'
+        job_id = data.fetch('job_id')
+        raise ArgumentError, 'Job panel CNC tidak tersedia.' unless @panel_job && @panel_job[:id] == job_id
+
+        cancel_panel_job(job_id)
+        { 'state' => 'cancelled', 'job_id' => job_id }
       when 'cnc_job_chunk'
         panel_job_chunk(model, data.fetch('job_id'), data.fetch('index'))
       when 'toggle_preview'
         if data['visible'] == false
           ViewportPreview.clear(model, manage_operation: true)
         else
+          ensure_result_eligible!(:cam, model: model, revision: data['revision'], model_key: data['model_key'],
+                                  source_name: data['source'].to_s.empty? ? 'panel' : data['source'], job_id: data['job_id'])
           passes = @last_cam&.dig('toolpaths')
+          raise ArgumentError, 'Jalur potong CAM tidak tersedia untuk pratinjau.' unless passes.is_a?(Array) && !passes.empty?
+
           ViewportPreview.show(model, passes, manage_operation: true)
         end
       when 'export_dxf'
-        # Path dan konten dari HtmlDialog tidak dipercaya: pakai hasil hitungan.
-        dxf = @last_nest&.dig('dxf_content') || @last_cam&.dig('dxf_content')
+        source = data['result_source'].to_s == 'cam' ? :cam : :nest
+        ensure_result_eligible!(source, model: model, revision: data['revision'], model_key: data['model_key'],
+                                source_name: data['source'].to_s.empty? ? 'panel' : data['source'], job_id: data['job_id'])
+        reject_unsafe_cam!(@last_cam) if source == :cam
+        result = source == :nest ? @last_nest : @last_cam
+        dxf = result&.dig('dxf_content')
         raise ArgumentError, 'Tata papan terlebih dahulu sebelum menyimpan DXF.' if dxf.to_s.strip.empty?
 
         path = savepanel_path('Simpan Berkas DXF CNC', 'sket_cnc_lembaran.dxf')
@@ -183,6 +216,8 @@ module BimaPlugin_sket_cnc
 
         Exporter.export_dxf(path: path, dxf_content: dxf)
       when 'export_gcode'
+        ensure_result_eligible!(:cam, model: model, revision: data['revision'], model_key: data['model_key'],
+                                source_name: data['source'].to_s.empty? ? 'panel' : data['source'], job_id: data['job_id'])
         reject_unsafe_cam!(@last_cam)
         files = @last_cam&.dig('gcode_files')
         raise ArgumentError, 'Belum ada kode mesin CNC yang dihitung.' unless files.is_a?(Array) && !files.empty?
@@ -202,10 +237,31 @@ module BimaPlugin_sket_cnc
       "sket_cnc_panel:#{model.object_id}"
     end
 
+    def model_key(model)
+      model ? "model:#{model.object_id}" : 'model:none'
+    end
+
+    def optional_tool_catalog(active_tools)
+      path = File.join(__dir__, 'tool_catalog.json')
+      return [] unless File.file?(path)
+
+      active_ids = Array(active_tools).filter_map { |tool| tool['id'] if tool.is_a?(Hash) }
+      JSON.parse(File.read(path)).filter_map do |tool|
+        next unless tool.is_a?(Hash) && !active_ids.include?(tool['id'])
+
+        tool.merge('catalog_only' => tool['cam_supported'] == false || %w[o_flute dovetail bowl_tray].include?(tool['tool_type']))
+      end
+    rescue JSON::ParserError, SystemCallError
+      []
+    end
+
     def start_panel_job(model, command)
       owner = panel_owner(model)
-      status = Backend.start(owner, command)
-      @panel_job = { id: status.fetch('job_id'), owner: owner, operation: command.fetch('operation') }
+      cancel_panel_job
+      # UI bookkeeping is not part of the strict worker command schema.
+      status = Backend.start(owner, command.reject { |key, _| %w[revision model_key].include?(key) })
+      @panel_job = { id: status.fetch('job_id'), owner: owner, operation: command.fetch('operation'),
+                     model_key: command['model_key'] || model_key(model), revision: command['revision'] }
       status
     end
 
@@ -218,15 +274,33 @@ module BimaPlugin_sket_cnc
 
     def panel_job_status(model, id)
       job = find_panel_job(model, id)
+      unless panel_job_current?(job, model)
+        begin
+          Backend.cancel(job[:owner], job[:id]) unless job[:preview]
+        rescue Backend::Error
+          nil
+        end
+        return { 'job_id' => id, 'state' => 'cancelled', 'error' => { 'message' => 'Model atau setelan berubah saat hitungan berjalan.' } }
+      end
+
       unless job[:preview]
         status = Backend.status(job[:owner], id)
         return status unless status['state'] == 'succeeded'
 
+        unless panel_job_current?(job, model)
+          Backend.cancel(job[:owner], id)
+          return { 'job_id' => id, 'state' => 'cancelled', 'error' => { 'message' => 'Model atau setelan berubah saat hitungan berjalan.' } }
+        end
+
         result = status.fetch('result')
         if job[:operation] == 'generate_cam'
-          remember_cam(result)
+          current = job[:model_key] == model_key(model) &&
+                    (job[:revision].nil? || @panel_revisions&.fetch(job[:model_key], job[:revision]) == job[:revision])
+          remember_cam(result, model: model, revision: job[:revision], source: 'panel', job_id: id) if current
         else
-          remember_nest(result)
+          current = job[:model_key] == model_key(model) &&
+                    (job[:revision].nil? || @panel_revisions&.fetch(job[:model_key], job[:revision]) == job[:revision])
+          remember_nest(result, model: model, revision: job[:revision], source: 'panel', job_id: id) if current
         end
         preview = result.reject { |key| %w[dxf_content gcode_files sim_reports].include?(key) }
         preview['has_dxf'] = !result['dxf_content'].to_s.empty?
@@ -244,6 +318,7 @@ module BimaPlugin_sket_cnc
 
     def panel_job_chunk(model, id, index)
       job = find_panel_job(model, id)
+      raise ArgumentError, 'Hasil hitungan sudah usang karena model atau setelan berubah.' unless panel_job_current?(job, model)
       unless job[:preview] && index.is_a?(Integer) && index >= 0
         raise ArgumentError, 'Bagian hasil CNC tidak tersedia.'
       end
@@ -254,8 +329,17 @@ module BimaPlugin_sket_cnc
       { 'chunk' => chunk }
     end
 
-    def cancel_panel_job
+    def panel_job_current?(job, model)
+      return false unless job[:model_key] == model_key(model)
+      return true if job[:revision].nil?
+
+      @panel_revisions&.fetch(job[:model_key], job[:revision]) == job[:revision]
+    end
+
+    def cancel_panel_job(id = nil)
       job = @panel_job
+      return if id && (!job || job[:id] != id)
+
       @panel_job = nil
       Backend.cancel(job[:owner], job[:id]) if job && !job[:preview]
     rescue Backend::Error
@@ -270,12 +354,41 @@ module BimaPlugin_sket_cnc
       @last_cam
     end
 
-    def remember_nest(result)
+    def remember_nest(result, model: nil, revision: nil, source: 'mcp', job_id: nil)
       @last_nest = result
+      @nest_record = result && result_record(result, model: model, revision: revision, source: source, job_id: job_id)
     end
 
-    def remember_cam(result)
+    def remember_cam(result, model: nil, revision: nil, source: 'mcp', job_id: nil)
       @last_cam = result
+      @cam_record = result && result_record(result, model: model, revision: revision, source: source, job_id: job_id)
+    end
+
+    def result_record(result, model:, revision:, source:, job_id:)
+      { result: result, model_key: model_key(model), revision: revision, source: source.to_s,
+        job_id: job_id&.to_s, result_id: result['result_id'] }
+    end
+
+    def result_eligible?(kind, model:, revision:, source: 'panel', job_id: nil, result_id: nil, model_key: nil)
+      record = kind.to_sym == :nest ? @nest_record : @cam_record
+      return false unless record && record[:model_key] == self.model_key(model)
+      return false if model_key && model_key != record[:model_key]
+      return false unless record[:source] == source.to_s
+      return false unless record[:revision] == revision
+      return false if job_id && record[:job_id] != job_id.to_s
+      return false if record[:job_id] && record[:job_id] != job_id.to_s
+      return false if record[:result_id] && record[:result_id] != result_id
+      true
+    end
+
+    def ensure_result_eligible!(kind, model:, revision:, model_key:, source_name:, job_id:, result_id: nil)
+      if model_key.to_s != self.model_key(model)
+        raise ArgumentError, 'Model SketchUp berubah. Hitung ulang hasil sebelum ekspor.'
+      end
+      unless result_eligible?(kind, model: model, revision: revision, source: source_name, job_id: job_id,
+                              result_id: result_id, model_key: model_key)
+        raise ArgumentError, 'Hasil sudah berubah atau berasal dari hitungan lain. Hitung ulang sebelum ekspor.'
+      end
     end
 
     def validated_tools(value)

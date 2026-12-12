@@ -7,18 +7,28 @@ module BimaPlugin_sket_cnc
 
     module_function
 
+    def preview_groups(model)
+      model.entities.grep(Sketchup::Group).select { |group| group.get_attribute('sket_cnc', 'preview') == true }
+    end
+
     def clear(model, manage_operation: true)
       raise ArgumentError, 'Buka model SketchUp terlebih dahulu.' unless model
 
-      existing = model.entities.grep(Sketchup::Group).select { |g| g.name == GROUP_NAME }
+      existing = preview_groups(model)
+      tag = model.layers[TAG_NAME] if model.respond_to?(:layers) && model.layers.respond_to?(:[])
       return { 'removed' => 0 } if existing.empty?
 
-      model.start_operation('Sket CNC: Hapus Pratinjau Jalur', true) if manage_operation
+      started = false
+      if manage_operation
+        model.start_operation('Sket CNC: Hapus Pratinjau Jalur', true)
+        started = true
+      end
       existing.each { |g| g.erase! if g.valid? }
-      model.commit_operation if manage_operation
-      { 'removed' => existing.length }
+      tag.visible = false if tag && tag.respond_to?(:visible=)
+      model.commit_operation if started
+      { 'removed' => existing.length, 'layer_hidden' => !!tag }
     rescue StandardError
-      model.abort_operation if manage_operation && model.respond_to?(:abort_operation)
+      model.abort_operation if started && model.respond_to?(:abort_operation)
       raise
     end
 
@@ -26,31 +36,68 @@ module BimaPlugin_sket_cnc
       raise ArgumentError, 'Buka model SketchUp terlebih dahulu.' unless model
       raise ArgumentError, 'Hitung jalur potong terlebih dahulu sebelum menampilkan pratinjau.' unless toolpaths.is_a?(Array) && !toolpaths.empty?
 
-      model.start_operation('Sket CNC: Pratinjau Jalur Pisau', true) if manage_operation
-      model.entities.grep(Sketchup::Group).select { |g| g.name == GROUP_NAME }.each { |g| g.erase! if g.valid? }
+      started = false
+      if manage_operation
+        model.start_operation('Sket CNC: Pratinjau Jalur Pisau', true)
+        started = true
+      end
+      preview_groups(model).each { |g| g.erase! if g.valid? }
 
       tag = model.layers.add(TAG_NAME)
+      tag.visible = true if tag.respond_to?(:visible=)
       group = model.entities.add_group
       group.name = GROUP_NAME
+      group.set_attribute('sket_cnc', 'preview', true)
       group.layer = tag
 
       ents = group.entities
       drawn_segments = 0
-      # Place preview above or beside active model cleanly in mm
+      skipped_segments = 0
+      layout = sheet_layout(toolpaths)
+      # Space each actual sheet and its top/bottom passes by its own width.
       toolpaths.each do |pass|
-        next unless pass.is_a?(Hash)
+        unless pass.is_a?(Hash)
+          skipped_segments += 1
+          next
+        end
 
-        side_offset_x = pass['side'] == 'bottom' ? 1400.0 : 0.0
-        sheet_offset_x = pass['sheet_index'].to_i * 1350.0 + side_offset_x
+        sheet_index = valid_sheet_index(pass['sheet_index'])
+        unless sheet_index
+          skipped_segments += Array(pass['segments']).length
+          next
+        end
+        offsets = layout.fetch(sheet_index)
+        side_offset_x = pass['side'] == 'bottom' ? offsets[:width] + 50.0 : 0.0
+        sheet_offset_x = offsets[:base] + side_offset_x - offsets[:min_x]
         segments = pass['segments'] || []
-        segments.each do |seg|
+        unless segments.is_a?(Array)
+          skipped_segments += 1
+          next
+        end
+        segments.each_with_index do |seg, segment_index|
+          if drawn_segments >= 25_000
+            skipped_segments += segments.length - segment_index
+            break
+          end
+          unless seg.is_a?(Hash)
+            skipped_segments += 1
+            next
+          end
           p0 = seg['from']
           p1 = seg['to']
-          next unless p0.is_a?(Array) && p1.is_a?(Array) && p0.length == 3 && p1.length == 3
+          unless valid_point?(p0) && valid_point?(p1)
+            skipped_segments += 1
+            next
+          end
+          p0 = p0.map { |value| Float(value) }
+          p1 = p1.map { |value| Float(value) }
 
-          pt0 = Geom::Point3d.new((p0[0].to_f + sheet_offset_x).mm, p0[1].to_f.mm, p0[2].to_f.mm)
-          pt1 = Geom::Point3d.new((p1[0].to_f + sheet_offset_x).mm, p1[1].to_f.mm, p1[2].to_f.mm)
-          next if pt0.distance(pt1) <= 1e-4
+          pt0 = Geom::Point3d.new((p0[0] + sheet_offset_x).mm, p0[1].mm, p0[2].mm)
+          pt1 = Geom::Point3d.new((p1[0] + sheet_offset_x).mm, p1[1].mm, p1[2].mm)
+          if pt0.distance(pt1) <= 1e-4
+            skipped_segments += 1
+            next
+          end
 
           if seg['move_kind'] == 'rapid'
             ents.add_cline(pt0, pt1)
@@ -58,16 +105,66 @@ module BimaPlugin_sket_cnc
             ents.add_line(pt0, pt1)
           end
           drawn_segments += 1
-          break if drawn_segments >= 25_000
         end
-        break if drawn_segments >= 25_000
       end
 
-      model.commit_operation if manage_operation
-      { 'visible' => true, 'segments_drawn' => drawn_segments, 'group_name' => GROUP_NAME }
+      model.commit_operation if started
+      { 'visible' => true, 'segments_drawn' => drawn_segments, 'segments_skipped' => skipped_segments,
+        'simplified' => skipped_segments.positive?, 'group_name' => GROUP_NAME }
     rescue StandardError
-      model.abort_operation if manage_operation && model.respond_to?(:abort_operation)
+      model.abort_operation if started && model.respond_to?(:abort_operation)
       raise
+    end
+
+    def valid_point?(point)
+      point.is_a?(Array) && point.length == 3 && point.all? do |value|
+        number = Float(value)
+        number.finite? && number.abs <= 1_000_000.0
+      rescue ArgumentError, TypeError
+        false
+      end
+    end
+
+    def valid_sheet_index(value)
+      index = Integer(value)
+      return nil if value.respond_to?(:to_f) && value.to_f != index.to_f
+
+      index if index >= 0 && index <= 10_000
+    rescue ArgumentError, TypeError
+      nil
+    end
+
+    def sheet_layout(toolpaths)
+      sheets = {}
+      toolpaths.each do |pass|
+        next unless pass.is_a?(Hash)
+        index = valid_sheet_index(pass['sheet_index'])
+        next unless index
+
+        paths = Array(pass['segments']).select do |segment|
+          segment.is_a?(Hash) && valid_point?(segment['from']) && valid_point?(segment['to'])
+        end
+        xs = paths.flat_map { |segment| [segment['from'][0], segment['to'][0]].map { |n| Float(n) } }
+        supplied = pass['sheet_width_mm']
+        width = begin
+          number = Float(supplied)
+          number if number.finite? && number.positive? && number <= 1_000_000.0
+        rescue ArgumentError, TypeError
+          nil
+        end
+        width ||= xs.empty? ? 0.0 : xs.max - xs.min
+        min_x = xs.empty? ? 0.0 : xs.min
+        current = sheets[index] ||= { width: 0.0, min_x: min_x }
+        current[:width] = [current[:width], width].max
+        current[:min_x] = [current[:min_x], min_x].min
+      end
+
+      base = 0.0
+      sheets.keys.sort.each do |index|
+        sheets[index][:base] = base
+        base += sheets[index][:width] * 2.0 + 100.0
+      end
+      sheets
     end
   end
 end

@@ -1,6 +1,11 @@
 use crate::sim_engine::SimReport;
 use serde::{Deserialize, Serialize};
 
+fn normalized_enum<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let raw = String::deserialize(deserializer)?;
+    Ok(raw.trim().to_ascii_lowercase())
+}
+
 pub const SCHEMA_VERSION: u32 = 1;
 pub const MAX_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_POINTS: usize = 100_000;
@@ -37,7 +42,7 @@ pub enum Command {
         corner_relief: CornerReliefConfig,
         #[serde(default)]
         tools: Vec<ToolSpec>,
-        #[serde(default = "default_material")]
+        #[serde(default = "default_material", deserialize_with = "normalized_enum")]
         material: String,
         #[serde(default)]
         ops_25d: Ops25dConfig,
@@ -71,9 +76,9 @@ pub struct PartSpec {
     #[serde(default = "default_qty")]
     pub qty: usize,
     pub thickness_mm: f64,
-    #[serde(default = "default_grain")]
+    #[serde(default = "default_grain", deserialize_with = "normalized_enum")]
     pub grain: String,
-    #[serde(default = "default_side")]
+    #[serde(default = "default_side", deserialize_with = "normalized_enum")]
     pub side: String,
     pub outline: Vec<[f64; 2]>,
     #[serde(default)]
@@ -104,7 +109,7 @@ fn default_side() -> String {
 pub struct PocketFeature {
     pub points: Vec<[f64; 2]>,
     pub depth_mm: f64,
-    #[serde(default = "default_side")]
+    #[serde(default = "default_side", deserialize_with = "normalized_enum")]
     pub side: String,
     #[serde(default)]
     pub kind: String,
@@ -115,7 +120,7 @@ pub struct DrillFeature {
     pub center: [f64; 2],
     pub diameter_mm: f64,
     pub depth_mm: f64,
-    #[serde(default = "default_side")]
+    #[serde(default = "default_side", deserialize_with = "normalized_enum")]
     pub side: String,
 }
 
@@ -157,7 +162,7 @@ impl Default for SheetConfig {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct CornerReliefConfig {
-    #[serde(default = "default_relief_mode")]
+    #[serde(default = "default_relief_mode", deserialize_with = "normalized_enum")]
     pub mode: String,
     #[serde(default = "default_relief_dia")]
     pub tool_diameter_mm: f64,
@@ -190,7 +195,6 @@ pub struct ToolSpec {
     pub diameter_mm: f64,
     #[serde(default = "default_flutes")]
     pub flutes: u32,
-    #[serde(default = "default_v_angle")]
     pub v_angle_deg: f64,
     pub pass_depth_mm: f64,
     #[serde(default = "default_stepover")]
@@ -219,8 +223,8 @@ struct ToolSpecWire {
     diameter_mm: f64,
     #[serde(default = "default_flutes")]
     flutes: u32,
-    #[serde(default = "default_v_angle")]
-    v_angle_deg: f64,
+    #[serde(default)]
+    v_angle_deg: Option<f64>,
     pass_depth_mm: f64,
     #[serde(default = "default_stepover")]
     stepover_pct: f64,
@@ -240,6 +244,11 @@ struct ToolSpecWire {
 impl From<ToolSpecWire> for ToolSpec {
     fn from(w: ToolSpecWire) -> Self {
         let d = w.diameter_mm;
+        let angle = w.v_angle_deg.unwrap_or(match w.tool_type.as_str() {
+            "tapered_ball" => 5.26,
+            "v_bit" => 90.0,
+            _ => 0.0,
+        });
         Self {
             id: w.id,
             number: w.number,
@@ -247,7 +256,7 @@ impl From<ToolSpecWire> for ToolSpec {
             tool_type: w.tool_type,
             diameter_mm: d,
             flutes: w.flutes,
-            v_angle_deg: w.v_angle_deg,
+            v_angle_deg: angle,
             pass_depth_mm: w.pass_depth_mm,
             stepover_pct: w.stepover_pct,
             feed_rate_mm_min: w.feed_rate_mm_min,
@@ -265,9 +274,6 @@ impl From<ToolSpecWire> for ToolSpec {
 
 fn default_flutes() -> u32 {
     2
-}
-fn default_v_angle() -> f64 {
-    90.0
 }
 fn default_stepover() -> f64 {
     40.0
@@ -298,11 +304,14 @@ pub struct MaterialPreset {
 pub struct Ops25dConfig {
     #[serde(default = "default_profile_tool")]
     pub profile_tool_id: String,
-    #[serde(default = "default_cut_side")]
+    #[serde(default = "default_cut_side", deserialize_with = "normalized_enum")]
     pub profile_cut_side: String, // outside | inside | on
-    #[serde(default = "default_pocket_strategy")]
+    #[serde(
+        default = "default_pocket_strategy",
+        deserialize_with = "normalized_enum"
+    )]
     pub pocket_strategy: String, // offset | raster
-    #[serde(default = "default_drill_mode")]
+    #[serde(default = "default_drill_mode", deserialize_with = "normalized_enum")]
     pub drill_mode: String, // peck | helical
     #[serde(default = "default_peck_step")]
     pub peck_step_mm: f64,
@@ -407,7 +416,7 @@ fn default_chamfer_w() -> f64 {
 pub struct DoubleSidedConfig {
     #[serde(default)]
     pub enabled: bool,
-    #[serde(default = "default_flip_axis")]
+    #[serde(default = "default_flip_axis", deserialize_with = "normalized_enum")]
     pub flip_axis: String, // x | y
     #[serde(default = "default_pin_dia")]
     pub pin_diameter_mm: f64,
@@ -564,6 +573,7 @@ pub struct SimulationGrid {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct RegistrationPin {
+    pub sheet_index: usize,
     pub index: usize,
     pub top_xy_mm: [f64; 2],
     pub bottom_xy_mm: [f64; 2],
@@ -589,6 +599,7 @@ pub struct GenerateCamResult {
     pub summary: CamSummary,
     pub simulation: SimulationGrid,
     pub registration_pins: Vec<RegistrationPin>,
+    pub effective_sheet: SheetConfig,
     pub gcode_files: Vec<GcodeOutput>,
     pub dxf_content: String,
     #[serde(default)]
