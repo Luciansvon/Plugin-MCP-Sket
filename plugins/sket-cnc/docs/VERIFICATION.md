@@ -11,12 +11,14 @@ Paket Windows x64 sudah lolos pengujian lokal untuk instalasi uji. Rilis produks
 | Unit test Rust `--release --locked` | 57 lulus, 0 gagal |
 | Ruby pada salinan instalasi dengan worker Windows | 31 tes, 203 asersi, 0 gagal, 0 dilewati. Roundtrip worker sinkron serta CAM panel asinkron dengan transfer bertahap lulus. |
 | Panel Chromium | 1040×720 dan 420×520 lulus. Rust/JS diuji terhadap geometri 11 profil mata pisau. WebGL memakai rumus kernel yang sama. |
-| Smoke biner rilis | 10 skenario dari audit dibuat ulang dengan data sintetis. T7 memeriksa dua dialek, Mach3 dan LinuxCNC. T8 membuktikan kuantitas nol ditolak. |
+| Smoke biner rilis | 10 skenario audit dibuat ulang dengan data sintetis. T5 juga menguji stok 12 mm. T7 memeriksa Mach3 dan LinuxCNC. T8 menolak kuantitas nol serta kedalaman potong dan laju ekstrem sebelum ekspor. |
 | Paket dan audit repositori | 6 tes packaging lulus. Dua build RBZ menghasilkan hash yang sama dengan 21 anggota terverifikasi. Audit bersama B.I.M.A-DEV-INFRA pada pin `07ab3086` menghasilkan 0 temuan. |
 
 Bukti lokal berada di `plugins/sket-cnc/artifacts/pr30-smoke/`. Log utama adalah `rust-release.log`, `ruby-installed.log`, `production.log`, `rbz-build.log`, dan `dev-infra/combined/result.json`.
 
-Percobaan awal pipeline offline monorepo mencatat kegagalan tes *buckling* StressTest. Tes yang sama lulus saat dijalankan sendiri. Log ada di `ecosystem-offline.log` dan `ecosystem-stress-recheck.log`. Pengujian Sket CNC dan pemasangan 21 berkas ke direktori uji lulus secara terpisah.
+Percobaan awal pipeline offline mencatat satu kegagalan tes *buckling* StressTest. Tes yang sama lulus saat dijalankan sendiri, lalu seluruh 31 tes StressTest lulus saat pipeline diulang dengan `RUST_TEST_THREADS=1`. Log pengulangan ada di `ecosystem-final.log`. Uji browser opsional Joinery dilewati karena Node Playwright tidak tersedia.
+
+Sesi pengulangan terhenti saat build RBZ Ecodraft. Build dilanjutkan dari Ecodraft dengan skrip yang sama dan pemasangan 9 komponen berhasil di folder uji sementara. Bukti `ECOSYSTEM_INSTALL_VERIFIED_OK` ada di `ecosystem-final-resume.log`. RBZ Sket CNC dari pipeline memiliki SHA-256 yang sama dengan paket uji `sket_cnc-0.1.0-audit-windows-x64.rbz`.
 
 Pada fixture T1, jarak antarjalur tengah pahat D6 minimal 6,5 mm dan sisi luar pisau tetap berada di dalam lembar. Untuk menjaga jarak tersebut, CAM dapat memakai celah dan margin efektif lebih besar sesuai diameter pisau. T4 menghasilkan dua program untuk dua lembar. T5 memakai flip `Y`, mengerjakan lubang tembus di sisi atas, lalu menyelesaikan potong keliling di sisi bawah. T9 menghasilkan 10 program unik untuk 100 part pada 10 lembar. T10 menghasilkan lintasan kasar dan perapian dari 9.800 segitiga.
 
