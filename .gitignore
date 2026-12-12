@@ -1,4 +1,5 @@
 /.artifacts/
+/.worktrees/
 /dist/
 /server/.venv/
 __pycache__/
