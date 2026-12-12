@@ -383,8 +383,14 @@ pub fn effective_tool(tools: &[ToolSpec], tool_id: &str, material_id: &str) -> T
         "drill" => 1200,
         _ => 3000,
     };
+    let mut pass_depth_mm = (base.pass_depth_mm * mat.pass_depth_multiplier).max(0.4);
+    if mat.id == "plywood_hpl" && matches!(base.tool_type.as_str(), "compression" | "down_cut") {
+        // The up-cut flutes start 5-7 mm above the tip; a shallow first pass
+        // tears the HPL laminate instead of cutting it.
+        pass_depth_mm = pass_depth_mm.max(7.0);
+    }
     ToolSpec {
-        pass_depth_mm: (base.pass_depth_mm * mat.pass_depth_multiplier).max(0.4),
+        pass_depth_mm,
         feed_rate_mm_min: (base.feed_rate_mm_min * mat.feed_multiplier).max(150.0),
         plunge_rate_mm_min: (base.plunge_rate_mm_min * mat.feed_multiplier).max(80.0),
         spindle_rpm: ((base.spindle_rpm as f64) * mat.rpm_multiplier)
@@ -456,7 +462,9 @@ pub fn build_profile_segments(
     let tabs_on = tab_count > 0 && gap > 0.0 && tab_h > 0.05 && perim > gap * 2.0;
 
     let tab_intervals: Vec<(f64, f64)> = if tabs_on {
-        let count = tab_count.min(512);
+        let count = tab_count
+            .min(512)
+            .min(((0.45 * perim / gap).floor().max(1.0)) as usize);
         let step = perim / (count as f64);
         let mut raw: Vec<(f64, f64)> = (0..count)
             .map(|k| {
@@ -489,9 +497,10 @@ pub fn build_profile_segments(
     });
 
     let mut prev_z: f64 = 0.5;
-    for (p_idx, &z_target) in passes.iter().enumerate() {
-        let is_final = p_idx + 1 == passes.len();
-        let intervals: &[(f64, f64)] = if is_final {
+    for &z_target in &passes {
+        // Any pass deeper than the tab height must keep the bridges standing;
+        // cutting them on the penultimate pass leaves the part loose.
+        let intervals: &[(f64, f64)] = if z_target < tab_z - 1e-6 {
             tab_intervals.as_slice()
         } else {
             &[]
@@ -504,14 +513,25 @@ pub fn build_profile_segments(
         let e0_len = edge_lens[0].max(1e-3);
         let p1 = closed_poly[1];
         if ramp_len > 1.0 && e0_len > 2.0 {
-            let ramp_frac = (ramp_len / e0_len).clamp(0.15, 0.85);
+            // dz / dxy must stay under tan(10 deg); the plunge speed is the
+            // feed projected onto Z, so the feed is capped as well.
+            let dz = (prev_z.min(1.5) - z_target).max(0.0);
+            let needed = dz / 10.0_f64.to_radians().tan();
+            let ramp_frac = (needed.max(ramp_len) / e0_len).clamp(0.0, 1.0);
             let rx = start[0] + (p1[0] - start[0]) * ramp_frac;
             let ry = start[1] + (p1[1] - start[1]) * ramp_frac;
+            let dxy = (ramp_frac * e0_len).max(1e-3);
+            let angle = dz.atan2(dxy);
+            let feed_cap = tool.plunge_rate_mm_min / angle.sin().max(1e-3);
+            let ramp_feed = tool
+                .feed_rate_mm_min
+                .min(feed_cap)
+                .max(tool.plunge_rate_mm_min);
             segs.push(ToolpathSegment {
                 from: [start[0], start[1], prev_z.min(1.5)],
                 to: [rx, ry, z_target],
                 move_kind: "ramp".to_string(),
-                feed_mm_min: tool.plunge_rate_mm_min.max(tool.feed_rate_mm_min * 0.6),
+                feed_mm_min: ramp_feed,
             });
             cur_pt = [rx, ry];
             s_cursor = ramp_frac * e0_len;
@@ -753,19 +773,20 @@ pub fn build_drill_segments(
     safe_z: f64,
 ) -> Vec<ToolpathSegment> {
     let mut segs = Vec::new();
-    let effective_mode = if hole_dia > tool.diameter_mm + 0.6 && mode == "helical" {
-        "helical"
-    } else if hole_dia > tool.diameter_mm + 0.6 && tool.tool_type != "drill" {
+    let can_orbit = hole_dia > tool.diameter_mm + 0.6 && tool.tool_type != "drill";
+    let effective_mode = if mode == "helical" && can_orbit {
         "helical"
     } else {
         "peck"
     };
 
     if effective_mode == "helical" {
-        let orbit_r = ((hole_dia - tool.diameter_mm) * 0.5).max(0.2);
+        let steps_per_turn = 32usize;
+        // Polygon vertices must lie on the hole wall, not inside it.
+        let orbit_r = (((hole_dia - tool.diameter_mm) * 0.5).max(0.2))
+            / (std::f64::consts::PI / steps_per_turn as f64).cos();
         let turns = ((depth_mm.max(0.1) / tool.pass_depth_mm.max(0.5)).ceil().max(1.0) as usize)
             .clamp(1, 1024);
-        let steps_per_turn = 16usize;
         let total_steps = (turns * steps_per_turn).min(16_384);
         let sx = center[0] + orbit_r;
         let sy = center[1];
@@ -1127,6 +1148,13 @@ mod tool_library_tests {
     }
 
     #[test]
+    fn plywood_hpl_compression_pass_clears_upcut_zone() {
+        let tools = default_tools();
+        let e = super::effective_tool(&tools, "comp_6", "plywood_hpl");
+        assert!(e.pass_depth_mm >= 7.0, "pass primera {}", e.pass_depth_mm);
+    }
+
+    #[test]
     fn forstner_and_drill_rpm_stay_within_safe_surface_speed() {
         let tools = default_tools();
         let f35 = tools.iter().find(|t| t.id == "forstner_35").unwrap();
@@ -1199,6 +1227,44 @@ mod tab_tests {
 
     fn rect() -> Vec<[f64; 2]> {
         vec![[0.0, 0.0], [600.0, 0.0], [600.0, 400.0], [0.0, 400.0]]
+    }
+
+    #[test]
+    fn ramp_angle_and_plunge_speed_are_shop_safe() {
+        let t = tool();
+        let segs = build_profile_segments(&rect(), 11.3, &t, 5.0, 12.0, 0, 0.0, 0.0, 0.0);
+        let ramp = segs.iter().find(|s| s.move_kind == "ramp").expect("ramp ada");
+        let dz = (ramp.to[2] - ramp.from[2]).abs();
+        let dxy = ((ramp.to[0] - ramp.from[0]).powi(2) + (ramp.to[1] - ramp.from[1]).powi(2)).sqrt();
+        let angle = dz.atan2(dxy).to_degrees();
+        assert!(angle <= 10.5, "sudut ramp {angle}");
+        let len = (dz * dz + dxy * dxy).sqrt();
+        let vz = ramp.feed_mm_min * dz / len;
+        assert!(vz <= t.plunge_rate_mm_min + 1e-6, "Vz {vz}");
+    }
+
+    #[test]
+    fn tabs_survive_deeper_intermediate_passes() {
+        let t = tool();
+        let segs = build_profile_segments(&rect(), 18.0, &t, 5.0, 0.0, 4, 10.0, 2.5, 0.3);
+        let tabs = segs.iter().filter(|s| s.move_kind == "tab").count();
+        let passes = z_passes(18.0, t.pass_depth_mm).len();
+        assert!(
+            tabs >= (passes - 1) * 2,
+            "tab hanya {tabs} untuk {passes} pass"
+        );
+    }
+
+    #[test]
+    fn drill_tool_never_orbits_helically() {
+        let t = default_tools()[6].clone();
+        assert_eq!(t.tool_type, "drill");
+        let segs = build_drill_segments([100.0, 100.0], 6.9, 12.0, &t, "helical", 3.0, 5.0);
+        assert!(
+            segs.iter().all(|s| (s.from[0] - s.to[0]).abs() < 1e-6
+                && (s.from[1] - s.to[1]).abs() < 1e-6),
+            "bor melakukan gerakan heliks"
+        );
     }
 
     #[test]
