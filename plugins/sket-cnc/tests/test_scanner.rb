@@ -143,4 +143,28 @@ class ScannerRegressionTest < Minitest::Test
     assert_equal 1, BimaPlugin_sket_cnc::ViewportPreview.clear(model).fetch('removed')
     assert_equal [:start, :commit], model.operations.last(2).map(&:first)
   end
+
+  def test_diagnostic_includes_size_mm_when_bounds_are_available
+    bounds_class = Struct.new(:width, :depth, :height)
+    group = Sketchup::Group.new('Group#11')
+    group.define_singleton_method(:bounds) { bounds_class.new(13.0 / 25.4, 2.0 / 25.4, 13.0 / 25.4) }
+
+    entry = BimaPlugin_sket_cnc::ModelScanner.diagnostic(group, 'scan_failed', 'Lebih dari satu kontur luar pada papan.')
+    assert_equal 'Group#11', entry.fetch('entity')
+    assert_equal 'scan_failed', entry.fetch('code')
+    assert_equal [13.0, 13.0, 2.0], entry.fetch('size_mm')
+
+    plain = Sketchup::Group.new('TanpaBounds')
+    plain_entry = BimaPlugin_sket_cnc::ModelScanner.diagnostic(plain, 'no_board_geometry', 'Kosong')
+    assert_equal 'TanpaBounds', plain_entry.fetch('entity')
+    refute plain_entry.key?('size_mm')
+
+    zero_group = Sketchup::Group.new('Nol')
+    zero_group.define_singleton_method(:bounds) { bounds_class.new(0.0, 1.0, 1.0) }
+    refute BimaPlugin_sket_cnc::ModelScanner.diagnostic(zero_group, 'scan_failed', 'Err').key?('size_mm')
+
+    nan_group = Sketchup::Group.new('NaN')
+    nan_group.define_singleton_method(:bounds) { bounds_class.new(Float::NAN, 1.0, 1.0) }
+    refute BimaPlugin_sket_cnc::ModelScanner.diagnostic(nan_group, 'scan_failed', 'Err').key?('size_mm')
+  end
 end

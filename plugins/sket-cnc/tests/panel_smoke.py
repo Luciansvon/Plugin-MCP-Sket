@@ -800,6 +800,117 @@ def exercise_review(browser, output, width, height):
     print("CAM_REVIEW_OK", width, height)
 
 
+def exercise_scan_and_sheet_switcher(browser, output: Path, width: int, height: int) -> None:
+    """Verify clear non-board scan warnings, explicit skip, and Tab 1 multi-sheet switcher."""
+    page = browser.new_page(viewport={"width": width, "height": height}, reduced_motion="reduce")
+    errors = []
+    console_errors = []
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+    page.add_init_script(HOST_SCRIPT)
+    page.goto(PANEL.as_uri())
+    page.wait_for_function("() => window.cncRequests.some((r) => r.action === 'panel_ready')")
+    reply(page, result={"model_title": "dump-idea", "model_key": "model:dump", "library": {"tools": FIXTURE_TOOLS, "catalog": [], "materials": [], "material": "plywood_hpl"}})
+
+    # Scenario 1: 1 valid board + 3 identical Group#11 failures + 1 XSS entity diagnostic.
+    page.locator("#scan-selection-btn").click()
+    xss_name = '"><img src=x onerror="window.__scanXss=1">'
+    reply(page, result={
+        "model_title": "dump-idea",
+        "part_count": 1,
+        "parts": FIXTURE_PARTS,
+        "diagnostics": [
+            {"entity": "Group#11", "code": "scan_failed", "message": "Lebih dari satu kontur luar pada papan.", "size_mm": [13.0, 13.0, 2.0]},
+            {"entity": "Group#11", "code": "scan_failed", "message": "Lebih dari satu kontur luar pada papan.", "size_mm": [13.0, 13.0, 2.0]},
+            {"entity": "Group#11", "code": "scan_failed", "message": "Lebih dari satu kontur luar pada papan.", "size_mm": [13.0, 13.0, 2.0]},
+            {"entity": xss_name, "code": "no_board_geometry", "message": "Komponen tidak memiliki bidang papan yang dapat dipindai."},
+        ],
+    })
+    expect(page.locator("#part-rows tr")).to_have_count(0)
+    expect(page.locator("#part-count-badge")).to_have_text("0 papan")
+    expect(page.locator("#scan-warning")).to_be_visible()
+    expect(page.locator("#scan-warning-list li")).to_have_count(2)
+    first_item = page.locator("#scan-warning-list li").nth(0)
+    expect(first_item).to_contain_text("Group#11 (3 buah)")
+    expect(first_item).to_contain_text("13 × 13 × 2 mm")
+    expect(first_item).to_contain_text("baut")
+    assert page.evaluate("window.__scanXss === undefined"), "XSS executed in scan warning"
+    notice_text = page.locator("#notice").inner_text()
+    assert notice_text.count("Lebih dari satu kontur luar") <= 1, notice_text
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.screenshot(path=output / f"scan-warning-{width}x{height}.png")
+
+    page.locator("#scan-use-valid-btn").click()
+    expect(page.locator("#scan-warning")).to_be_hidden()
+    expect(page.locator("#part-rows tr")).to_have_count(1)
+    expect(page.locator("#scan-skipped-banner")).to_be_visible()
+    expect(page.locator("#scan-skipped-banner")).to_contain_text("Group#11 (3 buah)")
+    expect(page.locator("#nest-btn")).to_be_enabled()
+
+    # Scenario 2: Multi-sheet Tab 1 preview switcher and invalidation reset.
+    page.locator("#nest-btn").click()
+    multi_nest = {
+        "sheets": [
+            {
+                "sheet_index": 0, "width_mm": 1220.0, "length_mm": 2440.0,
+                "efficiency_pct": 23.0, "waste_pct": 77.0,
+                "pieces": [
+                    {"name": "kaki kiri-1", "thickness_mm": 36.0, "x_mm": 10.0, "y_mm": 10.0, "width_mm": 540.0, "height_mm": 640.0, "outline": [[10, 10], [550, 10], [550, 650], [10, 650]]},
+                    {"name": "kaki kiri-1", "thickness_mm": 36.0, "x_mm": 560.0, "y_mm": 10.0, "width_mm": 540.0, "height_mm": 640.0, "outline": [[560, 10], [1100, 10], [1100, 650], [560, 650]]},
+                ],
+            },
+            {
+                "sheet_index": 1, "width_mm": 1220.0, "length_mm": 2440.0,
+                "efficiency_pct": 10.6, "waste_pct": 89.4,
+                "pieces": [
+                    {"name": "top", "thickness_mm": 18.0, "x_mm": 300.0, "y_mm": 1400.0, "width_mm": 572.0, "height_mm": 550.0, "outline": [[300, 1400], [872, 1400], [872, 1950], [300, 1950]]},
+                ],
+            },
+        ],
+        "unplaced": [], "efficiency_pct": 16.8, "waste_pct": 83.2,
+        "relief_points_added": 0, "dxf_content": "0\r\nSECTION\r\n0\r\nEOF\r\n",
+    }
+    reply(page, result=multi_nest)
+    expect(page.locator("#nest-sheet-bar")).to_be_visible()
+    expect(page.locator("#nest-sheet-select option")).to_have_count(2)
+    options_text = page.locator("#nest-sheet-select option").all_text_contents()
+    assert "36 mm" in options_text[0] and "18 mm" in options_text[1], options_text
+    expect(page.locator("#nest-sheet-info")).to_contain_text("Menampilkan 2 dari 3 papan")
+
+    def sheet_sig():
+        return page.evaluate("""() => {
+          const c = document.getElementById('sheet-canvas');
+          const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+          let h = 0;
+          for (let i = 0; i < d.length; i += 16) h = (h * 31 + d[i] + d[i + 1] * 3 + d[i + 2] * 7) % 1000003;
+          return h;
+        }""")
+
+    sig_0 = sheet_sig()
+    page.locator("#nest-sheet-select").select_option("1")
+    expect(page.locator("#nest-sheet-info")).to_contain_text("Menampilkan 1 dari 3 papan")
+    sig_1 = sheet_sig()
+    assert sig_1 != sig_0, (sig_0, sig_1)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.screenshot(path=output / f"scan-and-sheets-{width}x{height}.png")
+
+    # Editing sheet gap invalidates results and hides/clears the sheet switcher.
+    page.locator("#sheet-gap").fill("10")
+    expect(page.locator("#nest-sheet-bar")).to_be_hidden()
+    expect(page.locator("#nest-sheet-select option")).to_have_count(0)
+
+    csp = page.evaluate("""() => ({
+      inline_scripts: document.querySelectorAll('script:not([src])').length,
+      inline_handlers: document.querySelectorAll('[onclick], [onerror], [onload], [onmouseover]').length,
+      inline_styles: document.querySelectorAll('[style]').length
+    })""")
+    assert csp["inline_scripts"] == 0 and csp["inline_handlers"] == 0 and csp["inline_styles"] == 0, csp
+    assert not errors, errors
+    assert not console_errors, console_errors
+    page.close()
+    print("SCAN_AND_SHEETS_OK", width, height)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--browser", type=Path)
@@ -815,6 +926,7 @@ def main() -> None:
             for w, h in ((1040, 720), (420, 520)):
                 exercise(browser, args.output, w, h)
                 exercise_review(browser, args.output, w, h)
+                exercise_scan_and_sheet_switcher(browser, args.output, w, h)
             exercise_features(browser, args.output)
             exercise_sim_integration(browser, args.output)
             exercise_cache_invalidation(browser)
