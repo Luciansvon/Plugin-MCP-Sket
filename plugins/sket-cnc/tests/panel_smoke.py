@@ -129,6 +129,26 @@ def canvas_signature(page):
     }""")
 
 
+def preview_canvas_signature(page):
+    """Sample visible Step 2 preview canvas pixels regardless of WebGL or Canvas2D path."""
+    return page.evaluate("""() => {
+      const canvases = Array.from(document.querySelectorAll('#beg-tool-preview-card .beg-preview-stage canvas'));
+      const c = canvases.find(el => !el.hidden) || document.getElementById('beg-tool-preview-canvas');
+      const tmp = document.createElement('canvas');
+      tmp.width = c.width; tmp.height = c.height;
+      const ctx = tmp.getContext('2d');
+      ctx.drawImage(c, 0, 0);
+      const data = ctx.getImageData(0, 0, tmp.width, tmp.height).data;
+      const colors = new Set();
+      let hash = 0;
+      for (let i = 0; i < data.length; i += 28) {
+        colors.add(data[i] + ',' + data[i + 1] + ',' + data[i + 2]);
+        hash = (hash * 31 + data[i] * 3 + data[i + 1] * 5 + data[i + 2] * 7) % 1000003;
+      }
+      return { unique: colors.size, hash: hash, w: c.width, h: c.height };
+    }""")
+
+
 def find_browser(explicit: Path | None) -> Path | None:
     if explicit and explicit.is_file():
         return explicit
@@ -1178,10 +1198,19 @@ def exercise_beginner_mode(browser, output: Path, width: int, height: int) -> No
     expect(page.locator("#beg-tool-cards [data-tool-id='comp_6_lr']")).to_contain_text("Kandidat katalog")
     expect(page.locator("#beg-tool-cards [data-tool-id='endmill_8']")).to_be_visible()
     expect(page.locator("#beg-tool-cards [data-tool-id='endmill_8']")).to_contain_text("Pustaka aktif")
+    expect(page.locator("#beg-tool-cards [aria-checked='true']")).to_have_count(1)
+    expect(page.locator("#beg-tool-preview-canvas")).to_be_visible()
+    expect(page.locator("#beg-reach-gauge")).to_contain_text("Jangkauan aman")
+    expect(page.locator("#beg-reach-gauge")).to_contain_text("28 mm")
+    expect(page.locator("#beg-reach-gauge")).to_contain_text("24,3 mm")
 
     # Click catalog card comp_6_lr: imports safely to a free T-number without auto-calling save_tools.
     page.locator("#beg-tool-cards [data-tool-id='comp_6_lr']").click()
     assert page.locator("#ops-tool-id").input_value() == "comp_6_lr"
+    expect(page.locator("#beg-preview-title")).to_contain_text("Compression Spiral 6.0 mm Long-Reach")
+    expect(page.locator("#beg-preview-type-chip")).to_contain_text("Kompresi")
+    sig_comp = preview_canvas_signature(page)
+    assert sig_comp["unique"] > 3, sig_comp
     expect(page.locator("#beg-save-tools-bar")).to_be_visible()
     assert not page.evaluate("window.cncRequests.some(r => r.action === 'save_tools')")
     t_numbers = page.locator("#tool-rows tr td:first-child").all_text_contents()
@@ -1191,6 +1220,28 @@ def exercise_beginner_mode(browser, output: Path, width: int, height: int) -> No
     expect(page.locator("#relief-dia")).to_have_value("6")
     page.locator("#beg-tool-cards [data-tool-id='endmill_8']").click()
     assert page.locator("#ops-tool-id").input_value() == "endmill_8"
+    expect(page.locator("#beg-preview-title")).to_contain_text("Pisau Rata 8 mm")
+    expect(page.locator("#beg-preview-type-chip")).to_contain_text("Up-cut")
+    sig_upcut = preview_canvas_signature(page)
+    assert sig_upcut["unique"] > 3 and sig_upcut["hash"] != sig_comp["hash"], (sig_comp, sig_upcut)
+
+    # Toggle 2D/3D mode and test keyboard radiogroup navigation, then re-select endmill_8.
+    page.locator("#beg-preview-2d-btn").click()
+    expect(page.locator("#beg-preview-2d-btn")).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("#beg-preview-spin-btn")).to_be_disabled()
+    sig_2d = preview_canvas_signature(page)
+    assert sig_2d["unique"] > 3, sig_2d
+    page.locator("#beg-preview-3d-btn").click()
+    expect(page.locator("#beg-preview-3d-btn")).to_have_attribute("aria-pressed", "true")
+    page.locator("#beg-preview-reset-btn").click()
+
+    page.locator("#beg-tool-cards [data-tool-id='endmill_8']").focus()
+    page.keyboard.press("ArrowLeft")
+    expect(page.locator("#beg-tool-cards [aria-checked='true']")).to_have_count(1)
+    moved_id = page.evaluate("document.activeElement?.dataset?.toolId || ''")
+    assert moved_id and moved_id != "endmill_8", moved_id
+    page.locator("#beg-tool-cards [data-tool-id='endmill_8']").click()
+
     expect(page.locator("#relief-dia")).to_have_value("6")
     expect(page.locator("#beg-relief-sync-box")).to_be_visible()
     expect(page.locator("#beg-relief-sync")).not_to_be_checked()
@@ -1212,6 +1263,12 @@ def exercise_beginner_mode(browser, output: Path, width: int, height: int) -> No
       return res.options.length;
     }""")
     assert guard_99 >= 2, guard_99
+    assert page.evaluate("Array.from(document.querySelectorAll('#beginner-workspace [style]')).filter(n => (n.getAttribute('style') || '').trim().length > 0).length === 0")
+    assert page.evaluate("!document.body.innerText.includes('\\u2014')")
+    if width <= 900:
+        left_box = page.locator("#beg-step-2 .beg-step2-grid > .card").first.bounding_box()
+        prev_box = page.locator("#beg-tool-preview-card").bounding_box()
+        assert left_box and prev_box and prev_box["y"] >= left_box["y"] + left_box["height"] - 2, (left_box, prev_box)
     page.screenshot(path=output / f"beginner-step2-{width}x{height}.png")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
@@ -1316,6 +1373,94 @@ def exercise_beginner_mode(browser, output: Path, width: int, height: int) -> No
     print("BEGINNER_MODE_OK", width, height)
 
 
+def exercise_step2_maximized_and_dark(browser, output: Path) -> None:
+    """Verify maximized 1920x1080 Step 2 3D preview and dark-mode contrast without reduced motion."""
+    page = browser.new_page(viewport={"width": 1920, "height": 1080})
+    errors = []
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    page.add_init_script(HOST_SCRIPT)
+    page.goto(PANEL.as_uri())
+    page.wait_for_function("() => window.cncRequests.some((r) => r.action === 'panel_ready')")
+
+    tools = [
+        {"id": "endmill_6", "number": 1, "name": "Pisau Rata 6 mm (Up-cut)", "tool_type": "end_mill", "diameter_mm": 6.0, "shank_diameter_mm": 6.0, "flute_length_mm": 22.0, "cut_direction": "upcut", "pass_depth_mm": 3.5, "feed_rate_mm_min": 1400.0, "plunge_rate_mm_min": 450.0, "spindle_rpm": 15000},
+        {"id": "comp_6", "number": 2, "name": "Compression 6 mm (HPL/Plywood)", "tool_type": "compression", "diameter_mm": 6.0, "shank_diameter_mm": 6.0, "flute_length_mm": 22.0, "cut_direction": "compression", "pass_depth_mm": 6.0, "feed_rate_mm_min": 1300.0, "plunge_rate_mm_min": 400.0, "spindle_rpm": 16000},
+        {"id": "comp_8", "number": 3, "name": "Compression 8 mm (Produksi)", "tool_type": "compression", "diameter_mm": 8.0, "shank_diameter_mm": 8.0, "flute_length_mm": 28.0, "cut_direction": "compression", "pass_depth_mm": 8.0, "feed_rate_mm_min": 1500.0, "plunge_rate_mm_min": 450.0, "spindle_rpm": 15000},
+        {"id": "downcut_6", "number": 4, "name": "Down-cut 6 mm (Dado/Groove)", "tool_type": "down_cut", "diameter_mm": 6.0, "shank_diameter_mm": 6.0, "flute_length_mm": 22.0, "cut_direction": "downcut", "pass_depth_mm": 3.0, "feed_rate_mm_min": 1100.0, "plunge_rate_mm_min": 350.0, "spindle_rpm": 16000},
+    ]
+    reply(page, result={
+        "model_title": "dump-idea",
+        "model_key": "model:max",
+        "library": {"tools": tools, "catalog": [], "materials": [], "material": "mdf"},
+    })
+    page.locator("#beg-scan-sel-btn").click()
+    reply(page, result={"model_title": "dump-idea", "parts": FIXTURE_PARTS})
+    page.locator("#beg-next-step2-btn").click()
+    page.wait_for_timeout(160)
+    expect(page.locator("#beg-step-2")).to_be_visible()
+    expect(page.locator("#beg-tool-cards [aria-checked='true']")).to_have_count(1)
+    expect(page.locator("#beg-tool-preview-canvas")).to_be_visible()
+    sig = preview_canvas_signature(page)
+    assert sig["unique"] > 3, sig
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    assert page.evaluate("Array.from(document.querySelectorAll('#beginner-workspace [style]')).filter(n => (n.getAttribute('style') || '').trim().length > 0).length === 0")
+    page.screenshot(path=output / "beginner-step2-1920x1080.png")
+
+    # Dark mode at 1040x720 + immediate t=0 contrast checks (zero white-flash regression) + Mode Ahli danger contrast.
+    page.set_viewport_size({"width": 1040, "height": 720})
+    page.locator("#theme-toggle-btn").click()
+    expect(page.locator("html")).to_have_attribute("data-theme", "dark")
+    dark_btn_ratios = page.evaluate("""() => {
+      function parseRgb(str) {
+        const m = str.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)/);
+        return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : [0, 0, 0];
+      }
+      function lum(rgb) {
+        return rgb.map(v => {
+          const c = v / 255;
+          return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+        }).reduce((acc, c, idx) => acc + c * [0.2126, 0.7152, 0.0722][idx], 0);
+      }
+      function ratio(sel) {
+        const node = document.querySelector(sel);
+        const fg = lum(parseRgb(getComputedStyle(node).color));
+        const bg = lum(parseRgb(getComputedStyle(node).backgroundColor));
+        const l1 = Math.max(fg, bg), l2 = Math.min(fg, bg);
+        return (l1 + 0.05) / (l2 + 0.05);
+      }
+      return {
+        themeBtn: ratio('#theme-toggle-btn'),
+        card2: ratio('#beg-tool-cards .beg-tool-card:nth-child(2)')
+      };
+    }""")
+    assert dark_btn_ratios["themeBtn"] >= 4.5 and dark_btn_ratios["card2"] >= 4.5, dark_btn_ratios
+    page.screenshot(path=output / "beginner-step2-dark-1040x720.png")
+
+    switch_to_expert_mode(page)
+    page.locator("#tab-tools").click()
+    danger_ratio = page.evaluate("""() => {
+      function parseRgb(str) {
+        const m = str.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)/);
+        return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : [0, 0, 0];
+      }
+      function lum(rgb) {
+        return rgb.map(v => {
+          const c = v / 255;
+          return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+        }).reduce((acc, c, idx) => acc + c * [0.2126, 0.7152, 0.0722][idx], 0);
+      }
+      const btn = document.querySelector('#tool-rows button.danger');
+      const fg = lum(parseRgb(getComputedStyle(btn).color));
+      const bg = lum(parseRgb(getComputedStyle(btn).backgroundColor));
+      const l1 = Math.max(fg, bg), l2 = Math.min(fg, bg);
+      return (l1 + 0.05) / (l2 + 0.05);
+    }""")
+    assert danger_ratio >= 4.5, f"Dark danger contrast too low: {danger_ratio}"
+    assert not errors, errors
+    page.close()
+    print("STEP2_MAX_AND_DARK_OK", round(danger_ratio, 2))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--browser", type=Path)
@@ -1335,6 +1480,7 @@ def main() -> None:
                 exercise_scan_and_sheet_switcher(browser, args.output, w, h)
                 exercise_fullscreen_and_scrap(browser, args.output, w, h)
             exercise_features(browser, args.output)
+            exercise_step2_maximized_and_dark(browser, args.output)
             exercise_sim_integration(browser, args.output)
             exercise_cache_invalidation(browser)
             parity_page = browser.new_page(viewport={"width": 1040, "height": 720})

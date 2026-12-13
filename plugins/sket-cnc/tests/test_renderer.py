@@ -470,6 +470,115 @@ class SimulationBrowserTests(unittest.TestCase):
         }""")
         self.assertNotEqual(fallback["pxShown"][:3], fallback["pxHidden"][:3], fallback)
 
+    def test_tool_preview_3d_flute_distinction_cache_and_pause(self):
+        result = self.page.evaluate("""() => {
+          const c = document.createElement('canvas');
+          c.width = 320;
+          c.height = 240;
+          document.body.appendChild(c);
+
+          function sig() {
+            const tmp = document.createElement('canvas');
+            tmp.width = c.width;
+            tmp.height = c.height;
+            const ctx = tmp.getContext('2d');
+            ctx.drawImage(c, 0, 0);
+            const data = ctx.getImageData(0, 0, tmp.width, tmp.height).data;
+            let hash = 0;
+            const colors = new Set();
+            for (let i = 0; i < data.length; i += 28) {
+              colors.add(data[i] + ',' + data[i + 1] + ',' + data[i + 2]);
+              hash = (hash * 31 + data[i] * 3 + data[i + 1] * 5 + data[i + 2] * 7) % 1000003;
+            }
+            return { hash, unique: colors.size };
+          }
+
+          const p = SketToolPreview.createToolPreview(c, {
+            mode: '3d',
+            boardDepthMm: 18.3,
+            tool: {
+              id: 'comp_6',
+              name: 'Compression 6 mm',
+              tool_type: 'compression',
+              diameter_mm: 6,
+              shank_diameter_mm: 6,
+              flute_length_mm: 22,
+              cut_direction: 'compression',
+              flutes: 2
+            }
+          });
+          const sComp = sig();
+          const uploadsAfterInit = p.getState().bufferUploads;
+          p.nudgeView(0.4, 0.1);
+          p.resetView();
+          const uploadsAfterOrbit = p.getState().bufferUploads;
+
+          p.setTool({
+            id: 'downcut_6',
+            name: 'Down-cut 6 mm',
+            tool_type: 'down_cut',
+            diameter_mm: 6,
+            shank_diameter_mm: 6,
+            flute_length_mm: 22,
+            cut_direction: 'downcut',
+            flutes: 2
+          });
+          const sDown = sig();
+          const uploadsAfterTool = p.getState().bufferUploads;
+
+          p.setTool({
+            id: 'endmill_6',
+            name: 'Up-cut 6 mm',
+            tool_type: 'end_mill',
+            diameter_mm: 6,
+            shank_diameter_mm: 6,
+            flute_length_mm: 22,
+            cut_direction: 'upcut',
+            flutes: 2
+          });
+          const sUp = sig();
+
+          p.setBoardDepth(0);
+          const sNoBoard = sig();
+
+          p.setPaused(true);
+          const pausedState = p.getState();
+          p.setPaused(false);
+          const resumedState = p.getState();
+          p.setVisible(false);
+          const hiddenState = p.getState();
+          const inlineStyles = document.querySelectorAll('[style]').length;
+          p.dispose();
+          c.remove();
+          return {
+            renderer: resumedState.rendererMode,
+            sComp,
+            sDown,
+            sUp,
+            sNoBoard,
+            uploadsAfterInit,
+            uploadsAfterOrbit,
+            uploadsAfterTool,
+            pausedSpinning: pausedState.spinning,
+            resumedSpinning: resumedState.spinning,
+            hiddenSpinning: hiddenState.spinning,
+            inlineStyles
+          };
+        }""")
+        self.assertEqual(result["renderer"], "webgl")
+        self.assertEqual(result["uploadsAfterInit"], 1)
+        self.assertEqual(result["uploadsAfterOrbit"], 1)
+        self.assertGreater(result["uploadsAfterTool"], 1)
+        self.assertGreater(result["sComp"]["unique"], 3)
+        self.assertNotEqual(result["sComp"]["hash"], result["sDown"]["hash"])
+        self.assertNotEqual(result["sComp"]["hash"], result["sUp"]["hash"])
+        self.assertNotEqual(result["sDown"]["hash"], result["sUp"]["hash"])
+        self.assertNotEqual(result["sUp"]["hash"], result["sNoBoard"]["hash"])
+        self.assertFalse(result["pausedSpinning"])
+        self.assertTrue(result["resumedSpinning"])
+        self.assertFalse(result["hiddenSpinning"])
+        self.assertEqual(result["inlineStyles"], 0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

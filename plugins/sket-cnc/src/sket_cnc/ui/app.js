@@ -25,6 +25,9 @@
     selectedToolId: '',
     toolPreviewMode: '3d',
     toolPreview: null,
+    begToolPreviewMode: '3d',
+    begToolPreview: null,
+    lastBegPreviewKey: '',
     miniPreviews: new Map(),
     simPlayer: null,
     simPlaying: false,
@@ -360,7 +363,10 @@
   }
 
   function applyTheme(theme) {
+    document.documentElement.classList.add('theme-switching');
     document.documentElement.dataset.theme = theme;
+    void document.documentElement.offsetHeight;
+    requestAnimationFrame(() => document.documentElement.classList.remove('theme-switching'));
     const btn = el('theme-toggle-btn');
     btn.setAttribute('aria-pressed', theme === 'dark' ? 'true' : 'false');
     btn.textContent = theme === 'dark' ? 'Mode terang' : 'Mode gelap';
@@ -369,6 +375,8 @@
   // Single visibility coordinator for Beginner Mode (3 steps) and Expert Mode (5 tabs).
   function syncUiMode() {
     const isBeginner = state.uiMode === 'beginner';
+    document.body.classList.toggle('mode-beginner', isBeginner);
+    document.body.classList.toggle('mode-expert', !isBeginner);
     const segments = document.querySelector('.segments');
     if (segments) segments.hidden = isBeginner;
     el('beginner-workspace').hidden = !isBeginner;
@@ -411,6 +419,9 @@
       if (state.camViewMode === 'sim') syncSimMode();
     }
     if (isBeginner) renderBeginner();
+    else if (state.activeView === 'tools') updateToolPreview();
+    else if (state.activeView === 'ops25d' || state.activeView === 'advanced') updateMiniPreviews();
+    syncToolPreviewVisibility();
     updatePrimaryAction();
   }
 
@@ -467,6 +478,9 @@
       btn.textContent = 'Simpan kode mesin';
       btn.dataset.step = 'export_gcode';
     }
+    const isBeginner = state.uiMode === 'beginner';
+    btn.classList.toggle('primary', !isBeginner);
+    btn.classList.toggle('secondary', isBeginner);
     btn.disabled = !state.panelReady || state.busy || (btn.dataset.step === 'export_gcode' && (!eligibleCam() || hasSafetyError(state.camResult)));
   }
 
@@ -709,34 +723,121 @@
       makeCell(TOOL_TYPES[t.tool_type] || t.tool_type),
       makeCell(numeric(t.diameter_mm, 0).toFixed(1)),
       makeCell(numeric(t.flute_length_mm, 0).toFixed(0)),
-      makeCell(CUT_DIRS[t.cut_direction] || t.cut_direction || '—'),
+      makeCell(CUT_DIRS[t.cut_direction] || t.cut_direction || '-'),
       makeCell(`${numeric(t.pass_depth_mm, 0).toFixed(1)} mm`),
       makeCell(String(Math.round(numeric(t.feed_rate_mm_min, 0))))
     ];
   }
 
-  function ensureToolPreview() {
-    if (state.toolPreview) return state.toolPreview;
-    if (!window.SketToolPreview || typeof window.SketToolPreview.createToolPreview !== 'function') return null;
+  function isBegStep2Visible() {
+    return state.uiMode === 'beginner' && state.beginnerStep === 2;
+  }
+
+  function isExpertViewVisible(viewName) {
+    return state.uiMode === 'expert' && state.activeView === viewName;
+  }
+
+  function syncPreviewSpinButtons() {
+    const syncBtn = (btnId, preview) => {
+      const btn = el(btnId);
+      if (!btn) return;
+      const st = preview && typeof preview.getState === 'function' ? preview.getState() : null;
+      const spinning = !!(st && st.spinning);
+      const is2d = !!(st && st.mode === '2d');
+      btn.textContent = spinning ? 'Jeda' : 'Putar';
+      btn.setAttribute('aria-pressed', spinning ? 'true' : 'false');
+      btn.classList.toggle('active-toggle', spinning);
+      btn.disabled = is2d;
+    };
+    syncBtn('beg-preview-spin-btn', state.begToolPreview);
+    syncBtn('tool-preview-spin-btn', state.toolPreview);
+    if (el('beg-preview-reset-btn')) el('beg-preview-reset-btn').disabled = state.begToolPreviewMode === '2d';
+    if (el('tool-preview-reset-btn')) el('tool-preview-reset-btn').disabled = state.toolPreviewMode === '2d';
+  }
+
+  function syncToolPreviewVisibility() {
+    if (state.begToolPreview && typeof state.begToolPreview.setVisible === 'function') {
+      state.begToolPreview.setVisible(isBegStep2Visible());
+    }
+    if (state.toolPreview && typeof state.toolPreview.setVisible === 'function') {
+      state.toolPreview.setVisible(isExpertViewVisible('tools'));
+    }
+    state.miniPreviews.forEach((preview, canvasId) => {
+      if (!preview || typeof preview.setVisible !== 'function') return;
+      const show = canvasId === 'ops-mini-canvas'
+        ? isExpertViewVisible('ops25d')
+        : isExpertViewVisible('advanced');
+      preview.setVisible(show);
+    });
+    syncPreviewSpinButtons();
+  }
+
+  function ensureBeginnerToolPreview() {
+    if (state.begToolPreview) return state.begToolPreview;
+    if (!isBegStep2Visible()) return null;
+    const canvas = el('beg-tool-preview-canvas');
+    if (!canvas || !window.SketToolPreview || typeof window.SketToolPreview.createToolPreview !== 'function') return null;
     try {
-      state.toolPreview = window.SketToolPreview.createToolPreview(el('tool-preview-canvas'), { mode: state.toolPreviewMode });
+      state.begToolPreview = window.SketToolPreview.createToolPreview(canvas, {
+        mode: state.begToolPreviewMode,
+        visible: true,
+        onStateChange: syncPreviewSpinButtons
+      });
     } catch (err) {
       return null;
     }
+    syncPreviewSpinButtons();
+    return state.begToolPreview;
+  }
+
+  function ensureToolPreview() {
+    if (state.toolPreview) return state.toolPreview;
+    if (!isExpertViewVisible('tools')) return null;
+    if (!window.SketToolPreview || typeof window.SketToolPreview.createToolPreview !== 'function') return null;
+    try {
+      state.toolPreview = window.SketToolPreview.createToolPreview(el('tool-preview-canvas'), {
+        mode: state.toolPreviewMode,
+        visible: true,
+        onStateChange: syncPreviewSpinButtons
+      });
+    } catch (err) {
+      return null;
+    }
+    syncPreviewSpinButtons();
     return state.toolPreview;
   }
 
   function ensureMiniPreview(canvasId) {
     if (state.miniPreviews.has(canvasId)) return state.miniPreviews.get(canvasId);
+    const shouldShow = canvasId === 'ops-mini-canvas'
+      ? isExpertViewVisible('ops25d')
+      : isExpertViewVisible('advanced');
+    if (!shouldShow) return null;
     if (!window.SketToolPreview || typeof window.SketToolPreview.createToolPreview !== 'function') return null;
     let preview = null;
     try {
-      preview = window.SketToolPreview.createToolPreview(el(canvasId), { mode: '3d' });
+      preview = window.SketToolPreview.createToolPreview(el(canvasId), { mode: '3d', visible: true });
     } catch (err) {
       preview = null;
     }
     state.miniPreviews.set(canvasId, preview);
     return preview;
+  }
+
+  function setBeginnerPreviewMode(mode) {
+    state.begToolPreviewMode = mode;
+    ['3d', '2d'].forEach((m) => {
+      const btn = el(`beg-preview-${m}-btn`);
+      if (!btn) return;
+      const active = m === mode;
+      btn.classList.toggle('active-toggle', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    const preview = ensureBeginnerToolPreview();
+    if (preview) {
+      try { preview.setMode(mode); } catch (err) { /* ignore */ }
+    }
+    syncPreviewSpinButtons();
   }
 
   function setToolPreviewMode(mode) {
@@ -751,6 +852,7 @@
     if (preview) {
       try { preview.setMode(mode); } catch (err) { /* module may not support mode yet */ }
     }
+    syncPreviewSpinButtons();
   }
 
   function nextToolNumber(excludeId) {
@@ -842,6 +944,98 @@
 
   function updateMiniPreviews() {
     MINI_PREVIEWS.forEach(([selectId, canvasId, infoId]) => updateMiniPreview(selectId, canvasId, infoId));
+  }
+
+  function updateBeginnerToolPreview(rec, activeToolId) {
+    if (!el('beg-tool-preview-card') || !window.SketBeginner) return;
+    const matchedOpt = rec.options.find((o) => o.id === activeToolId);
+    const previewTool = (matchedOpt && matchedOpt.tool)
+      || state.tools.find((t) => t.id === activeToolId)
+      || (rec.options[0] && rec.options[0].tool)
+      || state.tools[0]
+      || null;
+    const desc = window.SketBeginner.describeCutterEffect(previewTool);
+    el('beg-preview-title').textContent = previewTool ? `Pratinjau: ${previewTool.name}` : 'Pratinjau 3D Mata Pisau';
+    el('beg-preview-type-chip').textContent = desc.shortType;
+    el('beg-preview-effect').textContent = desc.effectText;
+
+    const gauge = el('beg-reach-gauge');
+    const specs = el('beg-preview-specs');
+    gauge.replaceChildren();
+    specs.replaceChildren();
+
+    if (!previewTool) {
+      gauge.className = 'reach-gauge num';
+      gauge.textContent = 'Belum ada mata pisau yang dipilih.';
+      return;
+    }
+
+    const fmt = (v, d) => Number(v || 0).toLocaleString('id-ID', { maximumFractionDigits: d });
+    const fluteMm = window.SketBeginner.effectiveFluteMm(previewTool);
+    const reqMm = state.parts.length > 0 ? Number(rec.requiredDepthMm || 0) : 0;
+    const marginMm = fluteMm - reqMm;
+    const safe = marginMm >= -1e-6;
+
+    const gTitle = document.createElement('strong');
+    const gSub = document.createElement('span');
+    if (reqMm > 0) {
+      gauge.className = 'reach-gauge num ' + (safe ? 'safe' : 'warn');
+      if (safe) {
+        gTitle.textContent = `Jangkauan aman: bilah ${fmt(fluteMm, 0)} mm melampaui tebal potong ${fmt(reqMm, 1)} mm`;
+        gSub.textContent = `Sisa ruang tajam ${fmt(Math.max(0, marginMm), 1)} mm di atas permukaan papan (garis hijau pada model 3D).`;
+      } else {
+        gTitle.textContent = `Bilah terlalu pendek: tajam ${fmt(fluteMm, 0)} mm kurang dari ${fmt(reqMm, 1)} mm`;
+        gSub.textContent = `Kurang ${fmt(Math.abs(marginMm), 1)} mm untuk menembus papan ini (garis merah pada model 3D). Pilih pisau lebih panjang atau pisahkan papan tebal di Langkah 1.`;
+      }
+    } else {
+      gauge.className = 'reach-gauge num';
+      gTitle.textContent = `Panjang bagian tajam: ${fmt(fluteMm, 0)} mm`;
+      gSub.textContent = 'Pindai papan di Langkah 1 agar tinggi papan pembanding tampil di samping mata pisau 3D.';
+    }
+    gauge.append(gTitle, gSub);
+
+    const shankMm = Number(previewTool.shank_diameter_mm || previewTool.diameter_mm || 6);
+    [
+      ['Diameter potong', `Ø${fmt(previewTool.diameter_mm, 1)} mm`],
+      ['Panjang tajam', `${fmt(fluteMm, 0)} mm`],
+      ['Diameter gagang', `Ø${fmt(shankMm, 1)} mm`],
+      ['Arah spiral', CUT_DIRS[previewTool.cut_direction] || desc.shortType],
+      ['Kikis per lapis', `${fmt(previewTool.pass_depth_mm, 1)} mm`],
+      ['Putaran mesin', `${fmt(previewTool.spindle_rpm, 0)} RPM`]
+    ].forEach(([k, v]) => {
+      const item = document.createElement('div');
+      item.className = 'spec-item';
+      const key = document.createElement('span');
+      key.className = 'spec-k';
+      key.textContent = k;
+      const val = document.createElement('span');
+      val.className = 'spec-v';
+      val.textContent = v;
+      item.append(key, val);
+      specs.appendChild(item);
+    });
+
+    if (isBegStep2Visible()) {
+      const preview = ensureBeginnerToolPreview();
+      if (preview) {
+        const key = [
+          previewTool.id,
+          previewTool.tool_type,
+          previewTool.diameter_mm,
+          fluteMm,
+          shankMm,
+          previewTool.cut_direction || '',
+          reqMm.toFixed(2)
+        ].join('|');
+        if (state.lastBegPreviewKey !== key) {
+          state.lastBegPreviewKey = key;
+          try {
+            if (typeof preview.setBoardDepth === 'function') preview.setBoardDepth(reqMm);
+            preview.setTool(previewTool);
+          } catch (err) { /* ignore degenerate preview geometry */ }
+        }
+      }
+    }
   }
 
   function fillToolForm(t) {
@@ -1200,8 +1394,8 @@
       const found = state.tools.find((t) => t.id === seg.tool.id);
       tool = found ? `T${found.number} ${found.name}` : `Ø${numeric(seg.tool.diameter_mm, 0).toFixed(1)} mm`;
     }
-    if (tool === undefined) tool = '—';
-    let toolName = tool && typeof tool === 'object' ? (tool.name || tool.label || '—') : String(tool);
+    if (tool === undefined) tool = '-';
+    let toolName = tool && typeof tool === 'object' ? (tool.name || tool.label || '-') : String(tool);
     if (tool && typeof tool === 'object' && tool.number) toolName = `T${tool.number} ${toolName}`;
     const segIndex = firstValue(hud.currentSegIndex, hud.segmentIndex, hud.activeIndex, NaN);
     const totalSeg = numeric(firstValue(hud.totalSegments, state.camResult && state.camResult.summary && state.camResult.summary.total_segments, 0), 0);
@@ -1605,12 +1799,12 @@
       const sizeText = formatSizeMm(group.size);
       strong.textContent = group.entity + (group.count > 1 ? ` (${group.count} buah)` : '') + (sizeText ? ` · ${sizeText}` : '');
       li.appendChild(strong);
-      li.appendChild(document.createTextNode(' — ' + group.reason));
+      li.appendChild(document.createTextNode(': ' + group.reason));
       list.appendChild(li);
     });
 
     el('scan-warning-hint').textContent = validParts.length > 0
-      ? 'Jika objek di atas bukan papan kayu (misalnya baut, sekrup, ring, pin, atau aksesoris), sembunyikan/hapus di SketchUp lalu pindai ulang — atau klik tombol di bawah untuk langsung memakai papan lainnya.'
+      ? 'Jika objek di atas bukan papan kayu (misalnya baut, sekrup, ring, pin, atau aksesoris), sembunyikan/hapus di SketchUp lalu pindai ulang, atau klik tombol di bawah untuk langsung memakai papan lainnya.'
       : 'Pilih hanya komponen papan kayu utuh di SketchUp, atau sembunyikan baut/aksesoris terlebih dahulu lalu pindai ulang.';
 
     const useBtn = el('scan-use-valid-btn');
@@ -2122,6 +2316,34 @@
   function bindPreviewEvents() {
     el('tool-preview-3d-btn').addEventListener('click', () => setToolPreviewMode('3d'));
     el('tool-preview-2d-btn').addEventListener('click', () => setToolPreviewMode('2d'));
+    if (el('tool-preview-spin-btn')) {
+      el('tool-preview-spin-btn').addEventListener('click', () => {
+        const preview = ensureToolPreview();
+        if (preview && typeof preview.togglePause === 'function') preview.togglePause();
+        syncPreviewSpinButtons();
+      });
+    }
+    if (el('tool-preview-reset-btn')) {
+      el('tool-preview-reset-btn').addEventListener('click', () => {
+        const preview = ensureToolPreview();
+        if (preview && typeof preview.resetView === 'function') preview.resetView();
+      });
+    }
+    if (el('beg-preview-3d-btn')) el('beg-preview-3d-btn').addEventListener('click', () => setBeginnerPreviewMode('3d'));
+    if (el('beg-preview-2d-btn')) el('beg-preview-2d-btn').addEventListener('click', () => setBeginnerPreviewMode('2d'));
+    if (el('beg-preview-spin-btn')) {
+      el('beg-preview-spin-btn').addEventListener('click', () => {
+        const preview = ensureBeginnerToolPreview();
+        if (preview && typeof preview.togglePause === 'function') preview.togglePause();
+        syncPreviewSpinButtons();
+      });
+    }
+    if (el('beg-preview-reset-btn')) {
+      el('beg-preview-reset-btn').addEventListener('click', () => {
+        const preview = ensureBeginnerToolPreview();
+        if (preview && typeof preview.resetView === 'function') preview.resetView();
+      });
+    }
     el('tool-form').addEventListener('input', updateToolPreview);
     el('tool-form').addEventListener('change', updateToolPreview);
     MINI_PREVIEWS.forEach(([selectId]) => {
@@ -2137,6 +2359,8 @@
     const busy = state.busy || !state.panelReady;
     const blocked = hasSafetyError(state.camResult);
     const hasParts = state.parts.length > 0;
+    const nestReady = eligibleNest();
+    const camReady = eligibleCam() && !blocked;
     el('beg-nest-btn').disabled = busy || !hasParts;
     el('beg-dxf-btn').disabled = busy || !eligibleDxf();
     el('beg-save-dxf-btn').disabled = busy || !eligibleDxf();
@@ -2147,6 +2371,19 @@
     ['beg-step-btn-1', 'beg-step-btn-2', 'beg-step-btn-3', 'beg-back-step1-btn', 'beg-back-step2-btn', 'beg-copy-summary-btn'].forEach((id) => {
       if (el(id)) el(id).disabled = busy;
     });
+
+    // Keep one focal primary button per active Beginner step.
+    const setPrimary = (id, isPrimary) => {
+      const b = el(id);
+      if (!b) return;
+      b.classList.toggle('primary', isPrimary);
+      b.classList.toggle('secondary', !isPrimary);
+    };
+    setPrimary('beg-scan-sel-btn', !hasParts);
+    setPrimary('beg-nest-btn', hasParts && !nestReady);
+    setPrimary('beg-next-step2-btn', hasParts && nestReady);
+    setPrimary('beg-calc-btn', !camReady);
+    setPrimary('beg-save-gcode-btn', camReady);
   }
 
   function renderBeginnerNest() {
@@ -2233,11 +2470,12 @@
     });
     const prevId = el('ops-tool-id').value;
     const curTool = state.tools.find((t) => t.id === prevId);
+    const inShownOptions = rec.options.some((o) => o.id === prevId);
     const curOk = curTool && window.SketBeginner.checkToolEligibility(curTool, {
       material: el('material-select').value,
       requiredDepthMm: rec.requiredDepthMm
     }).ok;
-    if (curOk) return false;
+    if (curOk && inShownOptions) return false;
     const libOpt = rec.options.find((o) => o.source === 'library');
     if (libOpt && libOpt.id !== prevId && Array.prototype.some.call(el('ops-tool-id').options, (o) => o.value === libOpt.id)) {
       el('ops-tool-id').value = libOpt.id;
@@ -2347,29 +2585,46 @@
       if (rec.pinDrills.length) {
         el('beg-pin-note').textContent = `Bor pasak yang memenuhi panjang papan: ${rec.pinDrills.map((d) => `${d.name} (Ø${d.diameterMm} mm)`).join(', ')}.`;
       } else {
-        el('beg-pin-note').textContent = 'Belum ada mata bor pasak yang cukup panjang untuk tebal papan ini — matikan mode dua sisi jika tidak perlu, atau minta operator PT siapkan bor yang sesuai.';
+        el('beg-pin-note').textContent = 'Belum ada mata bor pasak yang cukup panjang untuk tebal papan ini, matikan mode dua sisi jika tidak perlu, atau minta operator PT siapkan bor yang sesuai.';
       }
     }
 
     const activeToolId = el('ops-tool-id').value;
+    const emptyEl = el('beg-tool-empty');
     const cardsEl = el('beg-tool-cards');
+    const mismatchEl = el('beg-active-mismatch-note');
     cardsEl.replaceChildren();
     if (!rec.options.length) {
-      const emptyWarn = document.createElement('div');
-      emptyWarn.className = 'beg-callout warn';
-      emptyWarn.textContent = analysis.maxThicknessMm > 28
+      emptyEl.hidden = false;
+      emptyEl.textContent = analysis.maxThicknessMm > 28
         ? 'Tidak ada mata pisau yang cukup panjang untuk papan di atas 28 mm. Kembali ke Langkah 1 untuk memisahkan papan tebal terlebih dahulu, atau cek pisau khusus bersama operator PT.'
-        : 'Belum ada pisau yang cocok untuk ketebalan papan & bahan ini.';
-      cardsEl.appendChild(emptyWarn);
+        : 'Belum ada pisau yang cocok untuk ketebalan papan dan bahan ini.';
+      cardsEl.hidden = true;
+      if (mismatchEl) mismatchEl.hidden = true;
     } else {
-      rec.options.forEach((opt) => {
+      emptyEl.hidden = true;
+      cardsEl.hidden = false;
+      const hasMatch = rec.options.some((opt) => opt.id === activeToolId);
+      const curToolObj = state.tools.find((t) => t.id === activeToolId);
+      if (mismatchEl) {
+        if (!hasMatch && curToolObj) {
+          mismatchEl.hidden = false;
+          mismatchEl.textContent = `Pisau aktif saat ini (${curToolObj.name}) tidak ada di 3 rekomendasi utama di atas. Klik salah satu kartu di atas untuk menggantinya.`;
+        } else {
+          mismatchEl.hidden = true;
+          mismatchEl.textContent = '';
+        }
+      }
+      rec.options.forEach((opt, idx) => {
+        const isSelected = opt.id === activeToolId;
         const card = document.createElement('button');
         card.type = 'button';
-        card.className = 'beg-tool-card' + (opt.id === activeToolId ? ' selected' : '');
+        card.className = 'beg-tool-card' + (idx === 0 ? ' is-primary-rec' : '') + (isSelected ? ' selected' : '');
         card.dataset.toolId = opt.id;
         card.dataset.source = opt.source;
         card.setAttribute('role', 'radio');
-        card.setAttribute('aria-checked', opt.id === activeToolId ? 'true' : 'false');
+        card.setAttribute('aria-checked', isSelected ? 'true' : 'false');
+        card.tabIndex = (isSelected || (!hasMatch && idx === 0)) ? 0 : -1;
         card.disabled = state.busy || !state.panelReady;
 
         const head = document.createElement('div');
@@ -2377,10 +2632,19 @@
         const roleSpan = document.createElement('span');
         roleSpan.className = 'beg-role';
         roleSpan.textContent = opt.roleLabel;
+        const badges = document.createElement('span');
+        badges.className = 'beg-card-badges';
+        if (isSelected) {
+          const selTag = document.createElement('span');
+          selTag.className = 'beg-selected-tag';
+          selTag.textContent = 'Dipilih';
+          badges.appendChild(selTag);
+        }
         const badge = document.createElement('span');
         badge.className = 'beg-badge ' + opt.source;
         badge.textContent = opt.sourceBadge;
-        head.append(roleSpan, badge);
+        badges.appendChild(badge);
+        head.append(roleSpan, badges);
 
         const title = document.createElement('div');
         title.className = 'beg-tool-title';
@@ -2403,9 +2667,25 @@
         });
 
         card.addEventListener('click', () => selectBeginnerTool(opt));
+        card.addEventListener('keydown', (e) => {
+          let nextIdx = -1;
+          if (e.key === 'ArrowRight' || e.key === 'ArrowDown') nextIdx = (idx + 1) % rec.options.length;
+          else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') nextIdx = (idx - 1 + rec.options.length) % rec.options.length;
+          else if (e.key === 'Home') nextIdx = 0;
+          else if (e.key === 'End') nextIdx = rec.options.length - 1;
+          else return;
+          e.preventDefault();
+          const targetOpt = rec.options[nextIdx];
+          if (!targetOpt) return;
+          selectBeginnerTool(targetOpt);
+          const nextCard = Array.from(cardsEl.children).find((node) => node.dataset && node.dataset.toolId === targetOpt.id);
+          if (nextCard) nextCard.focus();
+        });
         cardsEl.appendChild(card);
       });
     }
+
+    updateBeginnerToolPreview(rec, activeToolId);
 
     const curTool = state.tools.find((t) => t.id === activeToolId);
     const reliefMode = el('relief-mode').value;
@@ -2487,14 +2767,14 @@
         () => {
           area.select();
           try { document.execCommand('copy'); } catch (err) { /* ignore fallback copy errors */ }
-          done('Teks ringkasan sudah diblok — tekan Ctrl+C jika belum tersalin otomatis.');
+          done('Teks ringkasan sudah diblok, tekan Ctrl+C jika belum tersalin otomatis.');
         }
       );
     } else {
       area.select();
       let ok = false;
       try { ok = document.execCommand('copy'); } catch (err) { ok = false; }
-      done(ok ? 'Ringkasan disalin. Tinggal tempel ke chat operator PT.' : 'Teks ringkasan sudah diblok — tekan Ctrl+C untuk menyalin.');
+      done(ok ? 'Ringkasan disalin. Tinggal tempel ke chat operator PT.' : 'Teks ringkasan sudah diblok, tekan Ctrl+C untuk menyalin.');
     }
   }
 

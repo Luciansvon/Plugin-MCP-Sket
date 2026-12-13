@@ -152,65 +152,91 @@
       </div>
 
       <!-- LANGKAH 2: BAHAN & PILIHAN PISAU -->
-      <div id="beg-step-2" class="beg-step-pane stack" hidden>
-        <div class="card">
-          <div class="card-head">
-            <h2>Bahan Kayu &amp; Opsi Mata Pisau Aman</h2>
-            <span id="beg-req-depth" class="chip num"></span>
-          </div>
-          <div class="form-grid compact">
-            <label for="beg-material-select">Jenis bahan kayu / papan
-              <select id="beg-material-select">
-                <option value="plywood_hpl">Multipleks + HPL</option>
-                <option value="softwood">Kayu Lunak (Pinus / Sengon)</option>
-                <option value="hardwood">Kayu Keras (Jati / Mahoni / Sungkai)</option>
-                <option value="mdf">Papan MDF / HMR / Tripleks</option>
-                <option value="acrylic">Akrilik</option>
-              </select>
-            </label>
-          </div>
-          <p id="beg-material-note" class="beg-note"></p>
-
-          <div id="beg-two-sided-wrap" class="beg-callout info" hidden>
-            <label class="check-row"><input id="beg-two-sided" type="checkbox"> Papan punya coakan di sisi bawah (potong bolak-balik dua sisi)</label>
+      <div id="beg-step-2" class="beg-step-pane" hidden>
+        <div class="split-grid beg-step2-grid">
+          <div class="card">
+            <div class="card-head">
+              <h2>Bahan Kayu &amp; Opsi Mata Pisau Aman</h2>
+              <span id="beg-req-depth" class="chip num"></span>
+            </div>
             <div class="form-grid compact">
-              <label for="beg-flip-axis">Cara membalik papan di mesin PT
-                <select id="beg-flip-axis">
-                  <option value="x" selected>Balik kiri-kanan (sumbu X)</option>
-                  <option value="y">Balik atas-bawah (sumbu Y)</option>
+              <label for="beg-material-select">Jenis bahan kayu / papan
+                <select id="beg-material-select">
+                  <option value="plywood_hpl">Multipleks + HPL</option>
+                  <option value="softwood">Kayu Lunak (Pinus / Sengon)</option>
+                  <option value="hardwood">Kayu Keras (Jati / Mahoni / Sungkai)</option>
+                  <option value="mdf">Papan MDF / HMR / Tripleks</option>
+                  <option value="acrylic">Akrilik</option>
                 </select>
               </label>
             </div>
-            <p id="beg-pin-note" class="beg-note"></p>
-          </div>
+            <p id="beg-material-note" class="beg-note"></p>
 
-          <div id="beg-tool-cards" class="beg-tool-grid" role="radiogroup" aria-label="Pilihan mata pisau utama dan cadangan"></div>
-
-          <div id="beg-relief-sync-box" class="beg-callout warn" hidden>
-            <label class="check-row"><input id="beg-relief-sync" type="checkbox"> <span id="beg-relief-sync-text">Samakan ukuran coakan sudut dalam dengan pisau ini</span></label>
-            <p class="beg-note">Mengubah ukuran coakan sudut dapat memengaruhi kelonggaran sambungan furnitur. Hanya centang jika memang ingin disamakan.</p>
-          </div>
-
-          <div id="beg-save-tools-bar" class="review-history" hidden>
-            <span id="beg-save-tools-text">Pisau dari katalog ditambahkan untuk sesi ini. Simpan ke model SketchUp jika ingin dipakai lagi nanti.</span>
-            <button id="beg-save-tools-btn" type="button" class="mini primary">Simpan pisau ke model</button>
-          </div>
-
-          <details class="beg-optional">
-            <summary>Ukuran lembaran papan standar (opsional, bawaan 1220 × 2440 mm)</summary>
-            <div class="form-grid compact">
-              <label for="beg-sheet-w">Lebar lembaran (mm)
-                <input id="beg-sheet-w" class="num" type="number" min="50" step="10" value="1220">
-              </label>
-              <label for="beg-sheet-h">Panjang lembaran (mm)
-                <input id="beg-sheet-h" class="num" type="number" min="50" step="10" value="2440">
-              </label>
+            <div id="beg-two-sided-wrap" class="beg-callout info" hidden>
+              <label class="check-row"><input id="beg-two-sided" type="checkbox"> Papan punya coakan di sisi bawah (potong bolak-balik dua sisi)</label>
+              <div class="form-grid compact">
+                <label for="beg-flip-axis">Cara membalik papan di mesin PT
+                  <select id="beg-flip-axis">
+                    <option value="x" selected>Balik kiri-kanan (sumbu X)</option>
+                    <option value="y">Balik atas-bawah (sumbu Y)</option>
+                  </select>
+                </label>
+              </div>
+              <p id="beg-pin-note" class="beg-note"></p>
             </div>
-          </details>
 
-          <div class="beg-step-footer">
-            <button id="beg-back-step1-btn" type="button" class="secondary">Kembali ke Langkah 1</button>
-            <button id="beg-next-step3-btn" type="button" class="primary" disabled>Lanjut: Hitung &amp; Simulasi</button>
+            <div id="beg-tool-empty" class="beg-callout warn" role="status" hidden></div>
+            <div id="beg-tool-cards" class="beg-tool-grid" role="radiogroup" aria-label="Pilihan mata pisau utama dan cadangan"></div>
+            <div id="beg-active-mismatch-note" class="beg-callout info" role="status" hidden></div>
+
+            <div id="beg-relief-sync-box" class="beg-callout warn" hidden>
+              <label class="check-row"><input id="beg-relief-sync" type="checkbox"> <span id="beg-relief-sync-text">Samakan ukuran coakan sudut dalam dengan pisau ini</span></label>
+              <p class="beg-note">Mengubah ukuran coakan sudut dapat memengaruhi kelonggaran sambungan furnitur. Hanya centang jika memang ingin disamakan.</p>
+            </div>
+
+            <div id="beg-save-tools-bar" class="review-history" hidden>
+              <span id="beg-save-tools-text">Pisau dari katalog ditambahkan untuk sesi ini. Simpan ke model SketchUp jika ingin dipakai lagi nanti.</span>
+              <button id="beg-save-tools-btn" type="button" class="mini secondary">Simpan pisau ke model</button>
+            </div>
+
+            <details class="beg-optional">
+              <summary>Ukuran lembaran papan standar (opsional, bawaan 1220 × 2440 mm)</summary>
+              <div class="form-grid compact">
+                <label for="beg-sheet-w">Lebar lembaran (mm)
+                  <input id="beg-sheet-w" class="num" type="number" min="50" step="10" value="1220">
+                </label>
+                <label for="beg-sheet-h">Panjang lembaran (mm)
+                  <input id="beg-sheet-h" class="num" type="number" min="50" step="10" value="2440">
+                </label>
+              </div>
+            </details>
+
+            <div class="beg-step-footer">
+              <button id="beg-back-step1-btn" type="button" class="secondary">Kembali ke Langkah 1</button>
+              <button id="beg-next-step3-btn" type="button" class="primary" disabled>Lanjut: Hitung &amp; Simulasi</button>
+            </div>
+          </div>
+
+          <div id="beg-tool-preview-card" class="card beg-preview-card">
+            <div class="card-head">
+              <h2 id="beg-preview-title">Pratinjau 3D Mata Pisau</h2>
+              <div class="btn-row">
+                <button id="beg-preview-3d-btn" type="button" class="mini active-toggle" aria-pressed="true">3D Solid</button>
+                <button id="beg-preview-2d-btn" type="button" class="mini" aria-pressed="false">2D Teknis</button>
+                <button id="beg-preview-spin-btn" type="button" class="mini" aria-pressed="false">Putar</button>
+                <button id="beg-preview-reset-btn" type="button" class="mini">Reset sudut</button>
+              </div>
+            </div>
+            <div class="canvas-box beg-preview-stage">
+              <canvas id="beg-tool-preview-canvas" class="tool-canvas-el" width="460" height="320" tabindex="0" aria-label="Pratinjau 3D mata pisau CNC. Seret dengan tetikus atau gunakan tombol panah untuk memutar."></canvas>
+              <div class="beg-preview-caption">
+                <span id="beg-preview-hint">Seret atau pakai tombol panah untuk memutar</span>
+                <span id="beg-preview-type-chip" class="beg-preview-type-tag">-</span>
+              </div>
+            </div>
+            <div id="beg-reach-gauge" class="reach-gauge num" role="status"></div>
+            <p id="beg-preview-effect" class="beg-preview-effect"></p>
+            <div id="beg-preview-specs" class="tool-specs-grid num"></div>
           </div>
         </div>
       </div>
@@ -226,8 +252,8 @@
             <div class="form-grid compact">
               <label for="beg-machine-select">Pengendali mesin CNC di PT (tanyakan ke operator PT)
                 <select id="beg-machine-select">
-                  <option value="grbl" selected>GRBL (.nc) — CNC Router lokal / rakitan</option>
-                  <option value="mach3">Mach3 (.tap) — Mesin industri / Windows</option>
+                  <option value="grbl" selected>GRBL (.nc), CNC Router lokal / rakitan</option>
+                  <option value="mach3">Mach3 (.tap), Mesin industri / Windows</option>
                   <option value="linuxcnc">LinuxCNC (.ngc)</option>
                 </select>
               </label>
@@ -245,7 +271,7 @@
               <h2>Ringkasan untuk Operator PT</h2>
               <div class="btn-row">
                 <span id="beg-summary-badge" class="chip">Tahap koordinasi awal</span>
-                <button id="beg-copy-summary-btn" type="button" class="mini primary">Salin ringkasan</button>
+                <button id="beg-copy-summary-btn" type="button" class="mini secondary">Salin ringkasan</button>
               </div>
             </div>
             <textarea id="beg-pt-summary" class="pt-summary-text num" readonly rows="10" aria-label="Ringkasan koordinasi operator PT"></textarea>
@@ -379,11 +405,13 @@
               <div class="btn-row">
                 <button id="tool-preview-3d-btn" type="button" class="mini active-toggle" aria-pressed="true">3D Solid</button>
                 <button id="tool-preview-2d-btn" type="button" class="mini" aria-pressed="false">2D Teknis</button>
+                <button id="tool-preview-spin-btn" type="button" class="mini" aria-pressed="false">Putar</button>
+                <button id="tool-preview-reset-btn" type="button" class="mini">Reset sudut</button>
               </div>
             </div>
             <div class="tool-preview-wrap">
               <div class="canvas-box">
-                <canvas id="tool-preview-canvas" class="tool-canvas-el" width="220" height="240" aria-label="Pratinjau geometri mata pisau 3D dan 2D"></canvas>
+                <canvas id="tool-preview-canvas" class="tool-canvas-el" width="220" height="240" tabindex="0" aria-label="Pratinjau geometri mata pisau 3D dan 2D"></canvas>
               </div>
               <div id="tool-specs-readout" class="tool-specs-grid num"></div>
             </div>
@@ -688,7 +716,7 @@
                   <div>
                     <span id="hud-engine">WebGL 3D Solid</span>
                     <span class="hud-muted"> · </span>
-                    <span id="hud-tool">—</span>
+                    <span id="hud-tool">-</span>
                     <span class="hud-muted"> · </span>
                     <span id="hud-time">0.0 s</span>
                     <span class="hud-muted"> · </span>
@@ -753,10 +781,10 @@
             <h2>Keluaran Mesin CNC</h2>
             <div class="btn-row">
               <button id="preview-su-btn" type="button" disabled>Pratinjau di SketchUp</button>
-              <button id="save-gcode-btn" type="button" class="primary" disabled>Simpan kode mesin</button>
+              <button id="save-gcode-btn" type="button" class="primary expert-only-control" disabled>Simpan kode mesin</button>
             </div>
           </div>
-          <div class="form-grid compact">
+          <div class="form-grid compact expert-only-control">
             <label for="machine-select">Pengendali mesin CNC tujuan
               <select id="machine-select">
                 <option value="grbl" selected>GRBL (.nc)</option>

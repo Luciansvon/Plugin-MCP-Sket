@@ -296,7 +296,7 @@
     }
     let shankNote = '';
     if (shank >= 10) {
-      shankNote = `Gagang besar Ø${fmt(shank, 1)} mm — pastikan penjepit mesin PT muat.`;
+      shankNote = `Gagang besar Ø${fmt(shank, 1)} mm, pastikan penjepit mesin PT muat.`;
     }
     let holeNote = '';
     if (analysis.minHoleSpanMm !== null && dia > analysis.minHoleSpanMm - 0.1) {
@@ -538,7 +538,7 @@
     if (ctx.camEligible && !ctx.blocked) {
       statusLabel = 'SIAP DISIMPAN (Kode Mesin Sudah Terhitung)';
     } else if (ctx.blocked) {
-      statusLabel = 'PERLU PERBAIKAN — EKSPOR DITAHAN';
+      statusLabel = 'PERLU PERBAIKAN (EKSPOR DITAHAN)';
     } else if (ctx.hadCamBefore || ctx.dirtyAfterChange) {
       statusLabel = 'PERLU HITUNG ULANG (Ada Perubahan Pisau/Mesin/Setelan)';
     } else if (ctx.nestEligible) {
@@ -616,7 +616,7 @@
     } else if (ctx.dxfEligible) {
       lines.push('- Berkas gambar koordinasi awal: DXF lembaran siap diekspor (belum berisi kode G-code pisau/kecepatan mesin).');
     } else {
-      lines.push('- Berkas keluaran: belum tersedia — hitung ulang setelah menanyakan jenis mesin & stok pisau operator PT.');
+      lines.push('- Berkas keluaran: belum tersedia, hitung ulang setelah menanyakan jenis mesin & stok pisau operator PT.');
     }
 
     if (ctx.camEligible && Array.isArray(ctx.safetyErrors) && ctx.safetyErrors.length) {
@@ -632,6 +632,51 @@
     return lines.join('\n');
   }
 
+  function describeCutterEffect(tool) {
+    if (!tool || typeof tool !== 'object') {
+      return {
+        shortType: 'Mata Pisau CNC',
+        effectText: 'Pilih salah satu mata pisau untuk melihat arah spiral dan perbandingan bilah tajam terhadap tebal papan.'
+      };
+    }
+    const type = String(tool.tool_type || 'end_mill');
+    const dir = String(tool.cut_direction || '');
+    if (type === 'compression' || dir === 'compression') {
+      return {
+        shortType: 'Spiral Kompresi (Naik + Turun)',
+        effectText: 'Ujung bawah menarik serat ke atas sedangkan bagian atas menekan serat ke bawah, sehingga tepi atas dan bawah papan HPL atau tripleks sama-sama rapi tanpa gompal.'
+      };
+    }
+    if (type === 'down_cut' || dir === 'downcut') {
+      return {
+        shortType: 'Spiral Down-cut (Tekan Bawah)',
+        effectText: 'Alur spiral mendorong serbuk ke bawah sehingga bibir atas potongan atau alur kantong tetap mulus, cocok untuk papan berlapis.'
+      };
+    }
+    if (type === 'ball_nose' || type === 'tapered_ball') {
+      return {
+        shortType: type === 'tapered_ball' ? 'Ujung Bulat Tirus (Ukiran)' : 'Ujung Bulat (3D)',
+        effectText: 'Ujung setengah bola mengukir lengkungan permukaan 3 dimensi secara halus tanpa menyisakan undakan tajam.'
+      };
+    }
+    if (type === 'v_bit') {
+      return {
+        shortType: `Pisau Huruf V ${fmt(tool.v_angle_deg || 90, 0)}°`,
+        effectText: 'Ujung runcing bersudut membentuk alur lancip untuk huruf, garis motif, dan talang tepi miring.'
+      };
+    }
+    if (type === 'drill' || type === 'forstner') {
+      return {
+        shortType: type === 'forstner' ? 'Bor Forstner (Engsel)' : 'Mata Bor Pasak',
+        effectText: 'Membuat lubang bulat tegak lurus untuk pasak posisi dua sisi atau dudukan engsel.'
+      };
+    }
+    return {
+      shortType: dir === 'straight' ? 'Bilah Lurus' : 'Spiral Up-cut (Tarik Atas)',
+      effectText: 'Alur spiral menarik serbuk kayu ke atas sehingga alur potong cepat bersih dan bilah tetap dingin, cocok untuk pemotongan tembus atau kayu solid.'
+    };
+  }
+
   window.SketBeginner = {
     THICK_BOARD_MM,
     SMALL_PART_MM,
@@ -644,6 +689,7 @@
     checkToolEligibility,
     analyzeBoards,
     recommendTools,
+    describeCutterEffect,
     translateSafetyCheck,
     buildOperatorSummary
   };
