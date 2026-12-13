@@ -688,6 +688,56 @@ def exercise_review(browser, output, width, height):
     reply(page, result=FIXTURE_CAM)
     expect(page.locator("#geometry-history")).to_be_hidden()
     expect(page.locator("#save-gcode-btn")).to_be_enabled()
+    # Near-coincident floors meeting two opposite edges are a possible lateral bore.
+    # Keep the two skins intact, and never submit a partial job without a deliberate choice.
+    edge = {**FIXTURE_PARTS[0], "name": "Pengunci", "thickness_mm": 18.002, "pockets": [
+        {"side": "top", "depth_mm": 14.002, "points": [[10,0],[10,400],[22,400],[22,0]]},
+        {"side": "bottom", "depth_mm": 13, "points": [[22,0],[22,400],[10.0006,400],[10,0]]},
+    ]}
+    page.locator("#scan-selection-btn").click()
+    reply(page, result={"parts": [edge, parts[1], {**edge, "id": "part_3"}]})
+    page.locator("#tab-parts").click()
+    page.locator("#nest-btn").click()
+    expect(page.locator("#review-title")).to_contain_text("Lubang dari tepi")
+    expect(page.locator("#review-top")).to_have_count(0)
+    expect(page.locator(".edge-section").first).to_contain_text("5,002 mm")
+    expect(page.locator("#export-dxf-btn")).to_be_disabled()
+    expect(page.locator("#save-gcode-btn")).to_be_disabled()
+    assert page.evaluate("window.cncRequests.at(-1).action") == "scan_parts"
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.screenshot(path=output / f"edge-{width}x{height}.png")
+    page.locator("#review-apply").click()
+    page.wait_for_function("() => window.cncRequests.at(-1).action === 'nest_and_dxf'")
+    assert page.evaluate("window.cncRequests.at(-1).data.parts") == [parts[1]]
+    reply(page, result=FIXTURE_NEST)
+    expect(page.locator("#partial-history")).to_contain_text("2")
+    with page.expect_event("dialog") as prompt:
+        page.once("dialog", lambda dialog: dialog.dismiss())
+        page.locator("#export-dxf-btn").click()
+    assert "Pengunci" in prompt.value.message
+    expect(page.locator("#notice")).to_contain_text("dibatalkan")
+    page.locator("#restore-parts").click()
+    expect(page.locator("#part-rows tr")).to_have_count(3)
+    expect(page.locator("#export-dxf-btn")).to_be_disabled()
+    page.locator("#tab-advanced").click()
+    page.locator("#calc-all-btn").click()
+    expect(page.locator("#review-apply")).to_contain_text("Pisahkan 2")
+    page.locator("#review-apply").click()
+    page.wait_for_function("() => window.cncRequests.at(-1).action === 'generate_cam'")
+    assert page.evaluate("window.cncRequests.at(-1).data.parts") == [parts[1]]
+    reply(page, result=FIXTURE_CAM)
+    with page.expect_event("dialog") as prompt:
+        page.once("dialog", lambda dialog: dialog.dismiss())
+        page.locator("#save-gcode-btn").click()
+    assert "Pengunci" in prompt.value.message
+    expect(page.locator("#notice")).to_contain_text("dibatalkan")
+    page.locator("#scan-selection-btn").click()
+    reply(page, result={"parts": [edge]})
+    page.locator("#tab-parts").click()
+    page.locator("#nest-btn").click()
+    expect(page.locator("#review-apply")).to_be_hidden()
+    expect(page.locator("#partial-history")).to_be_hidden()
+    expect(page.locator("#export-dxf-btn")).to_be_disabled()
     assert not page.evaluate("window.cncRequests.some(r=>r.action.startsWith('export_'))")
     assert not errors, errors
     page.close()

@@ -6,8 +6,9 @@
     partTabs: {},
     geometry: {},
     reviewUndo: null,
-    needsFlip: false,
+    preflightBlocked: false,
     parts: [],
+    fullSelection: null,
     tools: [],
     materials: [],
     material: 'softwood',
@@ -292,7 +293,7 @@
 
   function invalidateResults(message) {
     window.SketCamReview.clear();
-    state.needsFlip = false;
+    state.preflightBlocked = false;
     state.reviewUndo = null;
     el('review-history').hidden = true;
     state.revision += 1;
@@ -372,7 +373,7 @@
     if (!state.parts.length) {
       btn.textContent = 'Pindai pilihan';
       btn.dataset.step = 'scan';
-    } else if (state.needsFlip || (eligibleCam() && hasSafetyError(state.camResult))) {
+    } else if (state.preflightBlocked || (eligibleCam() && hasSafetyError(state.camResult))) {
       btn.textContent = 'Periksa masalah';
       btn.dataset.step = 'review';
     } else if (!eligibleNest() && state.activeView === 'parts') {
@@ -482,7 +483,8 @@
       const tr = document.createElement('tr');
       const feats = [];
       if (p.through_holes && p.through_holes.length) feats.push(`${p.through_holes.length} lubang`);
-      if (p.pockets && p.pockets.length) feats.push(`${p.pockets.length} kantong`);
+      if (window.SketCamReview.edgeSection(p)) feats.push('Lubang dari tepi');
+      else if (p.pockets && p.pockets.length) feats.push(`${p.pockets.length} kantong`);
       if (p.drills && p.drills.length) feats.push(`${p.drills.length} bor`);
       if (p.has_3d_surface) feats.push('3D');
 
@@ -1143,10 +1145,11 @@
   }
 
   async function scanParts(scope) {
+    if (state.fullSelection) restoreParts();
     setGeometry({});
     state.partTabs = {};
     updateTabSummary();
-    state.needsFlip = false;
+    state.preflightBlocked = false;
     state.reviewUndo = null;
     el('review-history').hidden = true;
     window.SketCamReview.clear();
@@ -1167,12 +1170,47 @@
     setNotice(state.parts.length ? `${state.parts.length} papan siap ditata.` : 'Tidak ditemukan grup atau komponen papan.', state.parts.length === 0);
   }
 
+  function restoreParts() {
+    if (!state.fullSelection) return;
+    state.parts = state.fullSelection;
+    state.fullSelection = null;
+    el('partial-history').hidden = true;
+    invalidateResults('Semua papan kembali. Hitung ulang sebelum ekspor.');
+    renderParts();
+  }
+
+  // Check before nesting as well as CAM. Otherwise a separate DXF request
+  // could still represent both walls of an edge passage as face pockets.
+  function reviewEdgeSlots(nesting) {
+    const edges = state.parts.filter(window.SketCamReview.edgeSection);
+    if (!edges.length) return false;
+    const revision = state.revision;
+    const remaining = state.parts.filter((p) => !edges.includes(p));
+    state.preflightBlocked = true;
+    setNotice('Periksa lubang dari tepi sebelum melanjutkan.', true);
+    window.SketCamReview.reviewEdges(state.parts, edges, nesting, () => {
+      if (state.busy || revision !== state.revision || !remaining.length) return;
+      invalidateResults();
+      state.fullSelection = state.parts;
+      state.parts = remaining;
+      const omitted = edges.reduce((n, p) => n + Number(p.qty ?? 1), 0);
+      const names = [...new Set(edges.map((p) => p.name))].join(', ');
+      el('partial-summary').textContent = 'CAM dan DXF sebagian · ' + omitted +
+        ' papan belum dikerjakan (' + names + ').';
+      el('partial-history').hidden = false;
+      renderParts();
+      runGuarded(nesting ? runNest : runGenerateCam, 'Menghitung papan lainnya…');
+    });
+    return true;
+  }
+
   async function runNest() {
     window.SketCamReview.clear();
-    state.needsFlip = false;
+    state.preflightBlocked = false;
     state.camRevision = null;
     state.nestRevision = null;
     if (!validQuantities()) throw new Error('Periksa jumlah setiap papan. Maksimal 500 papan per pekerjaan. Gunakan bilangan bulat 1–500.');
+    if (reviewEdgeSlots(true)) return;
     const revision = state.revision;
     const res = await runBackend('nest_and_dxf', {
       parts: jobParts(),
@@ -1253,7 +1291,7 @@
   function showReview(result) {
     const revision = state.revision;
     window.SketCamReview.render(result, state, reviewNavigate, (changes) => {
-      if (revision !== state.revision || state.busy || (!eligibleCam() && !state.needsFlip)) return;
+      if (revision !== state.revision || state.busy || (!eligibleCam() && !state.preflightBlocked)) return;
       const prior = {
         pin: el('ds-pin-dia').value, flip: el('ds-enabled').checked,
         skipSurface: !el('s3d-enabled').checked, tabs: { ...state.partTabs }, geometry: state.geometry
@@ -1290,7 +1328,7 @@
 
   async function runGenerateCam() {
     window.SketCamReview.clear();
-    state.needsFlip = false;
+    state.preflightBlocked = false;
     if (!state.parts.length) {
       setNotice('Pindai papan terlebih dahulu sebelum menghitung jalur potong.', true);
       return;
@@ -1299,10 +1337,11 @@
     state.nestRevision = null;
     const adv = advancedConfigs();
     if (!validQuantities()) throw new Error('Periksa jumlah setiap papan. Maksimal 500 papan per pekerjaan. Gunakan bilangan bulat 1–500.');
+    if (reviewEdgeSlots(false)) return;
     const bottom = state.parts.some((p) => p.side === 'bottom' ||
       [...(p.pockets || []), ...(p.drills || [])].some((feature) => feature.side === 'bottom'));
     if (bottom && !adv.double_sided.enabled) {
-      state.needsFlip = true;
+      state.preflightBlocked = true;
       setNotice('Ada fitur di sisi bawah. Periksa mode dua sisi.', true);
       showReview({ safety_checks: [{ level: 'error', code: 'two_sided_required' }] });
       return;
@@ -1348,9 +1387,17 @@
     setNotice('Pustaka mata pisau disimpan ke model.', false);
   }
 
+  function confirmPartialExport() {
+    if (!state.fullSelection || window.confirm(el('partial-summary').textContent +
+      '\nSimpan hanya papan yang disertakan?')) return true;
+    setNotice('Ekspor dibatalkan. Tidak ada berkas yang disimpan.', false);
+    return false;
+  }
+
   async function exportDxf() {
     if (!eligibleDxf()) throw new Error('DXF lama tidak lagi cocok dengan setelan. Hitung ulang penataan atau CAM.');
     const useNest = !eligibleCam() && eligibleNest() && hasDxf(state.nestResult);
+    if (!confirmPartialExport()) return;
     const res = await callHost('export_dxf', {
       result_source: useNest ? 'nest' : 'cam', source: 'panel',
       job_id: useNest ? state.nestJobId : state.camJobId
@@ -1363,6 +1410,7 @@
       setNotice('Ekspor kode mesin ditahan karena pemeriksaan keamanan bermasalah.', true);
       return;
     }
+    if (!confirmPartialExport()) return;
     const res = await callHost('export_gcode', { source: 'panel', job_id: state.camJobId });
     if (!res.cancelled && res.files) {
       setNotice(`${res.files.length} berkas kode mesin CNC berhasil disimpan.`, false);
@@ -1446,6 +1494,9 @@
 
   function bindEvents() {
     bindTabs();
+    el('restore-parts').addEventListener('click', () => {
+      if (!state.busy) restoreParts();
+    });
     el('review-hide').addEventListener('click', () => { el('cam-review').hidden = true; });
     el('review-undo').addEventListener('click', () => {
       if (state.reviewUndo) applyReview(state.reviewUndo, null, '');

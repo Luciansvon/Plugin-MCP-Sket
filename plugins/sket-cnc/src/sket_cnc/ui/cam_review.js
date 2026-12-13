@@ -87,12 +87,71 @@
     const top = p.pockets.find((pk) => pk.side === 'top');
     const bottom = p.pockets.find((pk) => pk.side === 'bottom');
     if (!top || !bottom || top.depth_mm + bottom.depth_mm < p.thickness_mm ||
-        top.points.length !== 4 || bottom.points.length !== 4 ||
+        top.points?.length !== 4 || bottom.points?.length !== 4 ||
         !top.points.every(([x,y]) => bottom.points.some(([a,b]) => Math.hypot(x-a,y-b) <= 0.001))) return null;
     return { id: p.id, thickness: p.thickness_mm, top: top.depth_mm, bottom: bottom.depth_mm };
   }
 
+  // Two internal floors projected onto the same footprint can be the walls
+  // of a passage through the narrow edges. Never turn those into face cuts.
+  function edgeSection(p) {
+    if (!p.outline?.length || p.pockets?.length !== 2) return null;
+    const pair = pairedRebate(p);
+    if (!pair) return null;
+    const { thickness, top, bottom } = pair;
+    const layers = [thickness - top, top + bottom - thickness, thickness - bottom];
+    if (!layers.every((n) => n > 0.001)) return null;
+    const ring = p.pockets.find((pk) => pk.side === 'top').points;
+    const onSegment = ([x,y], [a,b], [c,d]) => {
+      const dx = c-a, dy = d-b, length = Math.hypot(dx,dy);
+      if (length <= 0.001) return false;
+      const t = Math.max(0, Math.min(1, ((x-a)*dx + (y-b)*dy) / (length*length)));
+      return Math.hypot(x-a-t*dx, y-b-t*dy) <= 0.001;
+    };
+    const atEdge = ring.map((point, i) => p.outline.some((a, j) => {
+      const b = p.outline[(j+1) % p.outline.length];
+      return onSegment(point,a,b) && onSegment(ring[(i+1)%4],a,b);
+    }));
+    return (atEdge[0] && atEdge[2]) || (atEdge[1] && atEdge[3]) ? layers : null;
+  }
+
+  function reviewEdges(parts, edges, nesting, separate) {
+    clear();
+    const count = (list) => list.reduce((sum, part) => sum + Number(part.qty ?? 1), 0);
+    const n = count(edges), other = count(parts) - n;
+    el('review-title').textContent = 'Lubang dari tepi terdeteksi pada ' + n + ' papan';
+    const item = row(names(edges),
+      'Bentuk ini menyerupai lubang dari tepi sempit. Pemotongan dari atas atau bawah akan membuka dinding kayu.');
+    const copy = item.querySelector('.review-copy');
+    const groups = new Map();
+    edges.forEach((p) => {
+      const label = edgeSection(p).map(mm).join('|');
+      if (!groups.has(label)) groups.set(label, []);
+      groups.get(label).push(p);
+    });
+    groups.forEach((boards, label) => {
+      if (groups.size > 1) copy.append(node('strong', names(boards)));
+      const section = node('div', '', 'edge-section');
+      label.split('|').forEach((size, i) => {
+        const cell = node('span', i === 1 ? 'Lubang' : 'Kayu');
+        cell.append(node('b', size + ' mm'));
+        section.append(cell);
+      });
+      copy.append(section);
+    });
+    el('review-hint').textContent = other ?
+      'Papan yang dipisahkan tidak masuk CAM maupun DXF. Model tetap utuh.' :
+      'Semua papan ini perlu ditangani terpisah. Pindai pilihan lain untuk melanjutkan.';
+    const button = el('review-apply');
+    button.hidden = !other;
+    button.disabled = !other;
+    button.textContent = 'Pisahkan ' + n + ' papan & ' + (nesting ? 'tata ' : 'hitung ') + other + ' lainnya';
+    button.onclick = other ? separate : null;
+    open();
+  }
+
   function addDepths(item, boards, actions) {
+    if (boards.some(edgeSection)) return;
     const pairs = boards.map(pairedRebate).filter(Boolean);
     if (!pairs.length || pairs.length !== boards.length) return;
     const { thickness, top, bottom } = pairs[0];
@@ -142,6 +201,7 @@
     el('cam-review').hidden = true;
     el('review-items').replaceChildren();
     el('review-apply').onclick = null;
+    el('review-apply').textContent = 'Terapkan & hitung ulang';
     el('review-apply').disabled = true;
     el('review-items').onchange = null;
     el('review-items').oninput = null;
@@ -243,5 +303,5 @@
     open();
   }
 
-  window.SketCamReview = { render, clear, open };
+  window.SketCamReview = { render, clear, open, edgeSection, reviewEdges };
 })();
