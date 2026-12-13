@@ -3,6 +3,10 @@
 
   const state = {
     activeView: 'parts',
+    partTabs: {},
+    geometry: {},
+    reviewUndo: null,
+    needsFlip: false,
     parts: [],
     tools: [],
     materials: [],
@@ -287,6 +291,10 @@
   }
 
   function invalidateResults(message) {
+    window.SketCamReview.clear();
+    state.needsFlip = false;
+    state.reviewUndo = null;
+    el('review-history').hidden = true;
     state.revision += 1;
     state.nestRevision = null;
     state.camRevision = null;
@@ -364,6 +372,9 @@
     if (!state.parts.length) {
       btn.textContent = 'Pindai pilihan';
       btn.dataset.step = 'scan';
+    } else if (state.needsFlip || (eligibleCam() && hasSafetyError(state.camResult))) {
+      btn.textContent = 'Periksa masalah';
+      btn.dataset.step = 'review';
     } else if (!eligibleNest() && state.activeView === 'parts') {
       btn.textContent = 'Tata papan';
       btn.dataset.step = 'nest';
@@ -414,6 +425,7 @@
       pocket_strategy: el('ops-pocket-strategy').value,
       drill_mode: el('ops-drill-mode').value,
       peck_step_mm: parseNum('ops-peck-step', 3, 0.5),
+      part_tab_counts: { ...state.partTabs },
       tab_count: Math.round(parseNum('ops-tab-count', 0, 0, 12)),
       tab_width_mm: parseNum('ops-tab-width', 10, 0.5),
       tab_height_mm: parseNum('ops-tab-height', 2.5, 0),
@@ -476,7 +488,7 @@
 
       tr.appendChild(makeCell(p.name));
       tr.appendChild(makeCell(`${Math.round(numeric(p.width_mm, 0))} x ${Math.round(numeric(p.height_mm, 0))}`));
-      tr.appendChild(makeCell(numeric(p.thickness_mm, 0).toFixed(1)));
+      tr.appendChild(makeCell(Number(p.thickness_mm).toLocaleString('id-ID', {maximumFractionDigits: 3})));
 
       const grainTd = document.createElement('td');
       const grain = document.createElement('select');
@@ -1062,9 +1074,8 @@
     el('save-gcode-btn').disabled = blocked;
     el('export-dxf-btn').disabled = !eligibleDxf();
     if (blocked) {
-      const messages = Array.from(new Set((res.safety_checks || []).filter(isSafetyError).map((c) => c.message || c.code || 'kesalahan keamanan')));
-      const extra = Math.max(0, messages.length - 1);
-      setNotice(`Ekspor kode mesin ditahan: ${messages[0]}${extra ? `; ${extra} alasan lain` : ''}. Perbaiki sebelum mengekspor.`, true);
+      const count = res.safety_checks.filter(isSafetyError).length;
+      setNotice('Ekspor ditahan. Ada ' + count + ' masalah yang perlu diperiksa.', true);
     }
 
     const sum = res.summary || {};
@@ -1132,6 +1143,13 @@
   }
 
   async function scanParts(scope) {
+    setGeometry({});
+    state.partTabs = {};
+    updateTabSummary();
+    state.needsFlip = false;
+    state.reviewUndo = null;
+    el('review-history').hidden = true;
+    window.SketCamReview.clear();
     if (state.camResult || state.nestResult) invalidateResults();
     const res = await callHost('scan_parts', { scope });
     if (res.diagnostics?.some((item) => item.code !== "hidden_entity_skipped")) {
@@ -1150,12 +1168,14 @@
   }
 
   async function runNest() {
+    window.SketCamReview.clear();
+    state.needsFlip = false;
     state.camRevision = null;
     state.nestRevision = null;
     if (!validQuantities()) throw new Error('Periksa jumlah setiap papan. Maksimal 500 papan per pekerjaan. Gunakan bilangan bulat 1–500.');
     const revision = state.revision;
     const res = await runBackend('nest_and_dxf', {
-      parts: state.parts,
+      parts: jobParts(),
       sheet: sheetConfig(),
       corner_relief: cornerReliefConfig(),
       revision,
@@ -1175,7 +1195,102 @@
     setNotice(`Penataan selesai (${res.sheets.length} lembar, efisiensi ${res.efficiency_pct}%).`, false);
   }
 
+  function setGeometry(geometry) {
+    state.geometry = geometry;
+    const edits = [];
+    if (geometry.slots) edits.push(geometry.slots.length + ' slot persegi panjang');
+    if (geometry.depths) edits.push('coakan ' + geometry.depths.top + ' mm atas dan ' +
+      geometry.depths.bottom + ' mm bawah pada ' + geometry.depths.ids.length + ' papan');
+    el('geometry-applied').textContent = 'CAM dan DXF berbeda dari model · ' + edits.join(' · ');
+    el('geometry-history').hidden = !edits.length;
+  }
+
+  function jobParts() {
+    const { slots = [], depths } = state.geometry;
+    if (!slots.length && !depths) return state.parts;
+    return state.parts.map((p) => {
+      const part = { ...p };
+      const edits = slots.filter((s) => s.id === p.id);
+      if (edits.length) {
+        part.through_holes = p.through_holes.slice();
+        edits.forEach((s) => { part.through_holes[s.index] = s.hole.rect; });
+      }
+      if (depths?.ids.includes(p.id)) {
+        part.pockets = p.pockets.map((pk) => ({ ...pk, depth_mm: depths[pk.side] }));
+      }
+      return part;
+    });
+  }
+
+  function updateTabSummary() {
+    const rows = state.parts.filter((p) => Object.prototype.hasOwnProperty.call(state.partTabs, p.id));
+    el('part-tabs-summary').hidden = rows.length === 0;
+    el('part-tabs-info').textContent = 'Tab khusus per papan · ' +
+      rows.map((p) => p.name + ' (' + state.partTabs[p.id] + ')').join(', ');
+  }
+
+  function reviewNavigate(view, boards = [], holes = null) {
+    el('cam-review').hidden = true;
+    switchView(view);
+    const rows = Array.from(el('part-rows').rows);
+    rows.forEach((tr, idx) => {
+      tr.classList.remove('review-affected');
+      tr.querySelector('.review-feature')?.remove();
+      const p = state.parts[idx];
+      if (!boards.includes(p)) return;
+      tr.classList.add('review-affected');
+      const info = document.createElement('div');
+      info.className = 'review-feature';
+      info.textContent = holes ? 'Periksa lubang ' + holes[p.id].join(', ') :
+        (p.pockets || []).map((pk) => (pk.side === 'bottom' ? 'Bawah ' : 'Atas ') +
+          Number(pk.depth_mm).toLocaleString('id-ID') + ' mm').join(' · ');
+      tr.cells[0].append(info);
+    });
+    const target = el('part-rows').querySelector('.review-affected') || el('view-' + view);
+    target.scrollIntoView({ block: 'center' });
+  }
+
+  function showReview(result) {
+    const revision = state.revision;
+    window.SketCamReview.render(result, state, reviewNavigate, (changes) => {
+      if (revision !== state.revision || state.busy || (!eligibleCam() && !state.needsFlip)) return;
+      const prior = {
+        pin: el('ds-pin-dia').value, flip: el('ds-enabled').checked,
+        skipSurface: !el('s3d-enabled').checked, tabs: { ...state.partTabs }, geometry: state.geometry
+      };
+      const notes = [];
+      if (changes.flip) notes.push('dua sisi aktif');
+      if (changes.pin) notes.push('pasak Ø' + changes.pin + ' mm');
+      if (changes.tabs) notes.push('tab khusus pada ' + Object.keys(changes.tabs).length + ' papan');
+      if (changes.skipSurface) notes.push('ukiran 3D dilewati');
+      const next = { ...prior, ...changes, tabs: { ...prior.tabs, ...changes.tabs } };
+      next.geometry = { ...prior.geometry };
+      if (changes.slots) { next.geometry.slots = changes.slots; notes.push('bentuk slot'); }
+      if (changes.depths) { next.geometry.depths = changes.depths; notes.push('kedalaman coakan'); }
+      applyReview(next, prior, notes.join(' · '));
+    });
+  }
+
+  function applyReview(next, prior, notes) {
+    if (state.busy) return;
+    invalidateResults();
+    el('ds-enabled').checked = next.flip;
+    el('ds-pin-dia').value = next.pin;
+    el('s3d-enabled').checked = !next.skipSurface;
+    setGeometry(next.geometry);
+    state.partTabs = next.tabs;
+    updateTabSummary();
+    if (prior) {
+      state.reviewUndo = prior;
+      el('review-applied').textContent = 'Diterapkan untuk sesi ini · ' + notes;
+      el('review-history').hidden = false;
+    }
+    runGuarded(runGenerateCam, 'Memeriksa ulang seluruh lintasan…');
+  }
+
   async function runGenerateCam() {
+    window.SketCamReview.clear();
+    state.needsFlip = false;
     if (!state.parts.length) {
       setNotice('Pindai papan terlebih dahulu sebelum menghitung jalur potong.', true);
       return;
@@ -1184,9 +1299,17 @@
     state.nestRevision = null;
     const adv = advancedConfigs();
     if (!validQuantities()) throw new Error('Periksa jumlah setiap papan. Maksimal 500 papan per pekerjaan. Gunakan bilangan bulat 1–500.');
+    const bottom = state.parts.some((p) => p.side === 'bottom' ||
+      [...(p.pockets || []), ...(p.drills || [])].some((feature) => feature.side === 'bottom'));
+    if (bottom && !adv.double_sided.enabled) {
+      state.needsFlip = true;
+      setNotice('Ada fitur di sisi bawah. Periksa mode dua sisi.', true);
+      showReview({ safety_checks: [{ level: 'error', code: 'two_sided_required' }] });
+      return;
+    }
     const revision = state.revision;
     const res = await runBackend('generate_cam', {
-      parts: state.parts,
+      parts: jobParts(),
       sheet: sheetConfig(),
       corner_relief: cornerReliefConfig(),
       tools: state.tools,
@@ -1203,7 +1326,8 @@
     if (revision !== state.revision) return;
     renderCamResult(res);
     switchView('output');
-    if (!hasSafetyError(res)) {
+    if (hasSafetyError(res)) showReview(res);
+    else {
       setNotice(`Jalur CNC siap (${res.summary.total_operations} operasi, estimasi ${res.summary.estimated_minutes} menit).`, false);
     }
   }
@@ -1322,6 +1446,21 @@
 
   function bindEvents() {
     bindTabs();
+    el('review-hide').addEventListener('click', () => { el('cam-review').hidden = true; });
+    el('review-undo').addEventListener('click', () => {
+      if (state.reviewUndo) applyReview(state.reviewUndo, null, '');
+    });
+    el('reset-geometry').addEventListener('click', () => {
+      if (state.busy) return;
+      setGeometry({});
+      invalidateResults('Geometri model dipulihkan. Hitung ulang sebelum ekspor.');
+    });
+    const resetTabs = () => { state.partTabs = {}; updateTabSummary(); };
+    el('ops-tab-count').addEventListener('input', resetTabs);
+    el('reset-part-tabs').addEventListener('click', () => {
+      resetTabs();
+      invalidateResults('Jumlah tab umum berlaku untuk seluruh papan. Hitung ulang sebelum ekspor.');
+    });
     el('theme-toggle-btn').addEventListener('click', () => {
       applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
     });
@@ -1335,7 +1474,8 @@
     el('scan-model-btn').addEventListener('click', () => runGuarded(() => scanParts('model'), 'Memindai model dari SketchUp…'));
     el('primary-action').addEventListener('click', () => {
       const step = el('primary-action').dataset.step;
-      if (step === 'scan') runGuarded(() => scanParts('auto'), 'Memindai papan dari SketchUp…');
+      if (step === 'review') window.SketCamReview.open();
+      else if (step === 'scan') runGuarded(() => scanParts('auto'), 'Memindai papan dari SketchUp…');
       else if (step === 'nest') runGuarded(runNest, 'Menata lembaran papan dan membuat DXF…');
       else if (step === 'cam') runGuarded(runGenerateCam, 'Menghitung jalur potong CNC dan kode mesin…');
       else if (step === 'export_gcode') runGuarded(exportGcode, 'Menyimpan kode mesin CNC…');

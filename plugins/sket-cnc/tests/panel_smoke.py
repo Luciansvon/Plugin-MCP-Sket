@@ -2,7 +2,6 @@
 
 import argparse
 import copy
-import os
 import shutil
 from pathlib import Path
 
@@ -592,6 +591,109 @@ def check_sket_cnc_simulation(page: Page) -> None:
     print("PASS Sket CNC 11 tool profiles, WebGL profile parity, rotated focus dimensions, and whole-sheet null focus.")
 
 
+def exercise_review(browser, output, width, height):
+    page = browser.new_page(viewport={"width": width, "height": height}, reduced_motion="reduce")
+    errors = []
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    page.add_init_script(HOST_SCRIPT)
+    page.goto(PANEL.as_uri())
+    page.wait_for_function("() => window.cncRequests.length > 0")
+    bit = {**FIXTURE_TOOLS[0], "id": "drill_5", "tool_type": "drill", "number": 7, "diameter_mm": 5}
+    reply(page, result={"model_key": "test", "library": {"tools": [*FIXTURE_TOOLS, bit]}})
+    page.locator("#scan-selection-btn").click()
+    slot = [[10,10],[28,10],[28,10.3],[29,10.3],[29,60],[10,60]]
+    pair = [{"points": [[100,100],[120,100],[120,130],[100,130]], "side": face, "depth_mm": depth}
+            for face, depth in [("top", 14),("bottom",13)]]
+    parts = [
+        {**FIXTURE_PARTS[0], "name": "Pengait kecil", "side": "bottom", "pockets": pair},
+        {**FIXTURE_PARTS[0], "id": "part_2", "name": "Rangka kanan", "through_holes": [[[1,1],[2,1],[2,2]], slot, slot], "surface_triangles": [[[0,0,0],[1,0,0],[1,1,-1]]]},
+    ]
+    reply(page, result={"parts": parts})
+    page.locator("#tab-advanced").click()
+    page.locator("#s3d-enabled").check()
+    page.locator("#calc-all-btn").click()
+    expect(page.locator("#review-flip")).to_be_visible()
+    expect(page.locator("#review-apply")).to_be_disabled()
+    page.locator("#review-flip").check()
+    page.locator("#review-apply").click()
+    page.wait_for_function("() => window.cncRequests.at(-1).action === 'generate_cam'")
+    assert page.evaluate("window.cncRequests.at(-1).data.double_sided.enabled")
+    def blocked(code, message):
+        return {"level": "error", "code": code, "message": message}
+    result = {**FIXTURE_CAM, "gcode_files": [], "safety_checks": [
+        blocked("pin_tool_unavailable", "Bor tidak tersedia"),
+        blocked("profile_path_unavailable", "Pengait tidak cukup panjang"),
+        blocked("hole_path_unavailable", "Lubang tidak muat"),
+        blocked("empty_operation", "Perapian 3D tidak menghasilkan potongan"),
+        blocked("opposing_blind_cuts", "Kedalaman 14 + 13 mm pada papan 18 mm."),
+    ], "review": {"pin_drills": ["drill_5"], "tab_options": {"part_1": 3}, "blocked_holes": {"part_2": [2,3]}}}
+    reply(page, result=result)
+    expect(page.locator("#primary-action")).to_have_text("Periksa masalah")
+    expect(page.locator("#save-gcode-btn")).to_be_disabled()
+    expect(page.locator("#review-apply")).to_be_disabled()
+    page.locator("#review-pin").select_option("drill_5")
+    page.locator("#review-tabs").check()
+    page.screenshot(path=output / f"review-{width}x{height}.png")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.locator("#review-apply").click()
+    page.wait_for_function("() => window.cncRequests.filter(r => r.action==='generate_cam').length===2")
+    params = page.evaluate("window.cncRequests.at(-1).data")
+    assert params["double_sided"]["pin_diameter_mm"] == 5
+    assert params["ops_25d"]["tab_count"] == 4
+    assert params["ops_25d"]["part_tab_counts"] == {"part_1": 3}
+    assert params["surface_3d"]["enabled"]
+    assert params["parts"] == parts
+    reply(page, result={**result, "safety_checks": result["safety_checks"][2:], "review": {"blocked_holes": {"part_2": [2,3]}}})
+    expect(page.locator("#save-gcode-btn")).to_be_disabled()
+    page.get_by_role("button", name="Lihat lubang").click()
+    expect(page.locator("#part-rows .review-affected")).to_contain_text("Rangka kanan")
+    page.locator("#primary-action").click()
+    page.locator("#review-undo").click()
+    page.wait_for_function("() => window.cncRequests.filter(r => r.action==='generate_cam').length===3")
+    params = page.evaluate("window.cncRequests.at(-1).data")
+    assert params["double_sided"]["pin_diameter_mm"] == 6
+    assert params["ops_25d"]["part_tab_counts"] == {}
+    reply(page, result=result)
+    page.get_by_text("Tinjau perubahan bentuk slot").click()
+    page.get_by_text("Masukkan kedalaman sesuai gambar kerja").click()
+    expect(page.locator("#review-slots")).not_to_be_checked()
+    expect(page.locator("#review-depths")).to_be_disabled()
+    page.locator("#review-top").fill("14")
+    page.locator("#review-bottom").fill("13")
+    expect(page.locator("#review-depths")).to_be_disabled()
+    page.locator("#review-top").fill("2")
+    page.locator("#review-bottom").fill("3")
+    expect(page.locator("#review-depths")).to_be_enabled()
+    page.locator("#review-depths").check()
+    page.locator("#review-top").fill("4")
+    expect(page.locator("#review-depths")).not_to_be_checked()
+    page.locator("#review-depths").check()
+    page.locator("#review-slots").check()
+    page.locator("#review-surface").check()
+    page.locator("#review-apply").click()
+    page.wait_for_function("() => window.cncRequests.filter(r => r.action==='generate_cam').length===4")
+    updated = page.evaluate("window.cncRequests.at(-1).data")
+    assert not updated["surface_3d"]["enabled"]
+    assert [pk["depth_mm"] for pk in updated["parts"][0]["pockets"]] == [4, 3]
+    assert updated["parts"][1]["through_holes"][0] == parts[1]["through_holes"][0]
+    assert updated["parts"][1]["through_holes"][1] == [[10,10],[29,10],[29,60],[10,60]]
+    expect(page.locator("#geometry-history")).to_be_visible()
+    reply(page,error="Worker gagal")
+    expect(page.locator("#save-gcode-btn")).to_be_disabled()
+    expect(page.locator("#export-dxf-btn")).to_be_disabled()
+    expect(page.locator("#review-undo")).to_be_visible()
+    page.locator("#review-undo").click()
+    page.wait_for_function("() => window.cncRequests.filter(r => r.action==='generate_cam').length===5")
+    assert page.evaluate("window.cncRequests.at(-1).data.parts") == parts
+    reply(page, result=FIXTURE_CAM)
+    expect(page.locator("#geometry-history")).to_be_hidden()
+    expect(page.locator("#save-gcode-btn")).to_be_enabled()
+    assert not page.evaluate("window.cncRequests.some(r=>r.action.startsWith('export_'))")
+    assert not errors, errors
+    page.close()
+    print("CAM_REVIEW_OK", width, height)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--browser", type=Path)
@@ -606,6 +708,7 @@ def main() -> None:
         try:
             for w, h in ((1040, 720), (420, 520)):
                 exercise(browser, args.output, w, h)
+                exercise_review(browser, args.output, w, h)
             exercise_features(browser, args.output)
             exercise_sim_integration(browser, args.output)
             exercise_cache_invalidation(browser)

@@ -435,6 +435,13 @@ pub fn validate_generate_command(cmd: &Command) -> Result<(), JobError> {
             "Periksa tinggi aman, overcut 0–1 mm, langkah bor, ramp, dan ukuran tab.",
         ));
     }
+    if ops.part_tab_counts.iter().any(|(id, count)| {
+        *count < 2 || *count >= ops.tab_count || !parts.iter().any(|part| part.id == *id)
+    }) {
+        return Err(invalid(
+            "Jumlah tab khusus harus minimal dua dan lebih kecil dari jumlah awal. Periksa kembali daftar papan.",
+        ));
+    }
     let two_sided = double_sided.as_ref().is_some_and(|c| c.enabled);
     for part in parts {
         if !two_sided

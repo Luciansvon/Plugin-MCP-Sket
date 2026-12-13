@@ -1238,6 +1238,7 @@ pub fn generate_25d_for_sheet(
     ops: &Ops25dConfig,
     cut_outside_profiles: bool,
     safety: &mut Vec<SafetyCheck>,
+    review: &mut crate::model::CamReview,
 ) -> Vec<ToolpathPass> {
     let tool = effective_tool(tools, &ops.profile_tool_id, material);
     let hpl_entry = compression_hpl_entry(&tool, material);
@@ -1553,6 +1554,11 @@ pub fn generate_25d_for_sheet(
             for (h_idx, hole) in piece.through_holes.iter().enumerate() {
                 if let Some(c) = fit_circle(hole) {
                     if c.radius_mm * 2.0 < tool.diameter_mm {
+                        review
+                            .blocked_holes
+                            .entry(piece.part_id.clone())
+                            .or_default()
+                            .insert(h_idx + 1);
                         safety.push(SafetyCheck {
                             level: "error".to_string(),
                             code: "hole_smaller_than_bit".to_string(),
@@ -1617,6 +1623,11 @@ pub fn generate_25d_for_sheet(
                         });
                     }
                 } else {
+                    review
+                        .blocked_holes
+                        .entry(piece.part_id.clone())
+                        .or_default()
+                        .insert(h_idx + 1);
                     safety.push(SafetyCheck {
                         level: "error".to_string(),
                         code: "hole_path_unavailable".to_string(),
@@ -1647,17 +1658,25 @@ pub fn generate_25d_for_sheet(
                 _ => 0.0,
             };
             if let Some(prof_poly) = offset_polygon(&piece.outline, offset_dist) {
-                let segs = build_profile_segments(
-                    &prof_poly,
-                    cut_depth,
-                    &tool,
-                    ops.safe_z_mm,
-                    ramp_length,
-                    ops.tab_count,
-                    ops.tab_width_mm,
-                    ops.tab_height_mm,
-                    ops.overcut_mm,
-                );
+                let count = ops
+                    .part_tab_counts
+                    .get(&piece.part_id)
+                    .copied()
+                    .unwrap_or(ops.tab_count);
+                let profile = |tabs| {
+                    build_profile_segments(
+                        &prof_poly,
+                        cut_depth,
+                        &tool,
+                        ops.safe_z_mm,
+                        ramp_length,
+                        tabs,
+                        ops.tab_width_mm,
+                        ops.tab_height_mm,
+                        ops.overcut_mm,
+                    )
+                };
+                let segs = profile(count);
                 if !segs.is_empty() {
                     if segs.len() > remaining {
                         safety.push(SafetyCheck {
@@ -1685,8 +1704,17 @@ pub fn generate_25d_for_sheet(
                         segments: segs,
                     });
                 } else {
-                    safety.push(SafetyCheck { level:"error".into(),code:"profile_path_unavailable".into(),
-                        message:format!("Profil {} tidak dapat dibuat dengan {} tab. Periksa panjang sisi, lebar dan tinggi tab.",piece.name,ops.tab_count) });
+                    // A lower tab count is a separate proposal, never a
+                    // fallback. Do not offer zero or one tab as a repair.
+                    if count > 2
+                        && !review.tab_options.contains_key(&piece.part_id)
+                        && let Some(next) =
+                            (2..count).rev().take(4).find(|n| !profile(*n).is_empty())
+                    {
+                        review.tab_options.insert(piece.part_id.clone(), next);
+                    }
+                    safety.push(SafetyCheck {level:"error".into(),code:"profile_path_unavailable".into(),
+                        message:format!("Profil {} tidak dapat dibuat dengan {} tab. Periksa panjang sisi, lebar dan tinggi tab.",piece.name,count)});
                 }
             } else {
                 safety.push(SafetyCheck {

@@ -317,6 +317,8 @@ pub struct Ops25dConfig {
     pub peck_step_mm: f64,
     #[serde(default = "default_tab_count")]
     pub tab_count: usize,
+    #[serde(default)]
+    pub part_tab_counts: std::collections::BTreeMap<String, usize>,
     #[serde(default = "default_tab_w")]
     pub tab_width_mm: f64,
     #[serde(default = "default_tab_h")]
@@ -372,6 +374,7 @@ impl Default for Ops25dConfig {
             drill_mode: default_drill_mode(),
             peck_step_mm: default_peck_step(),
             tab_count: default_tab_count(),
+            part_tab_counts: Default::default(),
             tab_width_mm: default_tab_w(),
             tab_height_mm: default_tab_h(),
             ramp_length_mm: default_ramp(),
@@ -590,8 +593,17 @@ pub struct GcodeOutput {
     pub content: String,
 }
 
+/// Only suggestions. No parameter changes until a new, validated request.
+#[derive(Debug, Default, Serialize)]
+pub struct CamReview {
+    pub tab_options: std::collections::BTreeMap<String, usize>,
+    pub blocked_holes: std::collections::BTreeMap<String, std::collections::BTreeSet<usize>>,
+    pub pin_drills: Vec<String>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct GenerateCamResult {
+    pub review: CamReview,
     pub sheets: Vec<SheetPlacement>,
     pub unplaced: Vec<String>,
     pub toolpaths: Vec<ToolpathPass>,

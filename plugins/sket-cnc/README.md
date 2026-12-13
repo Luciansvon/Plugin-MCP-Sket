@@ -11,6 +11,10 @@ Pengaya SketchUp berotak hitung cepat terpisah untuk menyiapkan papan, menata le
 - Talang terbatas pada tepi luar. Ukiran V memakai isian genap-ganjil dan dapat menolak fitur yang terlalu kecil. Relief memakai koordinat atas stok Z=0, raster 0/90/180 derajat dan anggaran komputasi terbatas.
 - GRBL, Mach3 dan LinuxCNC diuji lewat pembacaan program sintetis. Penanda restart hanya navigasi. Dukungan perangkat fisik serta prosedur penggantian alat memerlukan verifikasi pada pengendali yang dipakai.
 
+### Saat ekspor ditahan
+
+Buka **Periksa masalah**, pilih hanya perubahan yang cocok dengan gambar kerja dan perlengkapan bengkel, lalu klik **Terapkan & hitung ulang**. **Urungkan & hitung ulang** mengembalikan setelan sebelumnya. Perubahan bentuk slot dan kedalaman berlaku pada salinan CAM dan DXF. **Kembali ke geometri model** membatalkan kedua perubahan tersebut. Pindai ulang setelah mengedit model di SketchUp. Ekspor tetap terkunci selama ada kesalahan.
+
 ## Fitur Utama (Fase 1–4)
 
 1. **Penyiapan & Penataan Papan + DXF**: Memindai komponen papan SketchUp, memisahkan kontur luar, lubang tembus, pengerukan kantong, titik bor, dan lingkaran sejati; menata kepingan ke lembaran standar dengan arah serat, celah pisau, margin pinggir, serta coakan sudut dalam (`dogbone` / `t_bone`).

@@ -276,3 +276,34 @@ canvas { display: block; width: 100%; height: auto; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
 }
+
+.cam-review {
+  margin-bottom: 14px; border: 1px solid var(--divider); border-radius: var(--r-lg);
+  background: var(--paper); overflow: hidden;
+}
+.cam-review .card-head { padding: 10px 14px; background: var(--err-bg); color: var(--err-ink); }
+.cam-review .card-head h2 { font-size: 15px; }
+.review-row, .review-actions, .review-history {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  padding: 11px 14px; gap: 8px 20px; border-top: 1px solid var(--divider);
+}
+.review-copy { flex: 1 1 330px; min-width: 0; overflow-wrap: anywhere; }
+.review-copy strong { display: block; margin-bottom: 2px; }
+.review-copy p, #review-hint { color: var(--muted); font-size: 12.5px; }
+.review-row select { width: auto; min-width: 195px; max-width: 100%; }
+.review-choice { flex-direction: row; font-weight: 600; display: inline-flex; align-items: center; gap: 7px; padding: 6px 0; cursor: pointer; }
+.review-actions { background: var(--panel); }
+.review-history { background: var(--selection); border-radius: var(--r-md); margin: 8px 0; overflow-wrap: anywhere; }
+.review-history span { flex: 1 1 220px; }
+#part-rows tr.review-affected td { background: var(--warn-bg); color: var(--warn-ink); }
+@media(max-width: 560px) {
+  .review-actions button, .review-row select {width: 100%;}
+}
+
+.review-editor { flex: 1 0 100%; min-width: 0; }
+.review-editor summary { font-weight: 600; color: var(--accent); }
+.review-editor p { margin-top: 6px; max-width: 90ch; }
+.review-editor[open], #geometry-history { background: var(--warn-bg); color: var(--warn-ink); padding: 10px 12px; border-radius: var(--r-md); }
+.review-depths { display: flex; align-items: end; gap: 10px; flex-wrap: wrap; margin: 8px 0; }
+.review-depths label { max-width: 124px; }
+.review-feature { max-width: 230px; white-space: normal; font-size: 12px; }

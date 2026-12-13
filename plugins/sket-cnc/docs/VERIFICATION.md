@@ -2,6 +2,16 @@
 
 Catatan bukti uji untuk pengaya **Sket CNC** (`sket_cnc` v0.1.0). Semua pemeriksaan berikut dijalankan secara lokal di luar SketchUp Desktop.
 
+## Periksa masalah dan terapkan pilihan di CAM
+
+**Kandidat uji 13 Desember 2026** · SHA-256 RBZ `d7f8db6a1c57c7c3bd3530e06cd3ae398516a8a57ea4ba25e4245c3da478552e`. Bukti lokal tersimpan di `artifacts/audit-1000/review/`.
+
+- Panel menampilkan pilihan perbaikan ketika ekspor terblokir. Tidak ada pilihan yang dicentang otomatis. Tombol terapkan memulai hitungan baru. Urungkan mengembalikan pilihan sebelumnya dan menghitung ulang. Perubahan input, pemindaian baru, dan kegagalan hitung tidak mengaktifkan kembali ekspor lama.
+- Worker memeriksa kecocokan pasak pada seluruh lembar. Pengurangan tab ditawarkan per ID papan setelah percobaan lintasan, dengan minimum dua. Pemeriksaan tersebut tidak membuktikan kekuatan penahan atau keberadaan alat fisik.
+- Pengubahan lubang berundak menjadi persegi panjang memperbesar lubang di sudut. Pengguna harus memastikan ukuran dasar cocok dan menyetujui perubahan. Kedalaman baru untuk pasangan coakan buntu harus diisi dari gambar kerja. Kedua pilihan memengaruhi salinan CAM dan DXF selama sesi. Model SketchUp tetap utuh. Memilih lewati 3D menghilangkan seluruh operasi relief 3D dari hitungan.
+- Chromium 1040×720 dan 420×520 menguji pilihan, pembatalan, penguncian jika hitungan gagal, dan pemulihan geometri. Dengan data 20 papan, worker Windows dan host panel tiruan, enam masalah menjadi empat setelah memilih pasak 5 mm dan tiga tab pada dua pengait kecil. Urungkan mengembalikan enam masalah. Semua tahap memblokir ekspor. Lihat `e2e.log`, `panel.log` dan `panel/actual.png`.
+- Uji paket mencakup 94 tes Rust release, 42 Ruby dengan worker, 14 I/O, 10 katalog, 13 packaging, T1–T10 dan 32 kasus regresi berulang. SketchUp Desktop 2027 berhasil memuat ulang pengaya, memeriksa backend dan memindai 20 papan tanpa diagnostik. Seluruh 23 berkas terpasang cocok. Alur tombol belum diuji lewat klik di HtmlDialog native. Belum ada pengujian pemotongan fisik.
+
 ## Perbaikan Tata papan sesudah muat ulang
 
 **13 Desember 2026.** SketchUp 2027 memuat ulang modul Ruby dengan definisi Job lama sehingga konstruksi job menolak parameter `response_path`. Pengujian awal yang hanya memanggil status dan katalog tidak menangkap masalah ini. Sekarang kelas job lama diperbarui saat reload, respons job lama tetap dapat dibaca dan objek job dibuat sebelum proses dimulai.

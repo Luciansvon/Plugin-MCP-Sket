@@ -104,6 +104,7 @@ fn generate_cam(request_cmd: &Command) -> Result<GenerateCamResult, JobError> {
     let ds_enabled = flip.is_some();
     let dxf_content = build_dxf_with_flip(&sheets, flip.map(|cfg| cfg.flip_axis.as_str()));
     let mut safety_checks = Vec::new();
+    let mut review = model::CamReview::default();
     let mut all_passes = Vec::new();
     let mut reg_pins = Vec::new();
     let mut segment_count = 0usize;
@@ -137,6 +138,7 @@ fn generate_cam(request_cmd: &Command) -> Result<GenerateCamResult, JobError> {
                 ops_25d,
                 !ds_enabled || side == "bottom",
                 &mut safety_checks,
+                &mut review,
             ));
             if let Some(cfg) = v_carve {
                 all_passes.extend(generate_vcarve_checked(
@@ -327,7 +329,44 @@ fn generate_cam(request_cmd: &Command) -> Result<GenerateCamResult, JobError> {
         )
     };
 
+    // Test actual pin layouts on all stock groups before offering another
+    // diameter. Keep the current request and the export gate unchanged.
+    if let Some(cfg) = flip.filter(|_| {
+        safety_checks
+            .iter()
+            .any(|c| c.code == "pin_tool_unavailable")
+    }) {
+        let mut seen = std::collections::HashSet::new();
+        for t in tool_list.iter().filter(|t| {
+            t.tool_type == "drill"
+                && t.diameter_mm >= 2.0
+                && (t.diameter_mm - cfg.pin_diameter_mm).abs() > 0.05
+        }) {
+            if review.pin_drills.len() >= 6 {
+                break;
+            }
+            let mut alt = cfg.clone();
+            alt.pin_diameter_mm = t.diameter_mm;
+            if !sheets.is_empty()
+                && sheets.iter().all(|sh| {
+                    build_registration_pins_checked(
+                        sh,
+                        &alt,
+                        &tool_list,
+                        material,
+                        ops_25d.safe_z_mm,
+                        cam_sheet.border_margin_mm,
+                    )
+                    .is_ok_and(|(_, pass)| pass.tool_id == t.id)
+                })
+                && seen.insert(t.diameter_mm.to_bits())
+            {
+                review.pin_drills.push(t.id.clone());
+            }
+        }
+    }
     Ok(GenerateCamResult {
+        review,
         sheets,
         unplaced,
         toolpaths: all_passes,

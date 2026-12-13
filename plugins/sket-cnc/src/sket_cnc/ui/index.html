@@ -40,6 +40,25 @@
   </nav>
 
   <main class="workspace">
+    <section id="cam-review" class="cam-review" aria-labelledby="review-title" hidden>
+      <div class="card-head">
+        <h2 id="review-title" tabindex="-1">Periksa sebelum ekspor</h2>
+        <button id="review-hide" class="mini" type="button">Tutup</button>
+      </div>
+      <div id="review-items"></div>
+      <div class="review-actions">
+        <span id="review-hint">Pilih perubahan yang sesuai. Model SketchUp tetap utuh.</span>
+        <button id="review-apply" type="button" class="primary" disabled>Terapkan &amp; hitung ulang</button>
+      </div>
+    </section>
+    <div id="geometry-history" class="review-history" hidden>
+      <span id="geometry-applied"></span>
+      <button type="button" id="reset-geometry" class="mini">Kembali ke geometri model</button>
+    </div>
+    <div id="review-history" class="review-history" hidden>
+      <span id="review-applied"></span>
+      <button type="button" id="review-undo" class="mini">Urungkan &amp; hitung ulang</button>
+    </div>
     <!-- TAB 1: PAPAN & PENATAAN (FASE 1) -->
     <section id="view-parts" class="panel-view" role="tabpanel" aria-labelledby="tab-parts">
       <div class="split-grid">
@@ -304,6 +323,10 @@
           </label>
         </div>
       </div>
+      <div id="part-tabs-summary" class="review-history" hidden>
+        <span id="part-tabs-info"></span>
+        <button id="reset-part-tabs" type="button" class="mini">Gunakan jumlah umum</button>
+      </div>
     </section>
 
     <!-- TAB 4: UKIR V, POTONG DUA SISI, & UKIR 3D (FASE 3 & 4) -->
@@ -537,6 +560,7 @@
   <script src="sim_kernel.js"></script>
   <script src="sim_renderer_webgl.js"></script>
   <script src="sim_player.js"></script>
+  <script src="cam_review.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

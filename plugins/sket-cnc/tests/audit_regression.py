@@ -252,12 +252,23 @@ def main():
             "opposing_blind_cuts",
             double_sided={"enabled": True, "flip_axis": axis, "pin_diameter_mm": 5},
         )
-    case(
+    missing = case(
         "missing-pin-tool",
         [panel("pins", 300, 200)],
         "pin_tool_unavailable",
         double_sided={"enabled": True, "pin_diameter_mm": 6},
     )
+    assert "drill_5" in missing["review"]["pin_drills"]
+    assert "endmill_6" not in missing["review"]["pin_drills"]
+    hook = dict(panel("hook",20,48),thickness_mm=9,
+        outline=[[8,48],[20,35],[16,35],[16,0],[4,0],[4,35],[0,35],[0,48]])
+    normal = panel("normal",200,100)
+    blocked = case("review-tabs",[hook,normal],"profile_path_unavailable")
+    options = blocked["review"]["tab_options"]
+    assert options.keys() == {"hook"} and 2 <= options["hook"] < 4, options
+    case("review-tabs-applied",[hook,normal],ops_25d={"part_tab_counts":options})
+    for key,n in [("unknown",3),("hook",0),("hook",1),("hook",4)]:
+        case(f"review-invalid-{key}-{n}",[hook],"invalid_parameter",ops_25d={"part_tab_counts":{key:n}})
     # Reconstructions only. These never use or overwrite production files.
     flip = {"enabled": True, "pin_diameter_mm": 5, "flip_axis": "x"}
     case("J1-HPL", [panel("cabinet", 500, 700, 6)], material="plywood_hpl")

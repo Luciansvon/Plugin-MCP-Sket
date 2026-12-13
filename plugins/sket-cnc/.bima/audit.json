@@ -9,6 +9,7 @@
     "native/backend/Cargo.lock",
     "src/sket_cnc/main.rb",
     "src/sket_cnc/tool_catalog.json",
+    "src/sket_cnc/ui/cam_review.js",
     "scripts/package_plugin.py",
     "scripts/build_rbz.py",
     "scripts/install_local.py"
