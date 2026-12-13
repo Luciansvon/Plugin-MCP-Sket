@@ -166,5 +166,22 @@ class ScannerRegressionTest < Minitest::Test
     nan_group = Sketchup::Group.new('NaN')
     nan_group.define_singleton_method(:bounds) { bounds_class.new(Float::NAN, 1.0, 1.0) }
     refute BimaPlugin_sket_cnc::ModelScanner.diagnostic(nan_group, 'scan_failed', 'Err').key?('size_mm')
+
+    rotated = Sketchup::Group.new('Miring45')
+    rotated.definition.define_singleton_method(:bounds) { bounds_class.new(1200.0 / 25.4, 18.0 / 25.4, 800.0 / 25.4) }
+    c = Math.sqrt(0.5)
+    rotated.transformation = Geom::Transformation.new([
+      c, c, 0, 0,
+      -c, c, 0, 0,
+      0, 0, 1, 0,
+      0, 0, 0, 1
+    ])
+    rotated_entry = BimaPlugin_sket_cnc::ModelScanner.diagnostic(rotated, 'scan_failed', 'Err')
+    assert_equal [1200.0, 800.0, 18.0], rotated_entry.fetch('size_mm')
+
+    singular = Sketchup::Group.new('Singular')
+    singular.definition.define_singleton_method(:bounds) { bounds_class.new(100.0 / 25.4, 18.0 / 25.4, 100.0 / 25.4) }
+    singular.transformation = Geom::Transformation.new(Array.new(16, 0.0))
+    refute BimaPlugin_sket_cnc::ModelScanner.diagnostic(singular, 'scan_failed', 'Err').key?('size_mm')
   end
 end

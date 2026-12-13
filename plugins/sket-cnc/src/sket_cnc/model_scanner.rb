@@ -22,10 +22,10 @@ module BimaPlugin_sket_cnc
           if part
             parts << part
           else
-            @diagnostics << diagnostic(entity, 'no_board_geometry', 'Komponen tidak memiliki bidang papan yang dapat dipindai.')
+            @diagnostics << diagnostic(entity, 'no_board_geometry', 'Komponen tidak memiliki bidang papan yang dapat dipindai.', parent_tr)
           end
         rescue StandardError => e
-          @diagnostics << diagnostic(entity, 'scan_failed', e.message)
+          @diagnostics << diagnostic(entity, 'scan_failed', e.message, parent_tr)
         end
       end
 
@@ -122,8 +122,51 @@ module BimaPlugin_sket_cnc
       false
     end
 
-    def diagnostic(entity, code, message)
-      { 'entity' => resolve_name(entity, 0), 'code' => code, 'message' => message.to_s[0, 240] }
+    def entity_size_mm(entity, parent_tr = nil)
+      bounds = if entity.respond_to?(:definition) && entity.definition&.respond_to?(:bounds)
+                 entity.definition.bounds
+               elsif entity.respond_to?(:bounds)
+                 entity.bounds
+               end
+      return nil unless bounds && bounds.respond_to?(:width) && bounds.respond_to?(:depth) && bounds.respond_to?(:height)
+
+      scales = [1.0, 1.0, 1.0]
+      world = compose(parent_tr, transformation_of(entity))
+      if world.respond_to?(:to_a)
+        matrix = world.to_a
+        if matrix.is_a?(Array) && matrix.length >= 16
+          matrix = matrix.first(16).map { |v| Float(v) }
+          return nil unless matrix.all?(&:finite?)
+
+          w = matrix[15].abs
+          return nil if w <= 1e-12
+
+          scales = [
+            Math.sqrt(matrix[0]**2 + matrix[1]**2 + matrix[2]**2) / w,
+            Math.sqrt(matrix[4]**2 + matrix[5]**2 + matrix[6]**2) / w,
+            Math.sqrt(matrix[8]**2 + matrix[9]**2 + matrix[10]**2) / w
+          ]
+          return nil if scales.any? { |s| !s.finite? || s <= 1e-12 }
+        end
+      end
+
+      dims = [
+        Float(bounds.width) * scales[0],
+        Float(bounds.height) * scales[1],
+        Float(bounds.depth) * scales[2]
+      ].map { |v| (v * MM_PER_INCH).round(1) }
+      return nil unless dims.all? { |v| v.finite? && v > 0.0 }
+
+      dims.sort.reverse
+    rescue StandardError
+      nil
+    end
+
+    def diagnostic(entity, code, message, parent_tr = nil)
+      entry = { 'entity' => resolve_name(entity, 0), 'code' => code, 'message' => message.to_s[0, 240] }
+      size = entity_size_mm(entity, parent_tr)
+      entry['size_mm'] = size if size
+      entry
     end
 
     def component_or_group?(ent)

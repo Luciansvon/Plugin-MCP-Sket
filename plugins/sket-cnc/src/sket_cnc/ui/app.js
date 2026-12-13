@@ -13,6 +13,8 @@
     materials: [],
     material: 'softwood',
     nestResult: null,
+    sheetPreview: null,
+    pendingScan: null,
     camResult: null,
     camViewMode: 'paths',
     previewVisible: false,
@@ -260,6 +262,7 @@
       }
     },
     onSelectionChange(count) {
+      if (state.pendingScan) clearScanWarning();
       if (!state.parts.length) {
         setNotice(count > 0 ? `${count} objek dipilih. Klik Pindai pilihan.` : 'Pilih komponen di SketchUp, lalu pindai papan.', false);
       }
@@ -813,23 +816,42 @@
       && Array.from(document.querySelectorAll('[data-part-qty]')).every((input) => input.value && input.validity.valid);
   }
 
-  function drawSheets(nest) {
+  function sheetThicknessLabel(sheet) {
+    const vals = [];
+    const seen = new Set();
+    (Array.isArray(sheet && sheet.pieces) ? sheet.pieces : []).forEach((p) => {
+      const th = Number(p && p.thickness_mm);
+      if (!Number.isFinite(th) || th <= 0) return;
+      const formatted = Number(th).toLocaleString('id-ID', { maximumFractionDigits: 3 });
+      if (!seen.has(formatted)) {
+        seen.add(formatted);
+        vals.push({ raw: th, text: formatted });
+      }
+    });
+    if (!vals.length) return '';
+    if (vals.length === 1) return `Tebal ${vals[0].text} mm`;
+    vals.sort((a, b) => a.raw - b.raw);
+    return `Tebal ${vals[0].text}–${vals[vals.length - 1].text} mm`;
+  }
+
+  function renderSheetCanvas(sheet) {
     const canvas = el('sheet-canvas');
     const ctx = canvas.getContext('2d');
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    if (!nest || !nest.sheets || !nest.sheets.length) return;
+    if (!sheet) return;
 
-    const sheet = nest.sheets[0];
+    const sheetW = Math.max(1, numeric(sheet.width_mm, 1220));
+    const sheetL = Math.max(1, numeric(sheet.length_mm, 2440));
     const pad = 16;
-    const scale = Math.min((canvas.width - pad * 2) / sheet.width_mm, (canvas.height - pad * 2) / sheet.length_mm);
-    const ox = (canvas.width - sheet.width_mm * scale) / 2;
-    const oy = (canvas.height - sheet.length_mm * scale) / 2;
+    const scale = Math.min((canvas.width - pad * 2) / sheetW, (canvas.height - pad * 2) / sheetL);
+    const ox = (canvas.width - sheetW * scale) / 2;
+    const oy = (canvas.height - sheetL * scale) / 2;
 
     ctx.strokeStyle = '#64748b';
     ctx.lineWidth = 1.5;
-    ctx.strokeRect(ox, oy, sheet.width_mm * scale, sheet.length_mm * scale);
+    ctx.strokeRect(ox, oy, sheetW * scale, sheetL * scale);
 
-    sheet.pieces.forEach((p) => {
+    (Array.isArray(sheet.pieces) ? sheet.pieces : []).forEach((p) => {
       if (!p.outline || !p.outline.length) return;
       ctx.beginPath();
       p.outline.forEach((pt, idx) => {
@@ -849,6 +871,51 @@
       ctx.font = '11px sans-serif';
       ctx.fillText(p.name, ox + (p.x_mm + 4) * scale, canvas.height - (oy + (p.y_mm + p.height_mm * 0.5) * scale));
     });
+  }
+
+  function updateNestSheetInfo(nest, index) {
+    const sheets = Array.isArray(nest && nest.sheets) ? nest.sheets : [];
+    const sheet = sheets[index] || {};
+    const count = Array.isArray(sheet.pieces) ? sheet.pieces.length : 0;
+    const totalPlaced = sheets.reduce((n, s) => n + (Array.isArray(s && s.pieces) ? s.pieces.length : 0), 0);
+    const thicknesses = new Set();
+    sheets.forEach((s) => {
+      (Array.isArray(s && s.pieces) ? s.pieces : []).forEach((p) => {
+        const th = Number(p && p.thickness_mm);
+        if (Number.isFinite(th) && th > 0) thicknesses.add(Number(th).toLocaleString('id-ID', { maximumFractionDigits: 3 }));
+      });
+    });
+    if (sheets.length > 1) {
+      const reason = thicknesses.size > 1 ? `Dipisah ${thicknesses.size} ketebalan` : `${sheets.length} lembar`;
+      el('nest-sheet-info').textContent = `Menampilkan ${count} dari ${totalPlaced} papan · ${reason}`;
+    } else {
+      el('nest-sheet-info').textContent = `${count} papan pada 1 lembar`;
+    }
+  }
+
+  function drawSheets(nest) {
+    const select = el('nest-sheet-select');
+    const bar = el('nest-sheet-bar');
+    if (!nest || !Array.isArray(nest.sheets) || !nest.sheets.length) {
+      state.sheetPreview = null;
+      renderSheetCanvas(null);
+      bar.hidden = true;
+      select.replaceChildren();
+      el('nest-sheet-info').textContent = '';
+      return;
+    }
+
+    state.sheetPreview = nest;
+    const total = nest.sheets.length;
+    replaceOptions(select, nest.sheets.map((s, i) => {
+      const thick = sheetThicknessLabel(s);
+      const count = (s && Array.isArray(s.pieces)) ? s.pieces.length : 0;
+      return [String(i), `Lembar ${i + 1}/${total}` + (thick ? ` · ${thick}` : '') + ` (${count} papan)`];
+    }));
+    select.value = '0';
+    bar.hidden = false;
+    updateNestSheetInfo(nest, 0);
+    renderSheetCanvas(nest.sheets[0]);
   }
 
   function drawCamPreview() {
@@ -1248,7 +1315,126 @@
     drawCamPreview();
   }
 
+  function explainScanDiagnostic(item) {
+    const msg = String((item && item.message) || '');
+    const code = String((item && item.code) || '');
+    if (/lebih dari satu kontur luar/i.test(msg)) {
+      return 'Bentuk permukaannya terpecah menjadi lebih dari satu bagian (sering terjadi pada baut, ring, sekrup, engsel, atau dua bagian yang digabung dalam satu grup).';
+    }
+    if (/terputus atau bercabang/i.test(msg)) {
+      return 'Garis tepi bentuknya tidak tertutup rapi atau bercabang (sering terjadi pada aksesoris 3D/baut atau bentuk bukan papan utuh).';
+    }
+    if (/bertumpuk/i.test(msg)) {
+      return 'Ada garis atau bidang yang saling bertumpuk di dalam grup ini sehingga bentuk potong tidak jelas.';
+    }
+    if (code === 'no_board_geometry') {
+      return 'Tidak memiliki bidang datar papan kayu (biasanya hanya garis bantu, teks, atau grup kosong).';
+    }
+    if (/singular|miring/i.test(msg)) {
+      return 'Skala atau kemiringan grup tidak normal (terlalu tipis atau terjepit di dalam grup bertingkat).';
+    }
+    if (/melampaui batas/i.test(msg)) {
+      return 'Bentuknya terlalu rumit/terlalu banyak bidang untuk dipindai sebagai papan (biasanya objek 3D aksesoris/baut detail).';
+    }
+    return msg || code || 'Tidak dapat dibaca sebagai papan.';
+  }
+
+  function formatSizeMm(size) {
+    if (!Array.isArray(size) || size.length < 3) return '';
+    return '±' + size.slice(0, 3).map((v) => Number(v).toLocaleString('id-ID', { maximumFractionDigits: 1 })).join(' × ') + ' mm';
+  }
+
+  function groupScanDiagnostics(items) {
+    const map = new Map();
+    items.forEach((item) => {
+      const entity = String((item && item.entity) || 'Komponen tanpa nama');
+      const code = String((item && item.code) || '');
+      const message = String((item && item.message) || '');
+      const size = Array.isArray(item && item.size_mm) ? item.size_mm : null;
+      const sizeKey = formatSizeMm(size);
+      const key = `${entity}|${code}|${message}|${sizeKey}`;
+      if (!map.has(key)) {
+        map.set(key, {
+          entity,
+          count: 0,
+          reason: explainScanDiagnostic(item),
+          size
+        });
+      }
+      const entry = map.get(key);
+      entry.count += 1;
+    });
+    return Array.from(map.values());
+  }
+
+  function clearScanWarning() {
+    state.pendingScan = null;
+    el('scan-warning').hidden = true;
+    el('scan-warning-list').replaceChildren();
+    el('scan-use-valid-btn').hidden = true;
+    el('scan-skipped-banner').hidden = true;
+    el('scan-skipped-text').textContent = '';
+  }
+
+  function showScanWarning(res, issues) {
+    const groups = groupScanDiagnostics(issues);
+    const validParts = Array.isArray(res && res.parts) ? res.parts : [];
+    state.pendingScan = { res, issues, groups, modelKey: state.modelKey };
+
+    el('scan-warning-title').textContent = validParts.length
+      ? `${issues.length} objek tidak bisa dibaca sebagai papan (${validParts.length} papan lain berhasil terbaca)`
+      : `${issues.length} objek tidak bisa dibaca sebagai papan`;
+
+    const list = el('scan-warning-list');
+    list.replaceChildren();
+    groups.forEach((group) => {
+      const li = document.createElement('li');
+      const strong = document.createElement('strong');
+      const sizeText = formatSizeMm(group.size);
+      strong.textContent = group.entity + (group.count > 1 ? ` (${group.count} buah)` : '') + (sizeText ? ` · ${sizeText}` : '');
+      li.appendChild(strong);
+      li.appendChild(document.createTextNode(' — ' + group.reason));
+      list.appendChild(li);
+    });
+
+    el('scan-warning-hint').textContent = validParts.length > 0
+      ? 'Jika objek di atas bukan papan kayu (misalnya baut, sekrup, ring, pin, atau aksesoris), sembunyikan/hapus di SketchUp lalu pindai ulang — atau klik tombol di bawah untuk langsung memakai papan lainnya.'
+      : 'Pilih hanya komponen papan kayu utuh di SketchUp, atau sembunyikan baut/aksesoris terlebih dahulu lalu pindai ulang.';
+
+    const useBtn = el('scan-use-valid-btn');
+    useBtn.hidden = validParts.length === 0;
+    useBtn.textContent = `Pakai ${validParts.length} papan lainnya (lewati ${issues.length} objek ini)`;
+    el('scan-warning').hidden = false;
+
+    const names = [...new Set(groups.map((g) => g.entity))].slice(0, 3).join(', ');
+    setNotice(`${issues.length} objek bukan papan/gagal dipindai (${names}). Lihat detail di Daftar Papan.`, false);
+  }
+
+  function acceptPendingScan() {
+    if (state.busy || !state.pendingScan) return;
+    if (state.pendingScan.modelKey !== state.modelKey) {
+      clearScanWarning();
+      setNotice('Model berubah. Pindai ulang terlebih dahulu.', true);
+      return;
+    }
+    const { res, issues, groups } = state.pendingScan;
+    state.pendingScan = null;
+    el('scan-warning').hidden = true;
+    state.parts = res.parts || [];
+    clearDerivedResults();
+    if (res.model_title) {
+      el('model-label').textContent = res.model_title;
+      el('model-label').hidden = false;
+    }
+    const summary = groups.map((g) => (g.count > 1 ? `${g.entity} (${g.count} buah)` : g.entity)).join(', ');
+    el('scan-skipped-text').textContent = `Objek dilewati saat pemindaian: ${summary}. Pastikan objek tersebut memang bukan papan potong.`;
+    el('scan-skipped-banner').hidden = false;
+    renderParts();
+    setNotice(`${state.parts.length} papan siap ditata (${issues.length} objek bukan papan dilewati).`, false);
+  }
+
   async function scanParts(scope) {
+    clearScanWarning();
     if (state.fullSelection) restoreParts();
     setGeometry({});
     state.partTabs = {};
@@ -1259,10 +1445,17 @@
     window.SketCamReview.clear();
     if (state.camResult || state.nestResult) invalidateResults();
     const res = await callHost('scan_parts', { scope });
-    if (res.diagnostics?.some((item) => item.code !== "hidden_entity_skipped")) {
+    const issues = (res.diagnostics || []).filter((item) => item && item.code !== 'hidden_entity_skipped');
+    if (issues.length) {
       state.parts = [];
+      clearDerivedResults();
+      if (res.model_title) {
+        el('model-label').textContent = res.model_title;
+        el('model-label').hidden = false;
+      }
       renderParts();
-      throw new Error(res.diagnostics.map((item) => item.message || item.code).join(' '));
+      showScanWarning(res, issues);
+      return;
     }
     state.parts = res.parts || [];
     clearDerivedResults();
@@ -1691,6 +1884,16 @@
     });
 
     el('nest-btn').addEventListener('click', () => runGuarded(runNest, 'Menata lembaran papan dan membuat DXF…'));
+    el('nest-sheet-select').addEventListener('change', () => {
+      if (!state.sheetPreview || !state.sheetPreview.sheets.length) return;
+      const idx = Math.max(0, Math.min(state.sheetPreview.sheets.length - 1, Number(el('nest-sheet-select').value) || 0));
+      updateNestSheetInfo(state.sheetPreview, idx);
+      renderSheetCanvas(state.sheetPreview.sheets[idx]);
+    });
+    el('scan-use-valid-btn').addEventListener('click', () => {
+      if (!state.busy) acceptPendingScan();
+    });
+    el('scan-warning-close').addEventListener('click', () => { el('scan-warning').hidden = true; });
     el('export-dxf-btn').addEventListener('click', () => runGuarded(exportDxf, 'Menyimpan berkas DXF…'));
     el('save-tools-btn').addEventListener('click', () => runGuarded(saveTools, 'Menyimpan pustaka mata pisau ke model…'));
     el('reset-tool-form-btn').addEventListener('click', resetToolForm);
@@ -1813,9 +2016,11 @@
     ['view-parts', 'view-ops25d', 'view-advanced'].forEach((viewId) => {
       const root = el(viewId);
       root.addEventListener('input', (event) => {
+        if (event.target.id === 'nest-sheet-select') return;
         if (event.target.matches('input, select, textarea')) invalidateResults('Setelan berubah. Hitung ulang sebelum ekspor.');
       });
       root.addEventListener('change', (event) => {
+        if (event.target.id === 'nest-sheet-select') return;
         if (event.target.matches('select')) invalidateResults('Setelan berubah. Hitung ulang sebelum ekspor.');
       });
     });

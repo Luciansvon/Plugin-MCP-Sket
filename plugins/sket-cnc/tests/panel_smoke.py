@@ -809,6 +809,17 @@ def exercise_scan_and_sheet_switcher(browser, output: Path, width: int, height: 
     page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
     page.add_init_script(HOST_SCRIPT)
     page.goto(PANEL.as_uri())
+    csp = page.evaluate("""() => {
+      const meta = document.querySelector('meta[http-equiv="Content-Security-Policy"]');
+      return {
+        meta: meta ? meta.content : null,
+        inline_scripts: document.querySelectorAll('script:not([src])').length,
+        inline_handlers: document.querySelectorAll('[onclick], [onerror], [onload], [onmouseover]').length,
+        inline_styles: document.querySelectorAll('[style]').length
+      };
+    }""")
+    assert csp["meta"] and "script-src 'self'" in csp["meta"], csp
+    assert csp["inline_scripts"] == 0 and csp["inline_handlers"] == 0 and csp["inline_styles"] == 0, csp
     page.wait_for_function("() => window.cncRequests.some((r) => r.action === 'panel_ready')")
     reply(page, result={"model_title": "dump-idea", "model_key": "model:dump", "library": {"tools": FIXTURE_TOOLS, "catalog": [], "materials": [], "material": "plywood_hpl"}})
 
@@ -823,17 +834,21 @@ def exercise_scan_and_sheet_switcher(browser, output: Path, width: int, height: 
             {"entity": "Group#11", "code": "scan_failed", "message": "Lebih dari satu kontur luar pada papan.", "size_mm": [13.0, 13.0, 2.0]},
             {"entity": "Group#11", "code": "scan_failed", "message": "Lebih dari satu kontur luar pada papan.", "size_mm": [13.0, 13.0, 2.0]},
             {"entity": "Group#11", "code": "scan_failed", "message": "Lebih dari satu kontur luar pada papan.", "size_mm": [13.0, 13.0, 2.0]},
+            {"entity": "Group#11", "code": "scan_failed", "message": "Lebih dari satu kontur luar pada papan.", "size_mm": [600.0, 400.0, 18.0]},
             {"entity": xss_name, "code": "no_board_geometry", "message": "Komponen tidak memiliki bidang papan yang dapat dipindai."},
         ],
     })
     expect(page.locator("#part-rows tr")).to_have_count(0)
     expect(page.locator("#part-count-badge")).to_have_text("0 papan")
     expect(page.locator("#scan-warning")).to_be_visible()
-    expect(page.locator("#scan-warning-list li")).to_have_count(2)
+    expect(page.locator("#scan-warning-list li")).to_have_count(3)
     first_item = page.locator("#scan-warning-list li").nth(0)
     expect(first_item).to_contain_text("Group#11 (3 buah)")
     expect(first_item).to_contain_text("13 × 13 × 2 mm")
     expect(first_item).to_contain_text("baut")
+    expect(page.locator("#scan-warning-list li").nth(1)).to_contain_text("600 × 400 × 18 mm")
+    visible_alerts = page.evaluate("Array.from(document.querySelectorAll('[role=\"alert\"]')).filter((n) => !n.hidden && n.offsetParent !== null).length")
+    assert visible_alerts == 1, visible_alerts
     assert page.evaluate("window.__scanXss === undefined"), "XSS executed in scan warning"
     notice_text = page.locator("#notice").inner_text()
     assert notice_text.count("Lebih dari satu kontur luar") <= 1, notice_text
@@ -876,6 +891,7 @@ def exercise_scan_and_sheet_switcher(browser, output: Path, width: int, height: 
     options_text = page.locator("#nest-sheet-select option").all_text_contents()
     assert "36 mm" in options_text[0] and "18 mm" in options_text[1], options_text
     expect(page.locator("#nest-sheet-info")).to_contain_text("Menampilkan 2 dari 3 papan")
+    expect(page.locator("#nest-sheet-info")).to_contain_text("Dipisah 2 ketebalan")
 
     def sheet_sig():
         return page.evaluate("""() => {
@@ -892,19 +908,18 @@ def exercise_scan_and_sheet_switcher(browser, output: Path, width: int, height: 
     sig_1 = sheet_sig()
     assert sig_1 != sig_0, (sig_0, sig_1)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    dom_safety = page.evaluate("""() => ({
+      inline_scripts: document.querySelectorAll('script:not([src])').length,
+      inline_handlers: document.querySelectorAll('[onclick], [onerror], [onload], [onmouseover]').length,
+      parts_inline_styles: Array.from(document.querySelectorAll('#view-parts [style]')).filter((n) => (n.getAttribute('style') || '').trim().length > 0).length
+    })""")
+    assert dom_safety == {"inline_scripts": 0, "inline_handlers": 0, "parts_inline_styles": 0}, dom_safety
     page.screenshot(path=output / f"scan-and-sheets-{width}x{height}.png")
 
     # Editing sheet gap invalidates results and hides/clears the sheet switcher.
     page.locator("#sheet-gap").fill("10")
     expect(page.locator("#nest-sheet-bar")).to_be_hidden()
     expect(page.locator("#nest-sheet-select option")).to_have_count(0)
-
-    csp = page.evaluate("""() => ({
-      inline_scripts: document.querySelectorAll('script:not([src])').length,
-      inline_handlers: document.querySelectorAll('[onclick], [onerror], [onload], [onmouseover]').length,
-      inline_styles: document.querySelectorAll('[style]').length
-    })""")
-    assert csp["inline_scripts"] == 0 and csp["inline_handlers"] == 0 and csp["inline_styles"] == 0, csp
     assert not errors, errors
     assert not console_errors, console_errors
     page.close()

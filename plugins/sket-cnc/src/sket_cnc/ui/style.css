@@ -351,3 +351,16 @@ canvas { display: block; width: 100%; height: auto; }
 .sim-map-key span:nth-child(3)::before { background: #ad82ed; }
 .sim-map-key span:nth-child(4)::before { background: #0e131c; outline: 1px solid #8494a8; }
 #sim-inspection:not([hidden]) ~ #sim-canvas { cursor: crosshair; }
+
+.scan-warning {
+  padding: 10px 12px; border-radius: var(--r-md);
+  border: 1px solid var(--err-ink); background: var(--err-bg); color: var(--err-ink);
+  display: flex; flex-direction: column; gap: 8px; font-size: 12.5px;
+}
+.scan-warning ul { padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+.scan-warning li, .scan-warning p { overflow-wrap: anywhere; }
+.scan-warning p { color: var(--ink); }
+.scan-skipped { background: var(--warn-bg); color: var(--warn-ink); margin: 0; padding: 8px 10px; font-size: 12px; }
+.nest-sheet-bar { justify-content: space-between; align-items: center; }
+.nest-sheet-bar select { width: auto; flex: 0 1 auto; max-width: 100%; }
+#nest-sheet-info { font-size: 12px; color: var(--muted); }

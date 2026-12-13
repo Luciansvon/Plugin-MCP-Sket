@@ -71,6 +71,18 @@
             <h2>Daftar Papan Terdeteksi</h2>
             <span id="part-count-badge" class="chip num">0 papan</span>
           </div>
+          <div id="scan-warning" class="scan-warning" role="alert" hidden>
+            <strong id="scan-warning-title"></strong>
+            <ul id="scan-warning-list"></ul>
+            <p id="scan-warning-hint"></p>
+            <div class="btn-row">
+              <button id="scan-use-valid-btn" type="button" class="primary mini" hidden></button>
+              <button id="scan-warning-close" type="button" class="mini">Tutup</button>
+            </div>
+          </div>
+          <div id="scan-skipped-banner" class="review-history scan-skipped" hidden>
+            <span id="scan-skipped-text"></span>
+          </div>
           <div id="parts-empty" class="state-box">
             Pilih papan di SketchUp, lalu klik <strong>Pindai pilihan</strong> atau <strong>Pindai model</strong>.
           </div>
@@ -124,6 +136,10 @@
             </label>
           </div>
           <div id="nest-summary" class="summary-strip num" hidden></div>
+          <div id="nest-sheet-bar" class="sim-row nest-sheet-bar" hidden>
+            <select id="nest-sheet-select" class="state-select" aria-label="Pilih lembar tata letak"></select>
+            <span id="nest-sheet-info" class="num"></span>
+          </div>
           <div class="canvas-box">
             <canvas id="sheet-canvas" width="520" height="280" aria-label="Pratinjau tata letak lembaran papan"></canvas>
           </div>
