@@ -4,11 +4,14 @@
   'use strict';
 
   var DEPTH_SCALE = 100;      // 0.01 mm per stored unit
+  var SDF_SCALE = 100;        // 0.01 mm per signed distance unit
+  var SDF_MAX = 32000;        // +320 mm sentinel for uncut surface
   var MAX_DEPTH_UNITS = 60000; // 600 mm ceiling, keeps Uint16 math finite
   var MAX_W = 512;
   var MAX_H = 1024;
   var MAX_SEGMENTS = 200000;
   var MAX_SEEK_STEPS = 4000000;
+  var MAX_KEYFRAMES = 8;
   var FULL_CELL_MM = 2.0;
   var FOCUS_CELL_MM = 0.5;
 
@@ -19,6 +22,25 @@
   }
   function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
+  function normalizeToolType(rawType) {
+    var type = String(rawType || 'end_mill').toLowerCase();
+    if (type === 'flat' || type === 'endmill' || type === 'end') return 'end_mill';
+    if (type === 'vbit' || type === 'v' || type === 'vcarve' || type === 'v-carve') return 'v_bit';
+    if (type === 'ball' || type === 'ballnose') return 'ball_nose';
+    if (type === 'taperedball') return 'tapered_ball';
+    if (type === 'downcut') return 'down_cut';
+    return type || 'end_mill';
+  }
+
+  function isSlopedTool(tool) {
+    var t = tool && typeof tool === 'object' ? tool : {};
+    var type = normalizeToolType(t.tool_type || t.type || t.kind || 'end_mill');
+    if (type === 'roundover') {
+      return finite(t.tip_radius_mm, finite(t.tip_radius, 0)) > 0;
+    }
+    return type === 'v_bit' || type === 'drill' || type === 'ball_nose' || type === 'tapered_ball';
+  }
+
   // Mirrors Rust sim_engine::tool_z_offset for every supported tool profile.
   function toolZOffset(tool, radialDistMm) {
     var t = tool && typeof tool === 'object' ? tool : {};
@@ -26,11 +48,7 @@
     if (!(dia > 0) || !isFinite(dia)) return 0;
     var radius = dia * 0.5;
     var r = clamp(finite(radialDistMm, 0), 0, radius);
-    var type = String(t.tool_type || t.type || t.kind || 'end_mill').toLowerCase();
-    if (type === 'vbit' || type === 'v' || type === 'vcarve' || type === 'v-carve') type = 'v_bit';
-    else if (type === 'ball' || type === 'ballnose') type = 'ball_nose';
-    else if (type === 'taperedball') type = 'tapered_ball';
-    else if (type === 'downcut') type = 'down_cut';
+    var type = normalizeToolType(t.tool_type || t.type || t.kind || 'end_mill');
     var out = 0;
     if (type === 'v_bit') {
       var vAngle = finite(t.v_angle_deg, finite(t.v_angle, 90));
@@ -73,6 +91,74 @@
     return isFinite(out) ? Math.max(0, out) : 0;
   }
 
+  // Exact inverse of toolZOffset: horizontal cut radius at depth d > 0 below workpiece surface.
+  function toolCutRadiusAtDepth(tool, cutDepthMm) {
+    if (!(cutDepthMm > 0) || !isFinite(cutDepthMm)) return 0;
+    var t = tool && typeof tool === 'object' ? tool : {};
+    var dia = finite(t.diameter_mm, finite(t.diameter, finite(t.dia, 0)));
+    if (!(dia > 0) || !isFinite(dia)) return 0;
+    var radius = dia * 0.5;
+    var type = normalizeToolType(t.tool_type || t.type || t.kind || 'end_mill');
+    if (type === 'v_bit') {
+      var vAngle = finite(t.v_angle_deg, finite(t.v_angle, 90));
+      if (!(vAngle > 0)) vAngle = 90;
+      var coneTan = Math.tan(clamp(vAngle, 15, 150) * 0.5 * Math.PI / 180);
+      return isFinite(coneTan) && coneTan > 0 ? Math.min(radius, cutDepthMm * coneTan) : radius;
+    }
+    if (type === 'drill') {
+      var dtan = Math.tan(59 * Math.PI / 180);
+      return isFinite(dtan) && dtan > 0 ? Math.min(radius, cutDepthMm * dtan) : radius;
+    }
+    if (type === 'ball_nose') {
+      if (cutDepthMm >= radius) return radius;
+      var dr = radius - cutDepthMm;
+      return Math.sqrt(Math.max(0, radius * radius - dr * dr));
+    }
+    if (type === 'tapered_ball') {
+      var sideAngle = finite(t.v_angle_deg, finite(t.v_angle, 5.26));
+      if (!(sideAngle > 0)) sideAngle = 5.26;
+      var theta = clamp(sideAngle, 0.5, 45) * Math.PI / 180;
+      var sideTan = Math.tan(theta);
+      var tipR = finite(t.tip_radius_mm, finite(t.tip_radius, 0));
+      if (tipR > 0 && isFinite(tipR) && sideTan > 0 && isFinite(sideTan)) {
+        tipR = Math.min(tipR, radius);
+        var joinR = tipR * Math.cos(theta);
+        var joinZ = tipR * (1 - Math.sin(theta));
+        if (cutDepthMm <= joinZ) {
+          var td = tipR - cutDepthMm;
+          return Math.sqrt(Math.max(0, tipR * tipR - td * td));
+        }
+        return Math.min(radius, joinR + (cutDepthMm - joinZ) * sideTan);
+      }
+      return isFinite(sideTan) && sideTan > 0 ? Math.min(radius, cutDepthMm * sideTan) : radius;
+    }
+    if (type === 'roundover') {
+      var roundTip = finite(t.tip_radius_mm, finite(t.tip_radius, 0));
+      if (roundTip > 0 && isFinite(roundTip)) {
+        roundTip = Math.min(roundTip, radius);
+        if (cutDepthMm <= roundTip) {
+          var rd = roundTip - cutDepthMm;
+          return Math.sqrt(Math.max(0, roundTip * roundTip - rd * rd));
+        }
+        return Math.min(radius, cutDepthMm);
+      }
+    }
+    return radius;
+  }
+
+  function toolThroughRadiusAtDepth(tool, cutDepthMm, thrDepthMm) {
+    if (!(cutDepthMm >= thrDepthMm)) return -1;
+    if (!isSlopedTool(tool)) {
+      var t = tool && typeof tool === 'object' ? tool : {};
+      var dia = finite(t.diameter_mm, finite(t.diameter, finite(t.dia, 0)));
+      return dia > 0 && isFinite(dia) ? dia * 0.5 : -1;
+    }
+    var excess = cutDepthMm - thrDepthMm;
+    if (!(excess > 0)) return -1;
+    var rThr = toolCutRadiusAtDepth(tool, excess);
+    return rThr > 0 ? rThr : -1;
+  }
+
   function point3(v) {
     if (Array.isArray(v)) return [finite(v[0], 0), finite(v[1], 0), finite(v[2], 0)];
     var o = v && typeof v === 'object' ? v : {};
@@ -81,13 +167,7 @@
 
   function normalizeTool(raw) {
     var o = raw && typeof raw === 'object' ? raw : {};
-    var type = String(o.tool_type || o.type || o.kind || '').toLowerCase();
-    if (type === 'flat' || type === 'endmill' || type === 'end') type = 'end_mill';
-    else if (type === 'vbit' || type === 'v' || type === 'vcarve' || type === 'v-carve') type = 'v_bit';
-    else if (type === 'ball' || type === 'ballnose') type = 'ball_nose';
-    else if (type === 'taperedball') type = 'tapered_ball';
-    else if (type === 'downcut') type = 'down_cut';
-    if (!type) type = 'end_mill';
+    var type = normalizeToolType(o.tool_type || o.type || o.kind || '');
     var dia = finite(o.diameter_mm, finite(o.diameter, finite(o.dia, 6)));
     if (!(dia > 0)) dia = 6; // degenerate tool: safe substitute, no NaN
     return {
@@ -208,7 +288,7 @@
     var o = opts && typeof opts === 'object' ? opts : {};
     var focus = validFocus(o.focusPiece);
     var thickness = clamp(finite(o.thicknessMm, 18), 0.1, 200);
-    var maxW = clamp(Math.round(finite(o.maxW, MAX_W)), 1, MAX_W);
+    var maxW = clamp(Math.round(finite(o.maxW, MAX_W)), 1, 800);
     var maxH = clamp(Math.round(finite(o.maxH, MAX_H)), 1, MAX_H);
     var widthMm = finite(o.widthMm, 0);
     var lengthMm = finite(o.lengthMm, 0);
@@ -226,6 +306,8 @@
       originX = focus.x_mm - margin;
       originY = focus.y_mm - margin;
       cellTarget = FOCUS_CELL_MM;
+    } else if (finite(o.cellMm, 0) > 0) {
+      cellTarget = clamp(finite(o.cellMm, FULL_CELL_MM), 0.15, 10);
     }
     if (!(widthMm > 0)) widthMm = 1;
     if (!(lengthMm > 0)) lengthMm = 1;
@@ -234,7 +316,12 @@
     var gridH = clamp(Math.ceil(lengthMm / cellTarget), 1, maxH);
     var cellW = widthMm / gridW;
     var cellH = lengthMm / gridH;
+    var vw = gridW + 1;
+    var vh = gridH + 1;
+    var vLen = vw * vh;
     var doubleSided = !!o.doubleSided;
+    var disableKeyframes = !!o.disableKeyframes;
+    var skipCollisions = !!o.skipCollisions;
     var configuredOvercut = finite(o.overcut_mm, finite(o.overcutMm, 0));
     var overcutInvalid = configuredOvercut < 0 || configuredOvercut > 1;
     var overcutMm = clamp(configuredOvercut, 0, 1);
@@ -242,6 +329,16 @@
     var sheetLengthMm = finite(o.sheetLengthMm, finite(o.lengthMm, lengthMm));
     var topDepths = new Uint16Array(gridW * gridH);
     var bottomDepths = doubleSided ? new Uint16Array(gridW * gridH) : null;
+    var topSdf = new Int16Array(vLen);
+    topSdf.fill(SDF_MAX);
+    var topVDepth = new Uint16Array(vLen);
+    var topSloped = new Uint8Array(vLen);
+    var throughSdf = new Int16Array(vLen);
+    throughSdf.fill(SDF_MAX);
+    var bottomSdf = doubleSided ? new Int16Array(vLen) : null;
+    if (bottomSdf) bottomSdf.fill(SDF_MAX);
+    var bottomVDepth = doubleSided ? new Uint16Array(vLen) : null;
+    var bottomSloped = doubleSided ? new Uint8Array(vLen) : null;
     var maxUnits = Math.min(MAX_DEPTH_UNITS, Math.round((thickness + 2) * DEPTH_SCALE));
 
     var built = flatten(o.toolpaths, o.tools, o.segments);
@@ -254,8 +351,9 @@
     // flatten() copied the coordinates, so CAM and machine files stay unchanged.
     var rawFlipAxis = o.flipAxis ? String(o.flipAxis).toLowerCase() : '';
     var flipAxis = doubleSided && rawFlipAxis ? rawFlipAxis : '';
-    var mirrorPieces = !doubleSided && activeSide === 'bottom';
-    var pieceFlipAxis = mirrorPieces ? (rawFlipAxis || 'x') : '';
+    var explicitPieceFlip = o.pieceFlipAxis ? String(o.pieceFlipAxis).toLowerCase() : '';
+    var mirrorPieces = explicitPieceFlip ? true : (!doubleSided && activeSide === 'bottom');
+    var pieceFlipAxis = explicitPieceFlip || (mirrorPieces ? (rawFlipAxis || 'x') : '');
     function align(point, side) {
       if (flipAxis && side === 'bottom') {
         if (flipAxis === 'y') point[1] = sheetLengthMm - point[1];
@@ -263,13 +361,14 @@
       }
       return point;
     }
-    if (flipAxis) segments.forEach(function (seg) {
+    if (flipAxis && !o.preAligned) segments.forEach(function (seg) {
       align(seg.from, seg.side);
       align(seg.to, seg.side);
     });
 
     // Rasterize piece outline polygons (minus through holes) once in the sheet frame.
     var partMask = null;
+    var partSdf = null;
     var hasPiecePolygons = false;
     var boundarySamples = [];
     var hasTabSegments = false;
@@ -290,7 +389,7 @@
       return [px, py];
     }
 
-    function fillPolygonMask(mask, poly, val, additive) {
+    function scanlineFillPoly(target, w, h, centerOff, poly, val) {
       var n = poly ? poly.length : 0;
       if (n < 3) return;
       var minY = Infinity, maxY = -Infinity, i, j;
@@ -298,11 +397,11 @@
         if (poly[i][1] < minY) minY = poly[i][1];
         if (poly[i][1] > maxY) maxY = poly[i][1];
       }
-      var gy0 = clamp(Math.floor((minY - originY) / cellH), 0, gridH - 1);
-      var gy1 = clamp(Math.ceil((maxY - originY) / cellH), 0, gridH - 1);
+      var gy0 = clamp(Math.floor((minY - originY) / cellH - centerOff), 0, h - 1);
+      var gy1 = clamp(Math.ceil((maxY - originY) / cellH - centerOff), 0, h - 1);
       var xs = [];
       for (var gy = gy0; gy <= gy1; gy++) {
-        var y = originY + (gy + 0.5) * cellH;
+        var y = originY + (gy + centerOff) * cellH;
         xs.length = 0;
         for (i = 0, j = n - 1; i < n; j = i++) {
           var y0 = poly[j][1], y1 = poly[i][1];
@@ -312,13 +411,49 @@
         }
         if (xs.length < 2) continue;
         xs.sort(function (a, b) { return a - b; });
-        var rowBase = gy * gridW;
+        var rowBase = gy * w;
         for (i = 0; i + 1 < xs.length; i += 2) {
-          var c0 = Math.max(0, Math.ceil((xs[i] - originX) / cellW - 0.5));
-          var c1 = Math.min(gridW - 1, Math.floor((xs[i + 1] - originX) / cellW - 0.5));
-          for (var gx = c0; gx <= c1; gx++) {
-            if (additive) mask[rowBase + gx] = val;
-            else mask[rowBase + gx] = val;
+          var c0 = Math.max(0, Math.ceil((xs[i] - originX) / cellW - centerOff));
+          var c1 = Math.min(w - 1, Math.floor((xs[i + 1] - originX) / cellW - centerOff));
+          for (var gx = c0; gx <= c1; gx++) target[rowBase + gx] = val;
+        }
+      }
+    }
+
+    function updatePolyEdgeDistSq(minDistSq, poly, pad) {
+      var n = poly ? poly.length : 0;
+      if (n < 2) return;
+      var e, sx, sy, ex, ey, vx, vy, len2, vy0, vy1, vyIdx, y, tA, tB, xA, xB, xMin, xMax, vx0, vx1, vxIdx, x, u, dx, dy, dSq, vIdx;
+      for (e = 0; e < n; e++) {
+        sx = poly[e][0]; sy = poly[e][1];
+        ex = poly[(e + 1) % n][0]; ey = poly[(e + 1) % n][1];
+        vx = ex - sx; vy = ey - sy; len2 = vx * vx + vy * vy;
+        vy0 = clamp(Math.floor((Math.min(sy, ey) - pad - originY) / cellH), 0, gridH);
+        vy1 = clamp(Math.ceil((Math.max(sy, ey) + pad - originY) / cellH), 0, gridH);
+        for (vyIdx = vy0; vyIdx <= vy1; vyIdx++) {
+          y = originY + vyIdx * cellH;
+          if (Math.abs(vy) < 1e-6) {
+            xMin = Math.min(sx, ex) - pad;
+            xMax = Math.max(sx, ex) + pad;
+          } else {
+            tA = clamp((y - pad - sy) / vy, 0, 1);
+            tB = clamp((y + pad - sy) / vy, 0, 1);
+            xA = sx + vx * tA; xB = sx + vx * tB;
+            xMin = Math.min(xA, xB) - pad;
+            xMax = Math.max(xA, xB) + pad;
+          }
+          vx0 = clamp(Math.floor((xMin - originX) / cellW), 0, gridW);
+          vx1 = clamp(Math.ceil((xMax - originX) / cellW), 0, gridW);
+          for (vxIdx = vx0; vxIdx <= vx1; vxIdx++) {
+            x = originX + vxIdx * cellW;
+            if (len2 < 1e-12) { dx = x - sx; dy = y - sy; }
+            else {
+              u = clamp(((x - sx) * vx + (y - sy) * vy) / len2, 0, 1);
+              dx = x - (sx + vx * u); dy = y - (sy + vy * u);
+            }
+            dSq = dx * dx + dy * dy;
+            vIdx = vyIdx * vw + vxIdx;
+            if (dSq < minDistSq[vIdx]) minDistSq[vIdx] = dSq;
           }
         }
       }
@@ -326,16 +461,31 @@
 
     var rawPieces = Array.isArray(o.pieces) ? o.pieces : [];
     var sampleStepMm = Math.max(4, Math.min(cellW, cellH) * 2);
+    var partVertexSign = null;
+    var partMinDistSq = null;
+    var polySdfPad = Math.max(cellW, cellH) * 2.2;
     rawPieces.forEach(function (piece) {
       if (!piece || !Array.isArray(piece.outline) || piece.outline.length < 3) return;
-      if (!partMask) partMask = new Uint8Array(gridW * gridH);
+      if (!partMask) {
+        partMask = new Uint8Array(gridW * gridH);
+        partSdf = new Int16Array(vLen);
+        partVertexSign = new Int8Array(vLen);
+        partVertexSign.fill(-1);
+        partMinDistSq = new Float32Array(vLen);
+        partMinDistSq.fill(polySdfPad * polySdfPad);
+      }
       hasPiecePolygons = true;
       var outline = piece.outline.map(transformPolyPt);
-      fillPolygonMask(partMask, outline, 1, true);
+      scanlineFillPoly(partMask, gridW, gridH, 0.5, outline, 1);
+      scanlineFillPoly(partVertexSign, vw, vh, 0.0, outline, 1);
+      updatePolyEdgeDistSq(partMinDistSq, outline, polySdfPad);
       if (Array.isArray(piece.through_holes)) {
         piece.through_holes.forEach(function (hole) {
           if (Array.isArray(hole) && hole.length >= 3) {
-            fillPolygonMask(partMask, hole.map(transformPolyPt), 0, false);
+            var hPoly = hole.map(transformPolyPt);
+            scanlineFillPoly(partMask, gridW, gridH, 0.5, hPoly, 0);
+            scanlineFillPoly(partVertexSign, vw, vh, 0.0, hPoly, -1);
+            updatePolyEdgeDistSq(partMinDistSq, hPoly, polySdfPad);
           }
         });
       }
@@ -355,6 +505,14 @@
         }
       }
     });
+    if (partSdf && partVertexSign && partMinDistSq) {
+      for (var pvi = 0; pvi < vLen; pvi++) {
+        var pd = Math.sqrt(partMinDistSq[pvi]);
+        partSdf[pvi] = pd < 1e-4 ? 0 : partVertexSign[pvi] * clamp(Math.round(pd * SDF_SCALE), 1, SDF_MAX);
+      }
+      partVertexSign = null;
+      partMinDistSq = null;
+    }
 
     // Use the selected passes and the same distance/rate convention as
     // the worker. The global summary also includes every other sheet.
@@ -367,7 +525,7 @@
     var version = 0, geometryVersion = 0, dirtyAll = true;
     var lastTarget = -1, lastFrac = -1, gridChanged = false, lastSeekResult = null;
     var cachedSepVer = -1, cachedSepResult = null;
-    var interval = Math.max(60, Math.ceil(total / (doubleSided ? 10 : 20)));
+    var interval = Math.max(60, Math.ceil(total / MAX_KEYFRAMES));
     var keyframes = [];
     var collisions = [];
     var collisionCount = 0;
@@ -438,28 +596,150 @@
       return { minX: dirty.minX, minY: dirty.minY, maxX: dirty.maxX, maxY: dirty.maxY };
     }
 
-    function stamp(px, py, pz, tool, side, operation) {
-      if (!(pz < 0)) return;
-      var r = tool.diameter_mm * 0.5;
-      var minGX = Math.max(0, Math.floor((px - r - originX) / cellW));
-      var maxGX = Math.min(gridW - 1, Math.ceil((px + r - originX) / cellW));
-      var minGY = Math.max(0, Math.floor((py - r - originY) / cellH));
-      var maxGY = Math.min(gridH - 1, Math.ceil((py + r - originY) / cellH));
-      var arr = side === 'bottom' && bottomDepths ? bottomDepths : topDepths;
-      for (var gy = minGY; gy <= maxGY; gy++) {
-        var dy = originY + (gy + 0.5) * cellH - py;
-        for (var gx = minGX; gx <= maxGX; gx++) {
-          var dx = originX + (gx + 0.5) * cellW - px;
-          var dist = Math.sqrt(dx * dx + dy * dy);
-          if (dist > r) continue;
-          var effZ = pz + toolZOffset(tool, dist);
+    function markDirtyVertex(vxIdx, vyIdx) {
+      if (vxIdx > 0 && vyIdx > 0) markDirty(vxIdx - 1, vyIdx - 1);
+      if (vxIdx < gridW && vyIdx > 0) markDirty(vxIdx, vyIdx - 1);
+      if (vxIdx > 0 && vyIdx < gridH) markDirty(vxIdx - 1, vyIdx);
+      if (vxIdx < gridW && vyIdx < gridH) markDirty(vxIdx, vyIdx);
+    }
+
+    function carveSegment(sx, sy, sz, ex, ey, ez, tool, side, operation) {
+      if (sz >= 0 && ez >= 0) return;
+      var radius = tool.diameter_mm * 0.5;
+      if (!(radius > 0)) return;
+      var vx = ex - sx, vy = ey - sy, vz = ez - sz;
+      var len2 = vx * vx + vy * vy;
+      var len = Math.sqrt(len2);
+      var isPoint = len2 < 1e-12;
+      var hasSlopeZ = !isPoint && Math.abs(vz) > 1e-5;
+      var sloped = isSlopedTool(tool);
+      var allowance = operation === 'registration_pin' ? 2 : overcutMm;
+      var maxAllowed = thickness + allowance;
+      var thrDepth = thickness - 0.05;
+      var isBot = side === 'bottom' && !!bottomDepths;
+      var arr = isBot ? bottomDepths : topDepths;
+      var sdfArr = isBot ? bottomSdf : topSdf;
+      var vDepthArr = isBot ? bottomVDepth : topVDepth;
+      var slopedArr = isBot ? bottomSloped : topSloped;
+      var rSq = radius * radius;
+      var minSegY = Math.min(sy, ey), maxSegY = Math.max(sy, ey);
+      var minSegX = Math.min(sx, ex), maxSegX = Math.max(sx, ex);
+
+      function scanXRange(y, pad) {
+        if (Math.abs(vy) < 1e-6) return [minSegX - pad, maxSegX + pad];
+        var tA = clamp((y - pad - sy) / vy, 0, 1);
+        var tB = clamp((y + pad - sy) / vy, 0, 1);
+        var xA = sx + vx * tA, xB = sx + vx * tB;
+        return [Math.min(xA, xB) - pad, Math.max(xA, xB) + pad];
+      }
+
+      // Pass 1: cell centers for collision queries, inspectStock, and legacy grid reads.
+      var padCell = radius + Math.max(cellW, cellH) * 0.75;
+      var gy0 = clamp(Math.floor((minSegY - padCell - originY) / cellH), 0, gridH - 1);
+      var gy1 = clamp(Math.ceil((maxSegY + padCell - originY) / cellH), 0, gridH - 1);
+      var gy, gx, gx0, gx1, cy, cx, dx, dy, dSq, dist, u, cutZ, du, uDeep, effZ, units, idx, rangeC;
+      for (gy = gy0; gy <= gy1; gy++) {
+        cy = originY + (gy + 0.5) * cellH;
+        rangeC = scanXRange(cy, padCell);
+        gx0 = clamp(Math.floor((rangeC[0] - originX) / cellW), 0, gridW - 1);
+        gx1 = clamp(Math.ceil((rangeC[1] - originX) / cellW), 0, gridW - 1);
+        for (gx = gx0; gx <= gx1; gx++) {
+          cx = originX + (gx + 0.5) * cellW;
+          if (isPoint) {
+            dx = cx - sx; dy = cy - sy;
+            dSq = dx * dx + dy * dy;
+            if (dSq > rSq) continue;
+            dist = Math.sqrt(dSq);
+            cutZ = Math.min(sz, ez);
+          } else {
+            u = clamp(((cx - sx) * vx + (cy - sy) * vy) / len2, 0, 1);
+            dx = cx - (sx + vx * u); dy = cy - (sy + vy * u);
+            dSq = dx * dx + dy * dy;
+            if (dSq > rSq) continue;
+            dist = Math.sqrt(dSq);
+            cutZ = sz + vz * u;
+            if (hasSlopeZ && !sloped) {
+              du = Math.sqrt(Math.max(0, rSq - dSq)) / len;
+              uDeep = vz < 0 ? Math.min(1, u + du) : Math.max(0, u - du);
+              cutZ = sz + vz * uDeep;
+            }
+          }
+          effZ = cutZ + (sloped ? toolZOffset(tool, dist) : 0);
           if (!(effZ < 0)) continue;
-          var allowance = operation === 'registration_pin' ? 2 : overcutMm;
-          var units = Math.round(Math.min(-effZ, thickness + allowance) * DEPTH_SCALE);
+          units = Math.round(Math.min(-effZ, maxAllowed) * DEPTH_SCALE);
           if (!(units > 0)) continue;
           if (units > maxUnits) units = maxUnits;
-          var idx = gy * gridW + gx;
+          idx = gy * gridW + gx;
           if (units > arr[idx]) { arr[idx] = units; markDirty(gx, gy); gridChanged = true; }
+        }
+      }
+
+      // Pass 2: grid corner vertices for sub-cell signed distance fields.
+      var padVert = radius + Math.max(cellW, cellH) * 2.0;
+      var padVertSq = padVert * padVert;
+      var vy0 = clamp(Math.floor((minSegY - padVert - originY) / cellH), 0, gridH);
+      var vy1 = clamp(Math.ceil((maxSegY + padVert - originY) / cellH), 0, gridH);
+      var vyIdx, vxIdx, vx0, vx1, py, px, rangeV, vIdx, cutDepth, rEff, sdfVal, vUnits, rThr, tSdf;
+      for (vyIdx = vy0; vyIdx <= vy1; vyIdx++) {
+        py = originY + vyIdx * cellH;
+        rangeV = scanXRange(py, padVert);
+        vx0 = clamp(Math.floor((rangeV[0] - originX) / cellW), 0, gridW);
+        vx1 = clamp(Math.ceil((rangeV[1] - originX) / cellW), 0, gridW);
+        for (vxIdx = vx0; vxIdx <= vx1; vxIdx++) {
+          px = originX + vxIdx * cellW;
+          if (isPoint) {
+            dx = px - sx; dy = py - sy;
+            dSq = dx * dx + dy * dy;
+            if (dSq > padVertSq) continue;
+            dist = Math.sqrt(dSq);
+            cutZ = Math.min(sz, ez);
+          } else {
+            u = clamp(((px - sx) * vx + (py - sy) * vy) / len2, 0, 1);
+            dx = px - (sx + vx * u); dy = py - (sy + vy * u);
+            dSq = dx * dx + dy * dy;
+            if (dSq > padVertSq) continue;
+            dist = Math.sqrt(dSq);
+            cutZ = sz + vz * u;
+            if (hasSlopeZ && !sloped && dSq < rSq) {
+              du = Math.sqrt(Math.max(0, rSq - dSq)) / len;
+              uDeep = vz < 0 ? Math.min(1, u + du) : Math.max(0, u - du);
+              cutZ = sz + vz * uDeep;
+            }
+          }
+          cutDepth = -cutZ;
+          if (!(cutDepth > 0)) continue;
+          vIdx = vyIdx * vw + vxIdx;
+          rEff = toolCutRadiusAtDepth(tool, cutDepth);
+          if (rEff > 0) {
+            sdfVal = clamp(Math.round((dist - rEff) * SDF_SCALE), -SDF_MAX, SDF_MAX);
+            if (sdfVal < sdfArr[vIdx]) {
+              sdfArr[vIdx] = sdfVal;
+              gridChanged = true;
+              markDirtyVertex(vxIdx, vyIdx);
+            }
+          }
+          if (dSq <= rSq) {
+            effZ = cutZ + (sloped ? toolZOffset(tool, dist) : 0);
+            if (effZ < 0) {
+              vUnits = Math.round(Math.min(-effZ, maxAllowed) * DEPTH_SCALE);
+              if (vUnits > maxUnits) vUnits = maxUnits;
+              if (vUnits > vDepthArr[vIdx]) {
+                vDepthArr[vIdx] = vUnits;
+                slopedArr[vIdx] = sloped ? 1 : 0;
+                gridChanged = true;
+                markDirtyVertex(vxIdx, vyIdx);
+              }
+            }
+          }
+          rThr = toolThroughRadiusAtDepth(tool, cutDepth, thrDepth);
+          if (rThr > 0) {
+            tSdf = clamp(Math.round((dist - rThr) * SDF_SCALE), -SDF_MAX, SDF_MAX);
+            if (tSdf < throughSdf[vIdx]) {
+              throughSdf[vIdx] = tSdf;
+              gridChanged = true;
+              markDirtyVertex(vxIdx, vyIdx);
+            }
+          }
         }
       }
     }
@@ -559,33 +839,39 @@
       var pz = a[2] + (b[2] - a[2]) * tEnd;
       pos = [px, py, pz];
       activeSegment = seg;
-      detectCollision(seg, tStart, tEnd);
-      (externalByIndex[i] || []).forEach(addCollision);
+      if (!skipCollisions) {
+        detectCollision(seg, tStart, tEnd);
+        (externalByIndex[i] || []).forEach(addCollision);
+      }
       if (!(range > 0)) return;
       if (seg.moveKind === 'rapid' || seg.moveKind === 'g0') return;
       var len = Math.sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1])) * range;
-      var steps = clamp(Math.ceil(len / Math.max(0.25, Math.min(cellW, cellH) * 0.5)), 1, 8192);
-      if (workUsed + steps * 2 > MAX_SEEK_STEPS) { budgetCollision(seg); return; }
-      workUsed += steps * 2;
-      var vx = (b[0] - a[0]) * range, vy = (b[1] - a[1]) * range, vz = (b[2] - a[2]) * range;
-      for (var s = 0; s <= steps; s++) {
-        var u = s / steps;
-        stamp(sx + vx * u, sy + vy * u, sz + vz * u, seg.tool, seg.side, seg.operation);
-      }
+      var workInc = Math.max(1, Math.ceil(len / Math.max(0.5, Math.min(cellW, cellH))));
+      if (workUsed + workInc > MAX_SEEK_STEPS) { budgetCollision(seg); return; }
+      workUsed += workInc;
+      carveSegment(sx, sy, sz, px, py, pz, seg.tool, seg.side, seg.operation);
     }
 
     function pushKeyframeIfDue(segIndex) {
+      if (disableKeyframes) return;
       if ((segIndex + 1) % interval === 0 &&
           (!keyframes.length || keyframes[keyframes.length - 1].nextIndex < segIndex + 1)) {
         keyframes.push({
           nextIndex: segIndex + 1,
           top: topDepths.slice(),
           bottom: bottomDepths ? bottomDepths.slice() : null,
+          topSdf: topSdf.slice(),
+          topVDepth: topVDepth.slice(),
+          topSloped: topSloped.slice(),
+          throughSdf: throughSdf.slice(),
+          bottomSdf: bottomSdf ? bottomSdf.slice() : null,
+          bottomVDepth: bottomVDepth ? bottomVDepth.slice() : null,
+          bottomSloped: bottomSloped ? bottomSloped.slice() : null,
           collisionCount: collisionCount,
           collisions: collisions.slice(),
           pos: pos.slice()
         });
-        if (keyframes.length > 20) keyframes.shift();
+        if (keyframes.length > MAX_KEYFRAMES) keyframes.shift();
       }
     }
 
@@ -623,6 +909,13 @@
         if (kf) {
           topDepths.set(kf.top);
           if (bottomDepths) bottomDepths.set(kf.bottom);
+          topSdf.set(kf.topSdf);
+          topVDepth.set(kf.topVDepth);
+          topSloped.set(kf.topSloped);
+          throughSdf.set(kf.throughSdf);
+          if (bottomSdf && kf.bottomSdf) bottomSdf.set(kf.bottomSdf);
+          if (bottomVDepth && kf.bottomVDepth) bottomVDepth.set(kf.bottomVDepth);
+          if (bottomSloped && kf.bottomSloped) bottomSloped.set(kf.bottomSloped);
           collisionCount = kf.collisionCount;
           collisions.length = 0;
           kf.collisions.forEach(function (hit) { collisions.push(hit); });
@@ -631,6 +924,13 @@
         } else {
           topDepths.fill(0);
           if (bottomDepths) bottomDepths.fill(0);
+          topSdf.fill(SDF_MAX);
+          topVDepth.fill(0);
+          topSloped.fill(0);
+          throughSdf.fill(SDF_MAX);
+          if (bottomSdf) bottomSdf.fill(SDF_MAX);
+          if (bottomVDepth) bottomVDepth.fill(0);
+          if (bottomSloped) bottomSloped.fill(0);
           collisions.length = 0;
           baseCollisions.forEach(function (collision) { collisions.push(collision); });
           collisionCount = baseCollisions.length;
@@ -698,7 +998,7 @@
         if (totalSamples === 0 || ratio < 0.55) {
           result = {
             separable: false, hasTabs: false, mask: partMask,
-            reason: 'Belum ada potongan tembus penuh di keliling papan \u2014 bahan sisa masih menyatu.'
+            reason: 'Belum ada potongan tembus penuh di keliling papan, bahan sisa masih menyatu.'
           };
         } else {
           var tabsPresent = hasTabSegments || ratio < 0.96;
@@ -706,7 +1006,7 @@
             separable: true, hasTabs: tabsPresent, mask: partMask,
             reason: tabsPresent
               ? 'Jembatan penahan dilepas secara visual untuk melihat hasil potongan.'
-              : 'Potongan keliling tembus \u2014 bahan sisa siap digeser.'
+              : 'Potongan keliling tembus, bahan sisa siap digeser.'
           };
         }
       } else {
@@ -780,15 +1080,24 @@
       geometryVersion: 0,
       dirtyAll: true,
       depthScale: DEPTH_SCALE,
+      sdfScale: SDF_SCALE,
       widthMm: widthMm, lengthMm: lengthMm, thicknessMm: thickness,
-      gridW: gridW, gridH: gridH, cellW: cellW, cellH: cellH,
+      gridW: gridW, gridH: gridH, vw: vw, vh: vh, cellW: cellW, cellH: cellH,
       originX: originX, originY: originY,
+      sheetWidthMm: sheetWidthMm, sheetLengthMm: sheetLengthMm,
       topDepths: topDepths, bottomDepths: bottomDepths,
-      partMask: partMask, hasPiecePolygons: hasPiecePolygons,
+      topSdf: topSdf, topVDepth: topVDepth, topSloped: topSloped,
+      bottomSdf: bottomSdf, bottomVDepth: bottomVDepth, bottomSloped: bottomSloped,
+      throughSdf: throughSdf, partMask: partMask, partSdf: partSdf,
+      hasPiecePolygons: hasPiecePolygons, rawPieces: rawPieces,
       dirtyRect: dirty, segments: segments, passes: built.passes,
       collisions: collisions, totalSegments: total,
-      doubleSided: doubleSided, flipAxis: flipAxis, focusPiece: focus, material: String(o.material || 'plywood_hpl'),
-      seekToSegment: seekToSegment, toolZOffset: toolZOffset, isThrough: isThrough,
+      doubleSided: doubleSided, flipAxis: flipAxis, pieceFlipAxis: pieceFlipAxis,
+      activeSide: activeSide, overcutMm: overcutMm,
+      focusPiece: focus, material: String(o.material || 'plywood_hpl'),
+      seekToSegment: seekToSegment,
+      getSeekState: function () { return { index: lastTarget, frac: lastFrac }; },
+      toolZOffset: toolZOffset, isThrough: isThrough,
       evaluateScrapSeparation: evaluateScrapSeparation
     };
     Object.defineProperty(api, 'version', { get: function () { return version; } });

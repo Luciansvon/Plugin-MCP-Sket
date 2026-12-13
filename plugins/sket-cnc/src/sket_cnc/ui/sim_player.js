@@ -254,7 +254,7 @@
     function applyCameraToRenderer() {
       if (!renderer) return;
       if (PRESETS[camera.preset]) callAny(renderer, ['setCameraPreset'], [camera.preset]);
-      else callAny(renderer, ['setCameraPreset'], [{ preset: camera.preset, yaw: camera.yaw, pitch: camera.pitch, zoom: camera.zoom }]);
+      else callAny(renderer, ['setCameraPreset'], [{ preset: camera.preset, yaw: camera.yaw, pitch: camera.pitch, zoom: camera.zoom, panX: camera.panX, panY: camera.panY }]);
     }
 
     function initRenderer() {
@@ -444,12 +444,17 @@
         camera.yaw = finite(preset.yaw, camera.yaw);
         camera.pitch = finite(preset.pitch, camera.pitch);
         camera.zoom = finite(preset.zoom, camera.zoom);
+        if (preset.panX !== undefined) camera.panX = finite(preset.panX, camera.panX);
+        if (preset.panY !== undefined) camera.panY = finite(preset.panY, camera.panY);
         camera.preset = PRESETS[preset.preset] ? String(preset.preset) : 'custom';
       } else {
         var key = String(preset || 'iso');
         var p = PRESETS[key] || PRESETS.iso;
         camera.yaw = p.yaw;
         camera.pitch = p.pitch;
+        camera.zoom = 1;
+        camera.panX = 0;
+        camera.panY = 0;
         camera.preset = PRESETS[key] ? key : 'iso';
       }
       if (camera.preset === 'measure') {
@@ -629,6 +634,9 @@
         emitHud(true);
       },
       resize: function () { callAny(renderer, ['resize'], []); },
+      flushDetailNow: function () {
+        if (renderer) callAny(renderer, ['renderFrame'], [Object.assign(viewState(), { forceDetail: true })]);
+      },
       getRendererStats: function () {
         return renderer && typeof renderer.getStats === 'function' ? renderer.getStats() : null;
       },

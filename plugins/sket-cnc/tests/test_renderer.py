@@ -2,6 +2,7 @@
 
 Run with: uv run --with playwright python plugins/sket-cnc/tests/test_renderer.py
 """
+import time
 import unittest
 from pathlib import Path
 
@@ -578,6 +579,297 @@ class SimulationBrowserTests(unittest.TestCase):
         self.assertTrue(result["resumedSpinning"])
         self.assertFalse(result["hiddenSpinning"])
         self.assertEqual(result["inlineStyles"], 0)
+
+    def test_diagonal_cut_straightness_and_uniform_kerf(self):
+        artifacts = ROOT / ".artifacts" / "panel"
+        artifacts.mkdir(parents=True, exist_ok=True)
+        result = self.page.evaluate("""() => {
+          const c = document.querySelector('#sim');
+          const gl = c.getContext('webgl', { preserveDrawingBuffer: true });
+          const p = SketSimPlayer.createPlayer({ canvas: c });
+          const cam = {
+            material: 'plywood_hpl',
+            sheets: [{ sheet_index: 0, width_mm: 1220, length_mm: 2440, pieces: [{ thickness_mm: 18 }] }],
+            tools: [{ id: 'comp6', tool_type: 'compression', diameter_mm: 6, flute_length_mm: 22, shank_diameter_mm: 6 }],
+            toolpaths: [{
+              sheet_index: 0, side: 'top', operation: 'profile_outside', tool_id: 'comp6',
+              segments: [
+                { from: [120, 700, -18.2], to: [120, 1900, -18.2], move_kind: 'cut' },
+                { from: [250, 700, -18.2], to: [950, 1190, -18.2], move_kind: 'cut' },
+                { from: [250, 1300, -18.2], to: [850, 1900, -18.2], move_kind: 'cut' }
+              ]
+            }]
+          };
+          p.load(cam, { sheetIndex: 0, overcut_mm: 0.3 });
+          p.seekPercent(100);
+          p.setLayer('spoilboard', false);
+          p.setLayer('cutter', false);
+          p.setLayer('toolpath', false);
+          p.setCameraPreset({ preset: 'custom', yaw: 0, pitch: 1.57079, zoom: 10, panX: -10, panY: -275 });
+          p.flushDetailNow();
+
+          const buf = new Uint8Array(c.width * c.height * 4);
+          gl.readPixels(0, 0, c.width, c.height, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+
+          const leftPts = [], rightPts = [], widths = [];
+          for (let y = 70; y < 350; y++) {
+            let firstDark = -1, lastDark = -1;
+            for (let x = 80; x < 560; x++) {
+              const r = buf[(y * c.width + x) * 4];
+              if (r < 95) {
+                if (firstDark < 0) firstDark = x;
+                lastDark = x;
+              }
+            }
+            if (firstDark > 100 && lastDark < 540 && lastDark > firstDark) {
+              leftPts.push([y, firstDark]);
+              rightPts.push([y, lastDark]);
+              widths.push(lastDark - firstDark + 1);
+            }
+          }
+
+          function maxLineDeviation(pts) {
+            const n = pts.length;
+            let sy = 0, sx = 0, syy = 0, syx = 0;
+            for (const [y, x] of pts) { sy += y; sx += x; syy += y * y; syx += y * x; }
+            const denom = n * syy - sy * sy || 1;
+            const m = (n * syx - sy * sx) / denom;
+            const b = (sx - m * sy) / n;
+            let maxDev = 0;
+            for (const [y, x] of pts) {
+              const dev = Math.abs(x - (m * y + b));
+              if (dev > maxDev) maxDev = dev;
+            }
+            return { n, slope: m, maxDev };
+          }
+
+          const leftFit = maxLineDeviation(leftPts);
+          const rightFit = maxLineDeviation(rightPts);
+          const minW = Math.min(...widths), maxW = Math.max(...widths);
+
+          // Render Iso 3D closeup with spoilboard for visual inspection screenshot.
+          p.setLayer('spoilboard', true);
+          p.setCameraPreset({ preset: 'custom', yaw: -1.18, pitch: 0.72, zoom: 7.5, panX: -10, panY: -275 });
+          p.flushDetailNow();
+          const err = gl.getError();
+          const stats = p.getRendererStats();
+          window.__diagPlayer = p;
+          return { err, stats, leftFit, rightFit, minW, maxW, rowCount: widths.length };
+        }""")
+        self.page.locator("#sim").screenshot(path=str(artifacts / "sim-diagonal-closeup-verified.png"))
+        self.page.evaluate("() => { if (window.__diagPlayer) { window.__diagPlayer.dispose(); window.__diagPlayer = null; } }")
+        self.assertEqual(result["err"], 0, result)
+        self.assertTrue(result["stats"]["detailActive"], result)
+        self.assertGreater(result["rowCount"], 120, result)
+        self.assertLess(result["leftFit"]["maxDev"], 1.4, result)
+        self.assertLess(result["rightFit"]["maxDev"], 1.4, result)
+        self.assertLessEqual(result["maxW"] - result["minW"], 2, result)
+
+    def test_curved_hole_and_vbit_sloped_profile(self):
+        result = self.page.evaluate("""() => {
+          const c = document.querySelector('#sim');
+          const gl = c.getContext('webgl', { preserveDrawingBuffer: true });
+          const p = SketSimPlayer.createPlayer({ canvas: c });
+          const circleSegs = [];
+          const cx = 60, cy = 100, rad = 22, steps = 48;
+          for (let i = 0; i < steps; i++) {
+            const a0 = (i / steps) * Math.PI * 2;
+            const a1 = ((i + 1) / steps) * Math.PI * 2;
+            circleSegs.push({
+              from: [cx + Math.cos(a0) * rad, cy + Math.sin(a0) * rad, -18.2],
+              to: [cx + Math.cos(a1) * rad, cy + Math.sin(a1) * rad, -18.2],
+              move_kind: 'cut'
+            });
+          }
+          const cam = {
+            sheets: [{ sheet_index: 0, width_mm: 200, length_mm: 200, pieces: [{ thickness_mm: 18 }] }],
+            tools: [
+              { id: 'end6', tool_type: 'end_mill', diameter_mm: 6, flute_length_mm: 22 },
+              { id: 'v90', tool_type: 'v_bit', diameter_mm: 12, v_angle_deg: 90, flute_length_mm: 10 }
+            ],
+            toolpaths: [
+              { sheet_index: 0, side: 'top', tool_id: 'end6', segments: circleSegs },
+              { sheet_index: 0, side: 'top', tool_id: 'v90', segments: [{ from: [140, 40, -3], to: [140, 160, -3], move_kind: 'cut' }] }
+            ]
+          };
+          p.load(cam, { sheetIndex: 0, overcut_mm: 0.3 });
+          p.seekPercent(100);
+          p.setLayer('spoilboard', false);
+          p.setLayer('cutter', false);
+          p.setLayer('toolpath', false);
+          p.setCameraPreset('top');
+
+          const k = p.getKernel();
+          const gxCenter = Math.round(140 / k.cellW);
+          const gyMid = Math.round(100 / k.cellH);
+          const idxCenter = gyMid * k.vw + gxCenter;
+          const vSdfCenter = k.topSdf[idxCenter] / k.sdfScale;
+          const vDepthCenter = k.topVDepth[idxCenter] / k.depthScale;
+          const vSlopedCenter = k.topSloped[idxCenter];
+          // 4 mm away from V-groove center (3 mm groove half-width): must be OUTSIDE cut (SDF > 0).
+          const gxOutside4 = Math.round(144 / k.cellW);
+          const vSdfOutside4 = k.topSdf[gyMid * k.vw + gxOutside4] / k.sdfScale;
+
+          const err = gl.getError();
+          p.dispose();
+          return { err, vSdfCenter, vDepthCenter, vSlopedCenter, vSdfOutside4 };
+        }""")
+        self.assertEqual(result["err"], 0, result)
+        self.assertAlmostEqual(result["vSdfCenter"], -3.0, delta=0.15, msg=result)
+        self.assertAlmostEqual(result["vDepthCenter"], 3.0, delta=0.15, msg=result)
+        self.assertEqual(result["vSlopedCenter"], 1, result)
+        self.assertGreater(result["vSdfOutside4"], 0.5, result)
+
+    def test_diagonal_part_scrap_separation_crisp_edge(self):
+        artifacts = ROOT / ".artifacts" / "panel"
+        artifacts.mkdir(parents=True, exist_ok=True)
+        result = self.page.evaluate("""() => {
+          const c = document.querySelector('#sim');
+          const gl = c.getContext('webgl', { preserveDrawingBuffer: true });
+          const p = SketSimPlayer.createPlayer({ canvas: c });
+          const outline = [[300, 500], [920, 820], [820, 1480], [220, 1120]];
+          const polySegs = [];
+          for (let i = 0; i < outline.length; i++) {
+            const a = outline[i], b = outline[(i + 1) % outline.length];
+            const mx = (a[0] + b[0]) * 0.5, my = (a[1] + b[1]) * 0.5;
+            const dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy);
+            const ux = dx / len * 6, uy = dy / len * 6;
+            polySegs.push({ from: [a[0], a[1], -18.2], to: [mx - ux, my - uy, -18.2], move_kind: 'cut' });
+            polySegs.push({ from: [mx - ux, my - uy, -15.0], to: [mx + ux, my + uy, -15.0], move_kind: 'tab' });
+            polySegs.push({ from: [mx + ux, my + uy, -18.2], to: [b[0], b[1], -18.2], move_kind: 'cut' });
+          }
+          const cam = {
+            material: 'plywood_hpl',
+            sheets: [{ sheet_index: 0, width_mm: 1220, length_mm: 2440, pieces: [{ part_id: 'diag_trap', thickness_mm: 18, outline }] }],
+            tools: [{ id: 'comp6', tool_type: 'compression', diameter_mm: 6, flute_length_mm: 22 }],
+            toolpaths: [{ sheet_index: 0, side: 'top', operation: 'profile_outside', tool_id: 'comp6', segments: polySegs }]
+          };
+          p.load(cam, { sheetIndex: 0, overcut_mm: 0.3 });
+          p.seekPercent(100);
+          p.setLayer('toolpath', false);
+          p.setLayer('cutter', false);
+          const scrapSt = p.getState().scrap;
+          const buildsBefore = p.getRendererStats().stripBuilds;
+          p.setScrapSeparation(75);
+          const buildsAfterSlide = p.getRendererStats().stripBuilds;
+          p.setCameraPreset({ preset: 'custom', yaw: -1.16, pitch: 0.74, zoom: 3.4, panX: -40, panY: -220 });
+          p.flushDetailNow();
+          const errSlide = gl.getError();
+          window.__scrapPlayer = p;
+          return {
+            separable: scrapSt.separable,
+            hasTabs: scrapSt.hasTabs,
+            rebuildsDuringSlide: buildsAfterSlide - buildsBefore,
+            errSlide
+          };
+        }""")
+        self.page.locator("#sim").screenshot(path=str(artifacts / "sim-diagonal-scrap-verified.png"))
+        self.page.evaluate("() => { if (window.__scrapPlayer) { window.__scrapPlayer.dispose(); window.__scrapPlayer = null; } }")
+        self.assertTrue(result["separable"], result)
+        self.assertTrue(result["hasTabs"], result)
+        self.assertEqual(result["rebuildsDuringSlide"], 0, result)
+        self.assertEqual(result["errSlide"], 0, result)
+
+    def test_zoom_adaptive_detail_activation_and_restore(self):
+        artifacts = ROOT / ".artifacts" / "panel"
+        artifacts.mkdir(parents=True, exist_ok=True)
+        result = self.page.evaluate("""() => {
+          const c = document.querySelector('#sim');
+          const gl = c.getContext('webgl', { preserveDrawingBuffer: true });
+          const p = SketSimPlayer.createPlayer({ canvas: c });
+          const cam = {
+            material: 'mdf',
+            sheets: [{ sheet_index: 0, width_mm: 1220, length_mm: 2440, pieces: [{ thickness_mm: 18 }] }],
+            tools: [{ id: 'end4', tool_type: 'end_mill', diameter_mm: 4, flute_length_mm: 18 }],
+            toolpaths: [{
+              sheet_index: 0, side: 'top', tool_id: 'end4',
+              segments: [
+                { from: [320, 620, -18.2], to: [880, 1080, -18.2], move_kind: 'cut' },
+                { from: [550, 850, -18.2], to: [550, 850, -18.2], move_kind: 'cut' },
+                { from: [480, 740, -6.0], to: [640, 870, -6.0], move_kind: 'cut' }
+              ]
+            }]
+          };
+          p.load(cam, { sheetIndex: 0, overcut_mm: 0.3 });
+          p.seekPercent(100);
+          p.setLayer('toolpath', false);
+          p.setLayer('cutter', false);
+          const before = p.getRendererStats();
+
+          p.setCameraPreset({ preset: 'custom', yaw: -1.18, pitch: 0.76, zoom: 11.0, panX: -40, panY: -370 });
+          p.flushDetailNow();
+          const zoomed = p.getRendererStats();
+          const errZoom = gl.getError();
+          window.__zoomTestPlayer = p;
+          return { before, zoomed, errZoom };
+        }""")
+        self.page.locator("#sim").screenshot(path=str(artifacts / "sim-diagonal-zoom-detail-verified.png"))
+        reset_result = self.page.evaluate("""() => {
+          if (window.__zoomTestPlayer) {
+            window.__zoomTestPlayer.dispose();
+            window.__zoomTestPlayer = null;
+          }
+          const c = document.querySelector('#sim');
+          const r = SketSimRenderer.createRenderer(c);
+          const k = SketSimKernel.createKernel({
+            widthMm: 1220, lengthMm: 2440, thicknessMm: 18,
+            toolpaths: [{ segments: [{ from: [320, 620, -18.2], to: [880, 1080, -18.2] }] }]
+          });
+          k.seekToSegment(0, 1);
+          r.setData(k, []);
+          r.setCameraPreset({ preset: 'custom', yaw: -1.18, pitch: 0.76, zoom: 11.0, panX: -40, panY: -370 });
+          r.flushDetailNow();
+          const activeStats = r.getStats();
+          r.resetView();
+          const resetStats = r.getStats();
+          r.dispose();
+          return { activeStats, resetStats };
+        }""")
+        self.assertEqual(result["errZoom"], 0, result)
+        self.assertFalse(result["before"]["detailActive"], result)
+        self.assertTrue(result["zoomed"]["detailActive"], result)
+        self.assertLessEqual(result["zoomed"]["detailCellMm"], 0.56, result)
+        self.assertEqual(result["zoomed"]["stripBuilds"], result["before"]["stripBuilds"], result)
+        self.assertTrue(reset_result["activeStats"]["detailActive"], reset_result)
+        self.assertFalse(reset_result["resetStats"]["detailActive"], reset_result)
+
+    def test_large_sheet_17k_segments_performance(self):
+        t0 = time.perf_counter()
+        result = self.page.evaluate("""() => {
+          const c = document.querySelector('#sim');
+          const gl = c.getContext('webgl', { preserveDrawingBuffer: true });
+          const p = SketSimPlayer.createPlayer({ canvas: c });
+          const segs = [];
+          const passZ = [-6, -12, -18.2];
+          for (let i = 0; i < 17200; i++) {
+            const z = passZ[i % 3];
+            const row = Math.floor(i / 40);
+            const col = i % 40;
+            const x0 = 40 + (col * 28) % 1120;
+            const y0 = 40 + (row * 5) % 2320;
+            segs.push({ from: [x0, y0, z], to: [x0 + 18, y0 + 12, z], move_kind: 'cut' });
+          }
+          const tLoad = performance.now();
+          p.load({
+            sheets: [{ sheet_index: 0, width_mm: 1220, length_mm: 2440, pieces: [{ thickness_mm: 18 }] }],
+            tools: [{ id: 'end6', tool_type: 'end_mill', diameter_mm: 6, flute_length_mm: 22 }],
+            toolpaths: [{ sheet_index: 0, side: 'top', tool_id: 'end6', segments: segs }]
+          }, { sheetIndex: 0, overcut_mm: 0.3 });
+          p.seekPercent(100);
+          const elapsedMs = performance.now() - tLoad;
+          const hud = p.getState();
+          const k = p.getKernel();
+          const budgetExceeded = k.collisions.some(col => col && col.kind === 'simulation_budget_exceeded');
+          const err = gl.getError();
+          p.dispose();
+          return { totalSegments: hud.totalSegments, elapsedMs, budgetExceeded, err };
+        }""")
+        wall_ms = (time.perf_counter() - t0) * 1000
+        self.assertEqual(result["err"], 0, result)
+        self.assertEqual(result["totalSegments"], 17200, result)
+        self.assertFalse(result["budgetExceeded"], result)
+        self.assertLess(result["elapsedMs"], 2500, result)
+        self.assertLess(wall_ms, 5000, result)
 
 
 if __name__ == "__main__":
