@@ -173,6 +173,7 @@
           operation: String(pass.operation || ''),
           label: String(pass.label || ''),
           moveKind: kind,
+          feed: kind === 'rapid' ? 3000 : finite(seg.feed_mm_min, 0),
           from: vec3(seg.from),
           to: vec3(seg.to),
           tool: resolveTool(pass, seg, tools)
@@ -237,8 +238,8 @@
     var configuredOvercut = finite(o.overcut_mm, finite(o.overcutMm, 0));
     var overcutInvalid = configuredOvercut < 0 || configuredOvercut > 1;
     var overcutMm = clamp(configuredOvercut, 0, 1);
-    var sheetWidthMm = Math.max(widthMm, finite(o.sheetWidthMm, widthMm));
-    var sheetLengthMm = Math.max(lengthMm, finite(o.sheetLengthMm, lengthMm));
+    var sheetWidthMm = finite(o.sheetWidthMm, finite(o.widthMm, widthMm));
+    var sheetLengthMm = finite(o.sheetLengthMm, finite(o.lengthMm, lengthMm));
     var topDepths = new Uint16Array(gridW * gridH);
     var bottomDepths = doubleSided ? new Uint16Array(gridW * gridH) : null;
     var maxUnits = Math.min(MAX_DEPTH_UNITS, Math.round((thickness + 2) * DEPTH_SCALE));
@@ -247,9 +248,31 @@
     var segments = built.segments;
     var segmentBudgetExceeded = segments.length > MAX_SEGMENTS;
     if (segmentBudgetExceeded) segments.length = MAX_SEGMENTS;
+    // Bottom coordinates are relative to flipped stock. Use a single, fixed
+    // sheet frame for the combined preview, including paths and collisions.
+    // flatten() copied the coordinates, so CAM and machine files stay unchanged.
+    var flipAxis = doubleSided && o.flipAxis ? String(o.flipAxis).toLowerCase() : '';
+    function align(point, side) {
+      if (flipAxis && side === 'bottom') {
+        if (flipAxis === 'y') point[1] = sheetLengthMm - point[1];
+        else point[0] = sheetWidthMm - point[0];
+      }
+      return point;
+    }
+    if (flipAxis) segments.forEach(function (seg) {
+      align(seg.from, seg.side);
+      align(seg.to, seg.side);
+    });
+    // Use the selected passes and the same distance/rate convention as
+    // the worker. The global summary also includes every other sheet.
+    var time = new Float64Array(segments.length + 1);
+    segments.forEach(function (seg,i) {
+      var a=seg.from, b=seg.to;
+      time[i+1] = time[i] + (seg.feed > 0 ? 60*Math.hypot(b[0]-a[0],b[1]-a[1],b[2]-a[2])/seg.feed : 0);
+    });
     var total = segments.length;
     var version = 0, lastTarget = -1, lastFrac = -1, gridChanged = false, lastSeekResult = null;
-    var interval = Math.max(60, Math.floor(total / 20));
+    var interval = Math.max(60, Math.ceil(total / (doubleSided ? 10 : 20)));
     var keyframes = [];
     var collisions = [];
     var collisionCount = 0;
@@ -300,7 +323,8 @@
           kind: String(collision.kind || 'backend_collision'),
           severity: String(collision.severity || 'error'),
           segIndex: match.index, seg_index: match.index, passId: passId, side: side,
-          position: collision.position_mm || collision.position || match.from.slice(),
+          position: collision.position_mm || collision.position
+            ? align(point3(collision.position_mm || collision.position), side) : match.from.slice(),
           message: String(collision.message || 'Backend simulation collision')
         });
       });
@@ -470,7 +494,8 @@
         topDepths.set(kf.top);
         if (bottomDepths) bottomDepths.set(kf.bottom);
         collisionCount = kf.collisionCount;
-        collisions.length = kf.collisionLen;
+        collisions.length = 0;
+        kf.collisions.forEach(function (hit) { collisions.push(hit); });
         start = kf.nextIndex;
         pos = kf.pos.slice();
       } else {
@@ -494,16 +519,18 @@
             top: topDepths.slice(),
             bottom: bottomDepths ? bottomDepths.slice() : null,
             collisionCount: collisionCount,
-            collisionLen: collisions.length,
+            collisions: collisions.slice(),
             pos: pos.slice()
           });
-          if (keyframes.length > 32) keyframes.shift();
+          if (keyframes.length > 20) keyframes.shift();
         }
       }
       // Any stamping, clearing or move to a different seek point invalidates the mesh.
       if (gridChanged || target !== lastTarget || f !== lastFrac) version++;
       lastTarget = target; lastFrac = f;
       lastSeekResult = {
+        elapsedSec: total ? time[target] + (time[target+1]-time[target])*f : 0,
+        machinePos: align(pos.slice(),activeSegment && activeSegment.side),
         pos: pos.slice(),
         activeSegment: activeSegment,
         collisionsUpToNow: collisionCount,
@@ -529,7 +556,7 @@
       topDepths: topDepths, bottomDepths: bottomDepths,
       dirtyRect: dirty, segments: segments, passes: built.passes,
       collisions: collisions, totalSegments: total,
-      doubleSided: doubleSided, focusPiece: focus, material: String(o.material || 'plywood_hpl'),
+      doubleSided: doubleSided, flipAxis: flipAxis, focusPiece: focus, material: String(o.material || 'plywood_hpl'),
       seekToSegment: seekToSegment, toolZOffset: toolZOffset, isThrough: isThrough
     };
     Object.defineProperty(api, 'version', { get: function () { return version; } });

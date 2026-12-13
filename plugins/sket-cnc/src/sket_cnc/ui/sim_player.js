@@ -7,10 +7,11 @@
   var PROGRESS_PER_SEC_1X = 0.045; // ~22 s for a full pass at 1x
   var HUD_INTERVAL_MS = 66;        // ~15 Hz
   var PRESETS = {
-    iso: { yaw: -0.56, pitch: 0.66 },
+    iso: { yaw: -1.23, pitch: 0.78 },
+    measure: { yaw: -Math.PI/2, pitch: 1.57079 },
     top: { yaw: 0, pitch: 1.52 },
     bottom: { yaw: 0, pitch: -1.52 },
-    front: { yaw: 0, pitch: 0.14 }
+    front: { yaw: 0, pitch: 0 }
   };
 
   function finite(v, fallback) {
@@ -51,10 +52,11 @@
     var rafId = null, disposed = false, docListeners = [];
     var cam = null, sheetIndex = 0, side = 'top', focusPartId = null, combined = false;
     var sheet = {}, simulation = {}, tools = [], selectedToolpaths = [], material = 'plywood_hpl';
+    var depthScaleView = 1;
     var widthMm = 1220, lengthMm = 2440, thicknessMm = 18, originX = 0, originY = 0;
     var total = 0, index = 0, frac = 0, progress = 0;
     var speed = 1, playing = false, lastResult = null;
-    var layers = { stock: true, spoilboard: true, toolpath: true, cutter: true, collisions: true };
+    var layers = { stock: true, spoilboard: true, toolpath: false, cutter: true, collisions: true };
     var camera = { preset: 'iso', yaw: PRESETS.iso.yaw, pitch: PRESETS.iso.pitch, zoom: 1 };
     var lastTs = 0, lastHudAt = 0, needsRender = true, kernelToken = 0;
     var visibilityObserver = null;
@@ -113,7 +115,8 @@
 
     function buildHud() {
       return {
-        ready: !!kernel,
+        ready: !!kernel, rendererMode: renderer && renderer.mode,
+        depthScaleView: depthScaleView,
         playing: playing,
         speed: speed,
         percent: progress * 100,
@@ -122,7 +125,8 @@
         currentSegIndex: index,
         activeTool: resolveActiveTool(),
         totalSegments: total,
-        pos: lastResult ? lastResult.pos : [0, 0, 0],
+        elapsedSec: lastResult ? lastResult.elapsedSec : 0,
+        pos: lastResult ? lastResult.machinePos : [0, 0, 0],
         activeSegment: lastResult ? lastResult.activeSegment : null,
         collisionsUpToNow: lastResult ? lastResult.collisionsUpToNow : 0,
         collisions: normalizeCollisions(kernel ? kernel.collisions : []),
@@ -168,6 +172,7 @@
         originX: originX, originY: originY,
         gridW: kernel ? kernel.gridW : 0, gridH: kernel ? kernel.gridH : 0,
         cellW: kernel ? kernel.cellW : 0, cellH: kernel ? kernel.cellH : 0,
+        depthScaleView: depthScaleView,
         topDepths: kernel ? kernel.topDepths : null,
         bottomDepths: kernel ? kernel.bottomDepths : null,
         dirtyRect: kernel ? kernel.dirtyRect : null,
@@ -409,7 +414,7 @@
       combined = !!opt.combinedDoubleSided;
 
       var sheets = cam && Array.isArray(cam.sheets) ? cam.sheets : [];
-      sheet = sheets[sheetIndex] || sheets[0] || {};
+      sheet = sheets.find(function (s, i) { return Number(s.sheet_index ?? i) === sheetIndex; }) || {};
       simulation = cam && cam.simulation && typeof cam.simulation === 'object' ? cam.simulation : {};
       widthMm = finite(sheet.width_mm, finite(simulation.width_mm, 1220));
       lengthMm = finite(sheet.length_mm, finite(simulation.length_mm, 2440));
@@ -417,7 +422,11 @@
       (Array.isArray(sheet.pieces) ? sheet.pieces : []).forEach(function (p) {
         pieceThickness = Math.max(pieceThickness, finite(p && p.thickness_mm, 0));
       });
-      thicknessMm = finite(simulation.thickness_mm, pieceThickness > 0 ? pieceThickness : 18);
+      // The legacy simulation summary represents sheet zero only.
+      var report = (cam.sim_reports || []).find(function (r) { return r.grid && Number(r.sheet_index) === sheetIndex; });
+      var grid = report ? report.grid : (Number(simulation.sheet_index || 0) === sheetIndex ? simulation : {});
+      thicknessMm = pieceThickness || finite(grid.thickness_mm, 18);
+      var flipAxis = String(opt.flipAxis || 'x').toLowerCase();
       originX = 0;
       originY = 0;
 
@@ -438,12 +447,16 @@
       if (focusPartId && Array.isArray(sheet.pieces)) {
         for (var i = 0; i < sheet.pieces.length; i++) {
           var p = sheet.pieces[i];
-          if (!p || String(p.part_id || p.id) !== focusPartId) continue;
+          if (!p || (opt.focusPieceIndex >= 0 ? i !== opt.focusPieceIndex : String(p.part_id || p.id) !== focusPartId)) continue;
           focusPiece = {
             x_mm: finite(p.x_mm, 0), y_mm: finite(p.y_mm, 0),
             width_mm: finite(p.width_mm, 0),
             height_mm: finite(p.height_mm, 0)
           };
+          if (!combined && side === 'bottom') {
+            if (flipAxis === 'y') focusPiece.y_mm = lengthMm - focusPiece.y_mm - focusPiece.height_mm;
+            else focusPiece.x_mm = widthMm - focusPiece.x_mm - focusPiece.width_mm;
+          }
           originX = focusPiece.x_mm;
           originY = focusPiece.y_mm;
           break;
@@ -457,7 +470,7 @@
           widthMm: widthMm, lengthMm: lengthMm, thicknessMm: thicknessMm,
           originX: originX, originY: originY, material: material,
           toolpaths: selectedToolpaths, tools: tools,
-          doubleSided: combined, focusPiece: focusPiece,
+          doubleSided: combined, focusPiece: focusPiece, flipAxis: flipAxis,
           overcutMm: finite(opt.overcut_mm, finite(cam && cam.overcut_mm, 0)),
           simReports: cam && Array.isArray(cam.sim_reports) ? cam.sim_reports : []
         });
@@ -493,8 +506,14 @@
       play: play, pause: pause, togglePlay: togglePlay, setSpeed: setSpeed,
       seekPercent: seekPercent, stepNext: stepNext, stepPrev: stepPrev,
       jumpToOperation: jumpToOperation, jumpToNextCollision: jumpToNextCollision,
+      setDepthScaleView: function (value) {
+        depthScaleView = [1, 4, 8].includes(Number(value)) ? Number(value) : 1;
+        renderFrame();
+        emitHud(true);
+      },
       setLayer: setLayer, setCameraPreset: setCameraPreset, clear: clear,
       dispose: dispose,
+      inspectStock: function (x,y) { return renderer?.inspectStock?.(x,y) || null; },
       getKernel: function () { return kernel; },
       getState: buildHud
     };

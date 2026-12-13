@@ -129,17 +129,25 @@ class SimulationBrowserTests(unittest.TestCase):
           const frame={pos:[10,10,0],currentSegIndex:1,layers:{stock:true,spoilboard:false,cutter:false}};
           r.renderFrame(Object.assign({side:'top'},frame));
           const topPixel=new Uint8Array(4); gl.readPixels(320,210,1,1,gl.RGBA,gl.UNSIGNED_BYTE,topPixel);
+          // The centre of a through hole must show the same background
+          // from either side. Check actual lighting on an intact area.
+          r.setCameraPreset('top');
+          const upper=new Uint8Array(4); gl.readPixels(320,85,1,1,gl.RGBA,gl.UNSIGNED_BYTE,upper);
           r.setCameraPreset('bottom');
           r.renderFrame(Object.assign({side:'bottom'},frame));
           const bottomPixel=new Uint8Array(4); gl.readPixels(320,210,1,1,gl.RGBA,gl.UNSIGNED_BYTE,bottomPixel);
+          const lower=new Uint8Array(4); gl.readPixels(320,85,1,1,gl.RGBA,gl.UNSIGNED_BYTE,lower);
           const err=gl.getError(); r.dispose();
-          return {available:true,mode:r.mode,topPixel:Array.from(topPixel),bottomPixel:Array.from(bottomPixel),err};
+          return {available:true,mode:r.mode,upper:[...upper],lower:[...lower],topPixel:Array.from(topPixel),bottomPixel:Array.from(bottomPixel),err};
         }""")
         self.assertTrue(webgl["available"], "headless Chromium did not expose WebGL")
         self.assertEqual(webgl["err"], 0)
         self.assertGreater(max(webgl["topPixel"][:3]), 20)
         self.assertGreater(max(webgl["bottomPixel"][:3]), 20)
-        self.assertNotEqual(webgl["topPixel"][:3], webgl["bottomPixel"][:3])
+        self.assertEqual(webgl["topPixel"][:3], webgl["bottomPixel"][:3])
+        self.assertGreater(webgl["upper"][0], webgl["topPixel"][0] + 50)
+        self.assertGreater(webgl["lower"][0], webgl["bottomPixel"][0] + 50)
+        self.assertNotEqual(webgl["upper"][:3], webgl["lower"][:3])
         fallback = self.page.evaluate("""() => {
           const old=HTMLCanvasElement.prototype.getContext;
           HTMLCanvasElement.prototype.getContext=function(type,...args){
@@ -156,6 +164,115 @@ class SimulationBrowserTests(unittest.TestCase):
         }""")
         self.assertEqual(fallback["mode"], "canvas2d")
         self.assertEqual(fallback["alpha"], 255)
+
+    def test_stock_thickness_follows_selected_sheet(self):
+        result = self.page.evaluate("""() => {
+          const player=SketSimPlayer.createPlayer({canvas:document.querySelector('#sim')});
+          const sheets=[18,9.001].map((thickness_mm,sheet_index)=>({
+            sheet_index,width_mm:120,length_mm:220,pieces:[{thickness_mm}]}));
+          const cam={sheets,simulation:{sheet_index:0,thickness_mm:18},toolpaths:[
+            {side:'bottom',sheet_index:1,segments:[{from:[61,111,-9.1],to:[61,111,-9.1]}]}]};
+          player.load(cam,{sheetIndex:1,side:'bottom',overcut_mm:0.3});
+          player.seekPercent(100);
+          const k=player.getKernel(), res=[k.thicknessMm,k.isThrough(30,55)];
+          player.dispose();return res;
+        }""")
+        self.assertEqual(result, [9.001, True])
+
+    def test_combined_mirrors_lower_face_once(self):
+        result = self.page.evaluate("""() => {
+          const player=SketSimPlayer.createPlayer({canvas:document.querySelector('#sim')});
+          const marks=[];
+          for (const [axis,x,y] of [['x',99,51],['y',21,169]]) {
+            const pass=(side,point)=>({side,segments:[{from:point,to:point}]});
+            const cam={sheets:[{width_mm:120,length_mm:220,pieces:[{thickness_mm:18}]}],
+              toolpaths:[pass('top',[21,51,-10]),pass('bottom',[x,y,-8])]};
+            const original=JSON.stringify(cam);
+            player.load(cam,{combinedDoubleSided:true,flipAxis:axis});player.seekPercent(100);
+            const k=player.getKernel();
+            marks.push(k.isThrough(10,25), k.bottomDepths[(y-1)/2*k.gridW+(x-1)/2]===0);
+            player.load(cam,{side:'bottom',flipAxis:axis});player.seekPercent(100);
+            const b=player.getKernel();
+            marks.push(b.topDepths[(y-1)/2*b.gridW+(x-1)/2]===800,original===JSON.stringify(cam));
+          }
+          player.dispose();return marks;
+        }""")
+        self.assertEqual(result, [True]*8)
+
+    def test_narrow_full_sheet_cut_visible_without_overlay(self):
+        # This 6 mm slot is entirely between the old 13.6 mm mesh samples.
+        result = self.page.evaluate("""() => {
+          const c=document.querySelector('#sim'),gl=c.getContext('webgl',{preserveDrawingBuffer:true});
+          const r=SketSimRenderer.createRenderer(c);
+          const k=SketSimKernel.createKernel({widthMm:1220,lengthMm:2440,thicknessMm:18,
+            toolpaths:[{segments:[{from:[100,1220,-18],to:[1120,1220,-18],move_kind:'cut'}]}]});
+          const frame={layers:{stock:true,toolpath:false,rapids:false,cutter:false,spoilboard:false}};
+          r.setData(k,[]);r.setCameraPreset('top');
+          function sample(t) {
+            k.seekToSegment(0,t);r.renderFrame(frame);
+            const buf=new Uint8Array(c.width*c.height*4);
+            gl.readPixels(0,0,c.width,c.height,gl.RGBA,gl.UNSIGNED_BYTE,buf);
+            return buf;
+          }
+          const a=sample(0),b=sample(1),c0=sample(0);
+          let changed=0,restored=true,wood=0;
+          for (let i=0;i<b.length;i+=4) {
+            if(a[i]>120) wood++;
+            if(a[i]-b[i]>30) changed++;
+            if(a[i]!==c0[i]) restored=false;
+          }
+          const err=gl.getError();r.dispose();
+          return {wood,changed,restored,err};
+        }""")
+        self.assertEqual(result["err"], 0, result)
+        self.assertGreater(result["wood"], 10000, result)
+        self.assertGreater(result["changed"], 35, result)
+        self.assertTrue(result["restored"], result)
+
+    def test_front_depth_scale_is_visual_only(self):
+        result = self.page.evaluate("""() => {
+          const c=document.querySelector('#sim'),gl=c.getContext('webgl',{preserveDrawingBuffer:true});
+          const p=SketSimPlayer.createPlayer({canvas:c});
+          const cam={sheets:[{width_mm:1220,length_mm:2440,pieces:[{thickness_mm:18}]}],
+            toolpaths:[{side:'bottom',segments:[{from:[200,501,-1],to:[300,501,-1],feed_mm_min:600}]}]};
+          p.load(cam,{combinedDoubleSided:true,flipAxis:'x'});
+          p.setLayer('spoilboard',false);p.setLayer('cutter',false);
+          p.setCameraPreset('front');p.seekPercent(100);
+          const k=p.getKernel(),version=k.version;
+          function rows(factor) {
+            p.setDepthScaleView(factor);
+            const a=new Uint8Array(c.height*4);
+            gl.readPixels(c.width/2,0,1,c.height,gl.RGBA,gl.UNSIGNED_BYTE,a);
+            return a.filter((x,i)=>i%4===0 && x>60).length;
+          }
+          const counts=[1,4,8,1].map(rows);
+          const hud=p.getState(); p.dispose();
+          return [counts,k.version===version,hud.thicknessMm,hud.percent,hud.pos,hud.elapsedSec,gl.getError()];
+        }""")
+        # Orthographic front, with the 1220 mm edge fitted in 640 px at 89%.
+        self.assertTrue(7 <= result[0][0] <= 10, result)
+        for index, factor in enumerate((1, 4, 8, 1)):
+            self.assertAlmostEqual(result[0][index], 640/1.12*18/1220*factor, delta=2)
+        self.assertEqual(result[1:], [True, 18, 100, [300,501,-1], 10, 0])
+
+    def test_inspect_stock_distinguishes_opposite_rebates_and_through_slots(self):
+        result = self.page.evaluate("""() => {
+          const c=document.querySelector('#sim'), gl=c.getContext('webgl',{preserveDrawingBuffer:true});
+          const p=SketSimPlayer.createPlayer({canvas:c});
+          const seg=(x,z)=>({from:[x,21,z],to:[x,79,z]});
+          p.load({sheets:[{width_mm:100,length_mm:100,pieces:[{thickness_mm:18}]}],toolpaths:[
+            {side:'top',segments:[seg(25,-9),seg(50,-18)]},
+            {side:'bottom',segments:[seg(25,-9)]}]},{combinedDoubleSided:true,flipAxis:'x'});
+          p.seekPercent(100);p.setCameraPreset('measure');
+          // Landscape inspection looks down on the active face. The two
+          // rebates straddle the centre slot and exchange places on flipping.
+          const pt=f=>p.inspectStock(320,210+420/1.12*f);
+          const out=[pt(-.25),pt(0),pt(.25),pt(.42),pt(.70)];
+          p.setCameraPreset('iso'); out.push(pt(0)); p.dispose(); return out;
+        }""")
+        self.assertEqual([v["remaining"] for v in result[:4]], [9, 0, 9, 18])
+        self.assertEqual(sorted((v["top"],v["bottom"]) for v in result[::2][:2]), [(0,9),(9,0)])
+        self.assertEqual(result[4:], [None,None])
 
     def test_tool_preview_2d_mode_renders_and_disposes(self):
         result = self.page.evaluate("""() => {

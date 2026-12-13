@@ -11,31 +11,71 @@
     acrylic: { top: [0.22, 0.56, 0.82], cut: [0.48, 0.78, 0.96], wall: [0.16, 0.45, 0.72], grain: 0.02 }
   };
   var PRESETS = {
-    iso: [ -0.56, 0.66 ], top: [ 0, 1.52 ], bottom: [ 0, -1.52 ], front: [ 0, 0.14 ]
+    measure: [ -Math.PI/2, 1.57079 ], iso: [ -1.23, 0.78 ], top: [ 0, 1.57079 ], bottom: [ 0, -1.57079 ], front: [ 0, 0 ]
   };
+  var MAP = { stock: [.87,.86,.81], top: [.12,.66,.68], bottom: [.99,.65,.23], both: [.68,.51,.93] };
+  function mapColor(top,bottom) {
+    return top ? (bottom ? MAP.both : MAP.top) : (bottom ? MAP.bottom : MAP.stock);
+  }
+
   var VS_SOLID = [
     'attribute vec3 aPos; attribute vec3 aNorm; attribute vec3 aCol;',
     'uniform mat4 uMVP; varying vec3 vNorm; varying vec3 vCol; varying vec3 vPos;',
     'void main(){ vNorm=aNorm; vCol=aCol; vPos=aPos; gl_Position=uMVP*vec4(aPos,1.0); }'
   ].join('\n');
-  var FS_SOLID = [
-    'precision mediump float;',
-    'varying vec3 vNorm; varying vec3 vCol; varying vec3 vPos;',
-    'uniform float uGrain; uniform float uDiscardZ;',
-    'void main(){',
-    '  if (uDiscardZ < 1.0 && vPos.z <= uDiscardZ) discard;',
-    '  vec3 N=normalize(vNorm);',
-    '  vec3 L1=normalize(vec3(0.45,-0.55,0.85));',
-    '  vec3 L2=normalize(vec3(-0.6,0.4,0.55));',
-    '  vec3 V=normalize(vec3(0.0,-0.6,0.8));',
-    '  float d1=max(dot(N,L1),0.0), d2=max(dot(N,L2),0.0)*0.35;',
-    '  float spec=pow(max(dot(N,normalize(L1+V)),0.0),28.0)*0.16;',
-    '  float rings=sin(vPos.y*0.18+sin(vPos.x*0.025)*3.0)*0.5+0.5;',
-    '  float g=(rings-0.5)*uGrain;',
-    '  vec3 base=clamp(vCol+vec3(g,g*0.85,g*0.65),0.0,1.0);',
-    '  gl_FragColor=vec4(base*(0.36+d1*0.68+d2)+vec3(spec),1.0);',
-    '}'
-  ].join('\n');
+  var FS_SOLID = `
+    precision highp float;
+    varying vec3 vNorm, vCol, vPos;
+    uniform float uGrain, uDiscardZ, uThickness, uPly, uPixels;
+    uniform vec3 uView;
+    float hash(vec2 p) {
+      vec3 h = fract(vec3(p.xyx) * vec3(.1031,.1030,.0973));
+      h += dot(h, h.yzx + 33.33);
+      return fract((h.x + h.y) * h.z);
+    }
+    float noise(vec2 p) {
+      vec2 i=floor(p), f=fract(p);
+      f=f*f*(3.0-2.0*f);
+      return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),
+                 mix(hash(i+vec2(0,1)),hash(i+1.0),f.x), f.y);
+    }
+    void main() {
+      if (uDiscardZ < 1.0 && vPos.z <= uDiscardZ) discard;
+      vec3 n=normalize(vNorm);
+      vec3 key=normalize(vec3(-0.48,-0.64,0.85));
+      vec3 fill=normalize(vec3(0.58,0.52,0.36));
+      vec3 base=vCol;
+      float spec=0.0;
+      float light=.54+.36*max(0.,dot(n,key))+.27*max(0.,dot(n,fill));
+      if (uGrain>0.0) {
+        vec2 uv=vPos.xy;
+        float depth=max(0.,min(-vPos.z,uThickness+vPos.z));
+        if (abs(n.z)>.5) {
+          uv.x+=7.0*noise(uv*vec2(.012,.004))+1.7*sin(uv.y*.012+uv.x*.04);
+          float vein=noise(uv*vec2(.16,.006))-.5;
+          float fibre=noise(uv*vec2(1.8,.034))-.5;
+          float shade=(vein*.85+fibre*.42+noise(uv*vec2(.032,.002))-.5)*uGrain;
+          base+=shade*vec3(.78,.94,1.);
+          light*=1.-.10*smoothstep(0.,10.,depth);
+          if(n.z<0.0) light+=.32;
+          spec=.055*pow(max(dot(n,normalize(key+uView)),0.),18.);
+        } else {
+          // Veneer layers remain in physical millimetres at every display scale.
+          float band=cos(vPos.z*3.14159/1.4);
+          float ply=smoothstep(.3,1.35,uPixels)*uPly;
+          base*=1.+ply*(.13*band-.27*pow(abs(band),16.));
+          base+=.07*(noise(vec2((uv.x+uv.y)*.058,vPos.z*1.9))-.5);
+          light*=.88+.12*exp(-depth*.4);
+        }
+      } else if(uGrain<0.0) {
+        float rim=pow(1.-abs(dot(n,uView)),3.);
+        float glint=pow(max(0.,dot(n,normalize(key+uView))),24.);
+        spec=.42*glint+.14*rim;
+        light+=.14*sin(n.x*9.+n.y*6.)+.10;
+      }
+      gl_FragColor=vec4(base*light+spec,1.);
+    }
+  `;
   var VS_LINE = [
     'attribute vec3 aPos; attribute vec3 aCol; uniform mat4 uMVP; varying vec3 vCol;',
     'void main(){ vCol=aCol; gl_Position=uMVP*vec4(aPos,1.0); gl_PointSize=10.0; }'
@@ -48,15 +88,6 @@
   }
   function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 
-  function mat4Perspective(fovRad, aspect, near, far) {
-    var f = 1 / Math.tan(fovRad / 2), nf = 1 / (near - far);
-    return new Float32Array([
-      f / aspect, 0, 0, 0,
-      0, f, 0, 0,
-      0, 0, (far + near) * nf, -1,
-      0, 0, 2 * far * near * nf, 0
-    ]);
-  }
   function mat4LookAt(eye, target, up) {
     function sub(a, b) { return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]; }
     function norm(v) { var l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; }
@@ -120,16 +151,6 @@
     gl.uniform1f(gl.getUniformLocation(prog, 'uDiscardZ'), discardZ);
     bindAttribute(gl, prog, 'aPos', pb, 3); bindAttribute(gl, prog, 'aNorm', nb, 3); bindAttribute(gl, prog, 'aCol', cb, 3);
     gl.drawArrays(mode || gl.TRIANGLES, 0, p.length / 3);
-  }
-  function drawIndexed(gl, cache, prog, mvp, mesh, grain, discardZ) {
-    if (!mesh || !mesh.idx.length) return;
-    var pb = streamBuffer(gl, mesh.p, cache, 'position'), nb = streamBuffer(gl, mesh.n, cache, 'normal'), cb = streamBuffer(gl, mesh.c, cache, 'color');
-    streamBuffer(gl, mesh.idx, cache, 'indices', gl.ELEMENT_ARRAY_BUFFER);
-    gl.useProgram(prog);
-    gl.uniformMatrix4fv(gl.getUniformLocation(prog, 'uMVP'), false, mvp);
-    gl.uniform1f(gl.getUniformLocation(prog, 'uGrain'), grain);
-    gl.uniform1f(gl.getUniformLocation(prog, 'uDiscardZ'), discardZ);
-    gl.drawElements(gl.TRIANGLES, mesh.idx.length, gl.UNSIGNED_SHORT, 0);
   }
   function drawLines(gl, cache, prog, mvp, p, c, mode) {
     if (!p.length) return;
@@ -237,13 +258,13 @@
     function kindOf(s, hint) {
       return String(s && (s.moveKind || s.move_kind || s.kind || s.type) || hint || 'cut').toLowerCase();
     }
-    function add(from, to, kind) {
+    function add(from, to, kind, side, index) {
       var a = pt(from), b = pt(to);
       if (!isFinite(a[0]) || !isFinite(a[1]) || !isFinite(b[0]) || !isFinite(b[1])) return;
       out.push({
         from: [a[0] - ox, a[1] - oy, a[2]],
         to: [b[0] - ox, b[1] - oy, b[2]],
-        kind: kind
+        kind: kind, side: side || 'top', index: index
       });
     }
     function addList(list, hint) {
@@ -256,7 +277,7 @@
       if (flat) {
         for (i = 0; i < list.length; i++) {
           var s = list[i];
-          if (s && typeof s === 'object') add(s.from, s.to, kindOf(s, hint));
+          if (s && typeof s === 'object') add(s.from, s.to, kindOf(s, hint), s.side, s.index);
         }
       } else {
         for (j = 0; j < list.length - 1; j++) {
@@ -287,7 +308,7 @@
       dragging: false, panning: false, lastX: 0, lastY: 0, disposed: false
     };
     var gl = null, solidProg = null, lineProg = null, glUsed = false, buffers = Object.create(null);
-    var ctx2 = null, overlay = null, signature = '', initError = '';
+    var ctx2 = null, overlay = null, initError = '';
     var listeners = [];
 
     function listen(target, name, fn, opts) {
@@ -298,6 +319,12 @@
       if (!target) return;
       var w = Math.max(1, Math.round(finite(canvas.clientWidth, 0)) || Math.round(finite(canvas.width, 640)) || 640);
       var h = Math.max(1, Math.round(finite(canvas.clientHeight, 0)) || Math.round(finite(canvas.height, 360)) || 360);
+      // CSS controls the panel canvas size. Cap supersampling on large displays
+      // and leave intrinsic-size canvases alone to prevent a resize feedback loop.
+      if (canvas.classList.contains('sim-canvas-el') && canvas.clientWidth && canvas.clientHeight) {
+        var ratio = Math.min(state.frame.playing ? 1.25 : 2, Math.sqrt(2400000/(w*h)));
+        w = Math.round(w*ratio); h = Math.round(h*ratio);
+      }
       if (target.width !== w || target.height !== h) { target.width = w; target.height = h; }
     }
     function ensureOverlay() {
@@ -351,96 +378,141 @@
       useFallback();
     }
 
-    function camera() {
+    // Fit all eight stock corners. An orthographic camera keeps the front and
+    // back edges the same size and the thickness measurable at any zoom.
+    function camera(zScale) {
       var k = state.kernel || {};
-      var bw = clamp(finite(k.widthMm, 450), 0.1, 100000), bl = clamp(finite(k.lengthMm, 320), 0.1, 100000);
-      var th = clamp(finite(k.thicknessMm, 18), 0.1, 10000);
-      var target = [bw / 2 + state.panX, bl / 2 + state.panY, -th * 0.4];
-      var dist = clamp((Math.max(bw, bl) * 1.3 + 140) / state.zoom, 10, 100000);
-      var eye = [
-        target[0] + dist * Math.cos(state.pitch) * Math.sin(state.yaw),
-        target[1] - dist * Math.cos(state.pitch) * Math.cos(state.yaw),
-        target[2] + dist * Math.sin(state.pitch)
-      ];
-      var w = Math.max(1, canvas.width), h = Math.max(1, canvas.height);
-      return mat4Mul(mat4Perspective(0.68, w / h, 1, dist * 5 + 5000), mat4LookAt(eye, target, [0, 0, 1]));
+      var bw = k.widthMm || 450, bl = k.lengthMm || 320, th = (k.thicknessMm || 18)*zScale;
+      var cp = Math.cos(state.pitch), sp = Math.sin(state.pitch);
+      var cy = Math.cos(state.yaw), sy = Math.sin(state.yaw);
+      var spanX = Math.abs(bw*cy) + Math.abs(bl*sy);
+      var spanY = Math.abs(sp)*(Math.abs(bw*sy)+Math.abs(bl*cy)) + Math.abs(cp)*th;
+      var aspect = canvas.width / Math.max(1,canvas.height);
+      var halfH = Math.max(spanX/aspect, spanY, 1)*.56/state.zoom;
+      var radius = Math.hypot(bw,bl,th)+1500;
+      var target = [bw/2+state.panX, bl/2+state.panY, -th*.5];
+      var dir = [cp*sy, -cp*cy, sp];
+      var eye = target.map(function (v,i) { return v+radius*dir[i]; });
+      var projection = new Float32Array([
+        1/(aspect*halfH),0,0,0, 0,1/halfH,0,0,
+        0,0,-1/(radius*2),0, 0,0,-.5,1
+      ]);
+      state.unitsPerPixel = 2*halfH/canvas.height;
+      gl.useProgram(solidProg);
+      gl.uniform3fv(gl.getUniformLocation(solidProg,'uView'), dir);
+      gl.uniform1f(gl.getUniformLocation(solidProg,'uThickness'),th/zScale);
+      gl.uniform1f(gl.getUniformLocation(solidProg,'uPixels'),zScale/state.unitsPerPixel);
+      gl.uniform1f(gl.getUniformLocation(solidProg,'uPly'),k.material==='plywood_hpl'?1:0);
+      var matrix = mat4Mul(projection, mat4LookAt(eye,target,[0,0,1]));
+      for (var i=8; i<12; i++) matrix[i]*=zScale;
+      return matrix;
     }
 
-    function meshSignature(k) {
-      var top = k && k.topDepths, bottom = k && k.bottomDepths, s = String(top && top.length || 0) + ':' + String(k && k.version || 0);
-      if (top) for (var i = 0; i < top.length; i += Math.max(1, Math.floor(top.length / 64))) s += ',' + top[i];
-      if (bottom) for (var j = 0; j < bottom.length; j += Math.max(1, Math.floor(bottom.length / 32))) s += '|' + bottom[j];
-      return s;
-    }
-
-    function buildStock(k, mat, side) {
-      var d = gridDims(k), gw = d.gw, gh = d.gh;
-      var rw = clamp(gw, 2, 180), rh = clamp(gh, 2, 180); // 2×180² + walls < 65536 Uint16 indices
-      var bw = clamp(finite(k && k.widthMm, 450), 0.1, 100000);
-      var bl = clamp(finite(k && k.lengthMm, 320), 0.1, 100000);
-      var th = clamp(finite(k && k.thicknessMm, 18), 0.1, 10000);
-      var isBottom = String(side || '').toLowerCase().indexOf('bottom') >= 0;
-      var activeDepths = isBottom && k && k.bottomDepths ? k.bottomDepths : (k && k.topDepths);
-      var reverseSide = isBottom && !!(k && k.bottomDepths);
-      var top = activeDepths, bottom = reverseSide ? k.topDepths : (k && k.bottomDepths);
-      var unit = depthUnit(k, top, bottom); // Uint16 / depthScale, never a maxD guess
-      function dep(arr, gx, gy) {
-        if (!arr || !arr.length) return 0;
-        var x = clamp(Math.round(gx), 0, gw - 1), y = clamp(Math.round(gy), 0, gh - 1);
-        return Math.max(0, finite(arr[y * gw + x], 0) * unit);
+    // Stream equal-height runs, not a decimated lattice. Each cell has a
+    // solid interval [lo,hi]. At neighbouring runs draw only exposed walls.
+    // Fixed batches fit WebGL 1 UNSIGNED_SHORT even with dense 3D relief.
+    var batchSize = 16384, batch, indices;
+    function drawStock(k, mat, mvp, flip) {
+      if (!k || !k.topDepths) return;
+      if (!batch) {
+        batch = new Float32Array(batchSize*4*9);
+        indices = new Uint16Array(batchSize*6);
+        for (var q=0; q<batchSize; q++) {
+          var a=q*4, i=q*6;
+          indices[i]=a; indices[i+1]=a+1; indices[i+2]=a+2;
+          indices[i+3]=a; indices[i+4]=a+2; indices[i+5]=a+3;
+        }
+        streamBuffer(gl,indices,buffers,'stockIndex',gl.ELEMENT_ARRAY_BUFFER);
+        buffers.stock=gl.createBuffer();
       }
-      var dx = bw / (rw - 1), dy = bl / (rh - 1);
-      var zTop = [], zBot = [], through = [];
-      for (var gy = 0; gy < rh; gy++) for (var gx = 0; gx < rw; gx++) {
-        var sx = gx * (gw - 1) / (rw - 1), sy = gy * (gh - 1) / (rh - 1);
-        var td = clamp(dep(top, sx, sy), 0, th), bd = bottom ? clamp(dep(bottom, sx, sy), 0, th) : 0;
-        var idx = gy * rw + gx;
-        zTop[idx] = reverseSide ? -th + td : -td;
-        zBot[idx] = reverseSide ? -bd : (bottom ? -th + bd : -th);
-        through[idx] = td + bd >= th - 0.05;
+      gl.useProgram(solidProg);
+      gl.uniformMatrix4fv(gl.getUniformLocation(solidProg,'uMVP'),false,mvp);
+      gl.uniform1f(gl.getUniformLocation(solidProg,'uGrain'),state.measuring ? 0 : mat.grain);
+      gl.uniform1f(gl.getUniformLocation(solidProg,'uDiscardZ'),1);
+      gl.bindBuffer(gl.ARRAY_BUFFER,buffers.stock);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,buffers.stockIndex);
+      ['aPos','aNorm','aCol'].forEach(function (name,j) {
+        var loc=gl.getAttribLocation(solidProg,name);
+        gl.enableVertexAttribArray(loc);
+        gl.vertexAttribPointer(loc,3,gl.FLOAT,false,36,j*12);
+      });
+      var used=0;
+      function flush() {
+        if (!used) return;
+        gl.bufferData(gl.ARRAY_BUFFER,batch.subarray(0,used),gl.DYNAMIC_DRAW);
+        gl.drawElements(gl.TRIANGLES,used/6,gl.UNSIGNED_SHORT,0);
+        used=0;
       }
-      var p = [], n = [], c = [], idx = [], nv = 0;
-      function at(arr, x, y) { return arr[clamp(y, 0, rh - 1) * rw + clamp(x, 0, rw - 1)]; }
-      function vertex(pt, nn, col) {
-        p.push(pt[0], pt[1], pt[2]); n.push(nn[0], nn[1], nn[2]); c.push(col[0], col[1], col[2]);
-        return nv++;
+      function vertex(x,y,z,nx,ny,nz,col) {
+        batch[used++]=x; batch[used++]=y; batch[used++]=z;
+        batch[used++]=flip==='x' ? -nx : nx;
+        batch[used++]=flip==='y' ? -ny : ny;
+        batch[used++]=nz;
+        batch[used++]=col[0]; batch[used++]=col[1]; batch[used++]=col[2];
       }
-      function normalAt(gx, gy) {
-        var zl = at(zTop, gx - 1, gy), zr = at(zTop, gx + 1, gy);
-        var zd = at(zTop, gx, gy - 1), zu = at(zTop, gx, gy + 1);
-        var nx = (zl - zr) / (2 * dx), ny = (zd - zu) / (2 * dy), l = Math.hypot(nx, ny, 1) || 1;
-        return reverseSide ? [-nx / l, -ny / l, -1 / l] : [nx / l, ny / l, 1 / l];
+      function surface(x0,x1,y0,y1,z,nz,col) {
+        // Cover subpixel cracks between coplanar runs of different lengths.
+        var pad = Math.min(state.unitsPerPixel*.02, dy*.01);
+        if (y0>0) y0-=pad;
+        if (y1<k.lengthMm) y1+=pad;
+        vertex(x0,y0,z,0,0,nz,col); vertex(x1,y0,z,0,0,nz,col);
+        vertex(x1,y1,z,0,0,nz,col); vertex(x0,y1,z,0,0,nz,col);
+        if (used===batch.length) flush();
       }
-      var topBase = nv, topNorm = [], topCol = [];
-      for (gy = 0; gy < rh; gy++) for (gx = 0; gx < rw; gx++) {
-        var id = gy * rw + gx, zt = zTop[id];
-        var nrm = normalAt(gx, gy), steep = Math.abs(nrm[2]) < 0.78;
-        topNorm[id] = nrm;
-        topCol[id] = (reverseSide ? zt > -th + 0.05 : zt < -0.05) ? (steep ? mat.wall : mat.cut) : mat.top;
-        vertex([gx * dx, gy * dy, zt], nrm, topCol[id]);
+      function wall(x0,y0,x1,y1,lo,hi,nx,ny) {
+        if (hi<=lo) return;
+        vertex(x0,y0,lo,nx,ny,0,mat.wall); vertex(x1,y1,lo,nx,ny,0,mat.wall);
+        vertex(x1,y1,hi,nx,ny,0,mat.wall); vertex(x0,y0,hi,nx,ny,0,mat.wall);
+        if (used===batch.length) flush();
       }
-      var botBase = nv;
-      for (gy = 0; gy < rh; gy++) for (gx = 0; gx < rw; gx++) {
-        vertex([gx * dx, gy * dy, zBot[gy * rw + gx]], [0, 0, -1], mat.cut);
-      }
-      for (gy = 0; gy < rh - 1; gy++) for (gx = 0; gx < rw - 1; gx++) {
-        var k0 = gy * rw + gx, k1 = k0 + 1, k2 = k0 + rw, k3 = k2 + 1;
-        if (!through[k0]) {
-          if (reverseSide) idx.push(topBase + k0, topBase + k3, topBase + k1, topBase + k0, topBase + k2, topBase + k3);
-          else idx.push(topBase + k0, topBase + k1, topBase + k3, topBase + k0, topBase + k3, topBase + k2);
-          idx.push(botBase + k0, botBase + k2, botBase + k3, botBase + k0, botBase + k3, botBase + k1);
+      function boundary(x0,y0,x1,y1,lo,hi,prevLo,prevHi,nx,ny) {
+        if (prevHi<=lo || hi<=prevLo) {
+          wall(x0,y0,x1,y1,prevLo,prevHi,nx,ny);
+          wall(x0,y0,x1,y1,lo,hi,-nx,-ny);
+        } else {
+          wall(x0,y0,x1,y1,hi,prevHi,nx,ny);
+          wall(x0,y0,x1,y1,prevLo,lo,nx,ny);
+          wall(x0,y0,x1,y1,prevHi,hi,-nx,-ny);
+          wall(x0,y0,x1,y1,lo,prevLo,-nx,-ny);
         }
       }
-      function wall(a, b, d, e, nn) {
-        var s = nv;
-        [a, b, d, e].forEach(function (pt) { vertex(pt, nn, mat.wall); });
-        idx.push(s, s + 1, s + 2, s, s + 2, s + 3); // (a,b,d) and (a,d,e), both non-degenerate
+      var top=flip ? k.bottomDepths : k.topDepths;
+      var bottom=flip ? k.topDepths : k.bottomDepths;
+      var unit=depthUnit(k,top,bottom);
+      var w=k.gridW, h=k.gridH, dx=k.cellW, dy=k.cellH, th=k.thicknessMm;
+      // Split runs where either row changes. This includes an empty final
+      // row for the back wall and works for a single row or column too.
+      for (var y=0; y<=h; y++) {
+        var leftLo=0, leftHi=0, y0=y*dy, y1=y0+dy;
+        for (var x=0; x<w;) {
+          var id=y*w+x, prev=id-w;
+          var t=y<h?top[id]:0, b=bottom && y<h?bottom[id]:0;
+          var pt=y?top[prev]:0, pb=bottom && y?bottom[prev]:0;
+          var end=x+1;
+          while (end<w) {
+            var off=end-x;
+            if (y<h && (top[id+off]!==t || (bottom && bottom[id+off]!==b))) break;
+            if (y && (top[prev+off]!==pt || (bottom && bottom[prev+off]!==pb))) break;
+            end++;
+          }
+          var x0=x*dx, x1=end*dx;
+          var lo=b*unit-th, hi=-t*unit, prevLo=pb*unit-th, prevHi=-pt*unit;
+          if (y===h || hi-lo<=.05) lo=hi=0;
+          if (!y || prevHi-prevLo<=.05) prevLo=prevHi=0;
+          if (hi>lo) {
+            var color = t ? mat.cut : mat.top;
+            if (state.measuring) color = (flip || state.frame.side === 'bottom') ? mapColor(b,t) : mapColor(t,b);
+            surface(x0,x1,y0,y1,hi,1,color);
+            if (!state.measuring) surface(x0,x1,y0,y1,lo,-1,b ? mat.cut : mat.top);
+          }
+          if (lo!==leftLo || hi!==leftHi) boundary(x0,y0,x0,y1,lo,hi,leftLo,leftHi,1,0);
+          if (lo!==prevLo || hi!==prevHi) boundary(x0,y0,x1,y0,lo,hi,prevLo,prevHi,0,1);
+          leftLo=lo; leftHi=hi;
+          x=end;
+        }
+        wall(w*dx,y0,w*dx,y1,leftLo,leftHi,1,0);
       }
-      wall([0, 0, 0], [bw, 0, 0], [bw, 0, -th], [0, 0, -th], [0, -1, 0]);
-      wall([bw, 0, 0], [bw, bl, 0], [bw, bl, -th], [bw, 0, -th], [1, 0, 0]);
-      wall([bw, bl, 0], [0, bl, 0], [0, bl, -th], [bw, bl, -th], [0, 1, 0]);
-      wall([0, bl, 0], [0, 0, 0], [0, 0, -th], [0, bl, -th], [-1, 0, 0]);
-      return { p: p, n: n, c: c, idx: idx };
+      flush();
     }
 
     function drawWebGL(frame) {
@@ -449,43 +521,52 @@
       var bw = clamp(finite(k && k.widthMm, 450), 0.1, 100000), bl = clamp(finite(k && k.lengthMm, 320), 0.1, 100000);
       var ox = finite(k && k.originX, 0), oy = finite(k && k.originY, 0);
       var layers = frame.layers || {};
-      var mvp = camera();
+      var zScale = state.measuring ? 1 : clamp(finite(frame.depthScaleView,1),1,8);
+      var mvp = camera(zScale);
       gl.viewport(0, 0, canvas.width, canvas.height);
       gl.clearColor(0.055, 0.075, 0.11, 1);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
       gl.enable(gl.DEPTH_TEST);
       gl.depthFunc(gl.LEQUAL);
 
-      var sig = meshSignature(k) + ':' + String(frame.side || 'top');
-      if (sig !== signature) {
-        state.mesh = buildStock(k, mat, frame.side);
-        signature = sig;
-      }
-      if (layers.spoilboard !== false) {
-        var spP = [], spN = [], spC = [], m = 60, top = -th - 0.2, bot = -th - 8;
-        pushQuad(spP, spN, spC, [-m, -m, top], [bw + m, -m, top], [bw + m, bl + m, top], [-m, bl + m, top], [0, 0, 1], [0.23, 0.25, 0.29]);
+      if (!state.measuring && layers.spoilboard !== false && state.pitch >= 0) {
+        var spP = [], spN = [], spC = [], m = Math.min(46,Math.min(bw,bl)*.045);
+        var top = -th - 0.25/zScale, bot = top - 7/zScale;
+        pushQuad(spP, spN, spC, [-m, -m, top], [bw + m, -m, top], [bw + m, bl + m, top], [-m, bl + m, top], [0, 0, 1], [0.16, 0.205, 0.265]);
         pushQuad(spP, spN, spC, [-m, -m, top], [bw + m, -m, top], [bw + m, -m, bot], [-m, -m, bot], [0, -1, 0], [0.16, 0.18, 0.22]);
         pushQuad(spP, spN, spC, [bw + m, -m, top], [bw + m, bl + m, top], [bw + m, bl + m, bot], [bw + m, -m, bot], [1, 0, 0], [0.14, 0.16, 0.20]);
         pushQuad(spP, spN, spC, [bw + m, bl + m, top], [-m, bl + m, top], [-m, bl + m, bot], [bw + m, bl + m, bot], [0, 1, 0], [0.16, 0.18, 0.22]);
         pushQuad(spP, spN, spC, [-m, bl + m, top], [-m, -m, top], [-m, -m, bot], [-m, bl + m, bot], [-1, 0, 0], [0.14, 0.16, 0.20]);
-        drawArrays(gl, buffers, solidProg, mvp, spP, spN, spC, 0.02, 1, gl.TRIANGLES);
+        drawArrays(gl, buffers, solidProg, mvp, spP, spN, spC, 0, 1, gl.TRIANGLES);
         var gp = [], gc = [], g;
-        for (g = -100; g <= bw + 100; g += 100) gp.push(g, -100, top + 0.05, g, bl + 100, top + 0.05), gc.push(0.33, 0.38, 0.46, 0.33, 0.38, 0.46);
-        for (g = -100; g <= bl + 100; g += 100) gp.push(-100, g, top + 0.05, bw + 100, g, top + 0.05), gc.push(0.33, 0.38, 0.46, 0.33, 0.38, 0.46);
+        for (g = 0; g <= bw; g += 100) gp.push(g, -m, top + 0.05, g, bl + m, top + 0.05), gc.push(0.22, 0.27, 0.34, 0.22, 0.27, 0.34);
+        for (g = 0; g <= bl; g += 100) gp.push(-m, g, top + 0.05, bw + m, g, top + 0.05), gc.push(0.22, 0.27, 0.34, 0.22, 0.27, 0.34);
         drawLines(gl, buffers, lineProg, mvp, gp, gc, gl.LINES);
       }
-      if (layers.stock !== false && state.mesh) {
-        drawIndexed(gl, buffers, solidProg, mvp, state.mesh, mat.grain, 1); // keep bottom + side walls (uDiscardZ disabled)
+      // Both depth maps use the unflipped sheet. When the lower passes
+      // start, turn the stock, overlay and tool together into machine view.
+      var flip = k && k.doubleSided && frame.activeSegment?.side === 'bottom' && k.flipAxis;
+      if (flip) {
+        var offset = flip === 'y' ? 4 : 0;
+        for (var axis=0;axis<4;axis++) {
+          mvp[12+axis] += mvp[offset+axis]*(flip === 'y' ? bl : bw);
+          mvp[offset+axis] *= -1;
+        }
       }
+      state.projection = mvp;
+      if (state.measuring || layers.stock !== false) drawStock(k,mat,mvp,flip);
+      if (state.measuring) return;
       var segs = state.segments;
-      if ((layers.toolpath !== false || layers.rapids !== false) && segs.length) {
+      if (segs.length) {
         var lp = [], lc = [], cp = [], cc = [], active = finite(frame.currentSegIndex, -1) | 0;
         for (var i = 0; i < segs.length; i++) {
           var s = segs[i], rapid = s.kind === 'rapid';
-          if (rapid && layers.rapids === false) continue;
+          if (k.doubleSided && (s.side === 'bottom') !== !!flip) continue;
+          if (rapid && (layers.rapids === false || layers.toolpath === false)) continue;
           if (!rapid && layers.toolpath === false) continue;
-          var col = rapid ? [0.58, 0.64, 0.72] : (i === active ? [0.98, 0.80, 0.24] : [0.22, 0.74, 0.97]);
-          lp.push(s.from[0], s.from[1], s.from[2] + 0.7, s.to[0], s.to[1], s.to[2] + 0.7);
+          var col = rapid ? [0.58, 0.64, 0.72] : s.index === active ? [0.98,0.80,0.24] :
+            s.kind === 'tab' ? [.29,.87,.5] : (s.kind === 'plunge' || s.kind === 'ramp') ? [.98,.57,.24] : [.22,.74,.97];
+          lp.push(s.from[0], s.from[1], Math.max(0,s.from[2]) + 0.2, s.to[0], s.to[1], Math.max(0,s.to[2]) + 0.2);
           lc.push(col[0], col[1], col[2], col[0], col[1], col[2]);
           if (s.kind === 'collision') { cp.push(s.to[0], s.to[1], s.to[2] + 2); cc.push(0.96, 0.24, 0.24); }
         }
@@ -498,17 +579,28 @@
         }
         if (layers.collisions !== false && cp.length) drawLines(gl, buffers, lineProg, mvp, cp, cc, gl.POINTS);
       }
-      if (layers.cutter !== false) {
+      if (layers.cutter !== false && frame.progress !== 1) {
         var pos = frame.pos || [bw / 2, bl / 2, 0];
         var x = clamp(finite(pos[0], bw / 2) - ox, -1e5, 1e5), y = clamp(finite(pos[1], bl / 2) - oy, -1e5, 1e5), z = clamp(finite(pos[2], 0), -1e5, 1e5);
         var tool = frame.activeTool || {}, rCut = clamp(finite(tool.diameter_mm, 6) / 2, 0.3, 40);
         var flute = clamp(finite(tool.flute_length_mm, 20), 1, 200), shankR = clamp(finite(tool.shank_diameter_mm, rCut * 1.4) / 2, 0.3, 40);
         var tp = [], tn = [], tc = [];
-        buildRevolve(toolRings(tool, rCut, flute), x, y, z, 18, [0.76, 0.84, 0.92], tp, tn, tc);
-        buildRevolve([{ dz: flute, r: shankR }, { dz: flute + 22, r: shankR }], x, y, z, 16, [0.55, 0.60, 0.68], tp, tn, tc);
-        buildRevolve([{ dz: flute + 22, r: Math.max(shankR + 2, 10) }, { dz: flute + 42, r: Math.max(shankR + 1, 9) }], x, y, z, 12, [0.22, 0.26, 0.34], tp, tn, tc);
-        buildRevolve([{ dz: flute + 42, r: 22 }, { dz: flute + 78, r: 22 }], x, y, z, 18, [0.36, 0.42, 0.50], tp, tn, tc);
-        drawArrays(gl, buffers, solidProg, mvp, tp, tn, tc, 0, 1, gl.TRIANGLES);
+        function metal(rings, color) {
+          buildRevolve(rings.map(function (ring) {
+            // Keep the holder in proportion when inspecting exaggerated depth.
+            return {r:ring.r, dz:Math.min(ring.dz,Math.max(0,-z)) +
+              Math.max(0,ring.dz-Math.max(0,-z))/zScale};
+          }), x,y,z,32,color,tp,tn,tc);
+        }
+        metal(toolRings(tool,rCut,flute),[.73,.78,.84]);
+        metal([{dz:flute,r:shankR},{dz:flute+20,r:shankR}],[.54,.62,.71]);
+        var holder = Math.max(11,shankR+4), h=flute+20;
+        metal([{dz:h,r:holder-2},{dz:h+3,r:holder},{dz:h+14,r:holder},
+          {dz:h+15,r:holder-1},{dz:h+19,r:holder-1}],[.18,.23,.31]);
+        metal([{dz:h+19,r:holder},{dz:h+24,r:holder+6},{dz:h+27,r:holder+6}],[.55,.61,.68]);
+        metal([{dz:h+27,r:21},{dz:h+29,r:23},{dz:h+55,r:23},{dz:h+57,r:21}],[.32,.39,.47]);
+        metal([{dz:h+31,r:23.1},{dz:h+34,r:23.1}],[.10,.48,.81]);
+        drawArrays(gl, buffers, solidProg, mvp, tp, tn, tc, -1, 1, gl.TRIANGLES);
       }
     }
 
@@ -524,14 +616,14 @@
       var bw = clamp(finite(k.widthMm, 450), 0.1, 1e5), bl = clamp(finite(k.lengthMm, 320), 0.1, 1e5);
       var ox = finite(k.originX, 0), oy = finite(k.originY, 0);
       var d = gridDims(k), gw = d.gw, gh = d.gh;
-      var isBottom = String(frame.side || '').toLowerCase().indexOf('bottom') >= 0 && !!k.bottomDepths;
+      var isBottom = frame.activeSegment?.side === 'bottom' && !!k.bottomDepths;
       var top = isBottom ? k.bottomDepths : k.topDepths, bot = isBottom ? k.topDepths : k.bottomDepths;
       var unit = depthUnit(k, top, bot); // Uint16 / depthScale, never a maxD guess
       function dep(arr, fx, fy) {
         if (!arr || !arr.length) return 0;
         return Math.max(0, finite(arr[clamp(Math.round(fy), 0, gh - 1) * gw + clamp(Math.round(fx), 0, gw - 1)], 0) * unit);
       }
-      var rw = Math.min(280, w), rh = Math.min(200, h);
+      var rw = gw, rh = gh;
       var off = global.document.createElement('canvas');
       off.width = rw; off.height = rh;
       var octx = off.getContext('2d');
@@ -559,13 +651,23 @@
         px[idx + 3] = 255;
       }
       octx.putImageData(img, 0, 0);
-      ctx.drawImage(off, 0, 0, w, h);
+      var flipX = isBottom && k.flipAxis === 'x', flipY = isBottom && k.flipAxis === 'y';
+      var scale=Math.min(w/bw,h/bl)*.96;
+      ctx.save();
+      ctx.translate(w/2,h/2);
+      ctx.scale(flipX?-1:1,flipY?1:-1);
+      ctx.drawImage(off,-bw*scale/2,-bl*scale/2,bw*scale,bl*scale);
+      ctx.restore();
       var layers = frame.layers || {};
-      function project(pt) { return [(finite(pt[0], 0) - ox) / bw * w, (finite(pt[1], 0) - oy) / bl * h]; }
+      function project(pt) {
+        return [w/2+(finite(pt[0],0)-ox-bw/2)*scale*(flipX?-1:1),
+          h/2+(finite(pt[1],0)-oy-bl/2)*scale*(flipY?1:-1)];
+      }
       if ((layers.toolpath !== false || layers.rapids !== false) && state.segments.length) {
         for (var s = 0; s < state.segments.length; s++) {
           var seg = state.segments[s], rapid = seg.kind === 'rapid';
-          if (rapid && layers.rapids === false) continue;
+          if (k.doubleSided && (seg.side === 'bottom') !== !!isBottom) continue;
+          if (rapid && (layers.rapids === false || layers.toolpath === false)) continue;
           if (!rapid && layers.toolpath === false) continue;
           var a = project(seg.from), b = project(seg.to);
           ctx.strokeStyle = rapid ? 'rgba(170,185,205,0.55)' : (s === (frame.currentSegIndex | 0) ? '#facc15' : '#38bdf8');
@@ -578,12 +680,13 @@
         var obj = cols[c], p = obj && (obj.pos || obj.position || obj.position_mm || obj);
         var cx = finite(p && (p.x !== undefined ? p.x : p[0]), NaN), cy = finite(p && (p.y !== undefined ? p.y : p[1]), NaN);
         if (!isFinite(cx) || !isFinite(cy)) continue;
-        ctx.fillStyle = '#f87171'; ctx.beginPath(); ctx.arc((cx - ox) / bw * w, (cy - oy) / bl * h, 5, 0, Math.PI * 2); ctx.fill();
+        var cp2 = project([cx, cy]);
+        ctx.fillStyle = '#f87171'; ctx.beginPath(); ctx.arc(cp2[0], cp2[1], 5, 0, Math.PI * 2); ctx.fill();
       }
-      if (layers.cutter !== false) {
+      if (layers.cutter !== false && frame.progress !== 1) {
         var pos = frame.pos || [bw / 2, bl / 2, 0], cx2 = project(pos);
         var tool = frame.activeTool || {}, dia = clamp(finite(tool.diameter_mm, 6), 0.2, 500);
-        var r = clamp(dia / bw * w * 0.5, 3, w);
+        var r = clamp(dia*scale*0.5, 3, w);
         ctx.strokeStyle = '#e0f2fe'; ctx.lineWidth = 1.5;
         ctx.beginPath(); ctx.arc(cx2[0], cx2[1], r, 0, Math.PI * 2); ctx.stroke();
         ctx.fillStyle = 'rgba(56,189,248,0.35)'; ctx.fill();
@@ -607,15 +710,14 @@
       state.kernel = kernel || null;
       state.collisions = Array.isArray(collisions) ? collisions : [];
       state.segments = collectSegments(kernel);
-      signature = '';
-      state.mesh = null;
       renderFrame(state.frame);
     }
     function setCameraPreset(input) {
       // Accept a preset name or { preset, yaw, pitch, zoom }.
       var name = typeof input === 'string' ? input : (input && typeof input === 'object' ? input.preset : '');
+      state.measuring = name === 'measure';
       var p = PRESETS[name];
-      if (p) { state.yaw = p[0]; state.pitch = p[1]; }
+      if (p) { state.yaw = p[0]; state.pitch = p[1]; state.zoom=1; state.panX=state.panY=0; }
       if (input && typeof input === 'object') {
         state.yaw = finite(input.yaw, state.yaw);
         state.pitch = finite(input.pitch, state.pitch);
@@ -623,7 +725,25 @@
       }
       renderFrame(state.frame); // presets must actually redraw the viewport
     }
+    // Invert the XY portion of the orthographic view, including pan,
+    // zoom, device resolution and the current stock flip.
+    function inspectStock(x,y) {
+      var m=state.projection, k=state.kernel;
+      if (!state.measuring || !m || !k || state.mode!=='webgl') return null;
+      var u=2*x/canvas.clientWidth-1-m[12], v=1-2*y/canvas.clientHeight-m[13];
+      var det=m[0]*m[5]-m[1]*m[4];
+      if (Math.abs(det)<1e-14) return null;
+      var gx=Math.floor((m[5]*u-m[4]*v)/det/k.cellW);
+      var gy=Math.floor((m[0]*v-m[1]*u)/det/k.cellH);
+      if (gx<0 || gy<0 || gx>=k.gridW || gy>=k.gridH) return null;
+      var i=gy*k.gridW+gx, th=k.thicknessMm;
+      var top=Math.min(th,k.topDepths[i]/k.depthScale);
+      var bottom=k.bottomDepths ? Math.min(th,k.bottomDepths[i]/k.depthScale) : 0;
+      if (!k.doubleSided && state.frame.side==='bottom') { bottom=top; top=0; }
+      return {top:top, bottom:bottom, remaining:k.isThrough(gx,gy)?0:th-top-bottom};
+    }
     function resetView() {
+      state.measuring=false;
       state.yaw = PRESETS.iso[0]; state.pitch = PRESETS.iso[1];
       state.zoom = 1; state.panX = 0; state.panY = 0;
       renderFrame(state.frame);
@@ -645,7 +765,7 @@
     if (canvas) {
       listen(canvas, 'pointerdown', function (e) {
         if (state.disposed) return;
-        state.dragging = !(e.shiftKey || e.button === 2);
+        state.dragging = !state.measuring && !(e.shiftKey || e.button === 2);
         state.panning = !state.dragging;
         state.lastX = finite(e.clientX, 0); state.lastY = finite(e.clientY, 0);
         try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
@@ -658,8 +778,9 @@
           state.yaw += dx * 0.008;
           state.pitch = clamp(state.pitch + dy * 0.008, -1.55, 1.55);
         } else {
-          var scale = Math.max(finite(state.kernel && state.kernel.widthMm, 450), 1) / Math.max(1, canvas.width) * 1.5;
-          state.panX -= dx * scale; state.panY += dy * scale;
+          var scale = (state.unitsPerPixel || 1)*canvas.width / Math.max(1,canvas.clientWidth);
+          state.panX -= (dx*Math.cos(state.yaw) + dy*Math.sin(state.yaw)*Math.sin(state.pitch))*scale;
+          state.panY += (dy*Math.cos(state.yaw)*Math.sin(state.pitch) - dx*Math.sin(state.yaw))*scale;
         }
         renderFrame(state.frame);
       });
@@ -670,12 +791,13 @@
       listen(canvas, 'wheel', function (e) {
         if (state.disposed) return;
         if (e && e.preventDefault) e.preventDefault();
-        state.zoom = clamp(state.zoom * (finite(e.deltaY, 0) > 0 ? 0.92 : 1.08), 0.35, 4);
+        state.zoom = clamp(state.zoom * (finite(e.deltaY, 0) > 0 ? 0.92 : 1.08), 0.35, 24);
         renderFrame(state.frame);
       }, { passive: false });
     }
 
     var api = {
+      inspectStock: inspectStock,
       setData: setData,
       setKernel: function (k) { setData(k, k && k.collisions || []); },
       renderFrame: renderFrame,

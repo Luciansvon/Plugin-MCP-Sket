@@ -317,3 +317,37 @@ canvas { display: block; width: 100%; height: auto; }
 .edge-section span { padding: 6px 2px; background: var(--warn-bg); color: var(--warn-ink); }
 .edge-section span:nth-child(2) { background: var(--panel); color: var(--accent); }
 .edge-section b { display: block; }
+
+#sim-filter-bar { display: grid; min-width: 0; gap: 8px; }
+.sim-filters select { max-width: 100%; }
+#sim-viewport-wrap { display: grid; min-width: 0; gap: 8px; }
+.sim-filters > select { flex: 1 1 104px; min-width: 0; width: auto; }
+.sim-filters #sim-focus-part-select { flex: 2 1 155px; }
+#sim-scope { font-size: 12.5px; color: var(--muted); }
+#sim-scope.incomplete { color: var(--warn-ink); background: var(--warn-bg); padding: 6px 10px; border-radius: var(--r-sm); }
+#sim-depth-view { width: auto; }
+.sim-info {
+  display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center;
+  justify-content: space-between; padding: 8px 10px; color: #c6d3e7;
+  font-size: 12px; background: #141a26; border-bottom: 1px solid #283347;
+}
+#sim-stock-label { color: #fff; }
+#sim-stock-label.enlarged { color: #ffd397; }
+#sim-viewport-wrap .sim-canvas-el { width: 100%; height: auto; aspect-ratio: 16/9; min-height: 215px; }
+#sim-viewport-wrap .scrubber-wrap { flex-basis: 125px; min-width: 105px; }
+#sim-viewport-wrap #sim-speed { width: auto; }
+#sim-viewport-wrap .sim-row input[type=range] { min-width: 0; }
+#sim-viewport-wrap .sim-row label { min-width: 0; }
+#sim-viewport-wrap .sim-row select { max-width: 100%; }
+@media(max-width:560px) {
+  .sim-filters > select { flex-basis: 40%; }
+  #sim-viewport-wrap .sim-canvas-el { aspect-ratio: 1.3; }
+}
+
+#sim-inspection { padding: 9px 10px; color: var(--viewport-ink); background: #141a26; font-size: 12px; }
+.sim-map-key { display: flex; flex-wrap: wrap; gap: 5px 14px; margin-bottom: 6px; }
+.sim-map-key span::before { content: ""; display: inline-block; margin-right: 5px; width: 10px; height: 10px; border-radius: 2px; background: #20a8ae; }
+.sim-map-key span:nth-child(2)::before { background: #fca63b; }
+.sim-map-key span:nth-child(3)::before { background: #ad82ed; }
+.sim-map-key span:nth-child(4)::before { background: #0e131c; outline: 1px solid #8494a8; }
+#sim-inspection:not([hidden]) ~ #sim-canvas { cursor: crosshair; }

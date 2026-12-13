@@ -55,7 +55,7 @@
   ];
   const CAMERA_BUTTONS = [
     ['cam-iso-btn', 'iso'], ['cam-top-btn', 'top'],
-    ['cam-bottom-btn', 'bottom'], ['cam-front-btn', 'front']
+    ['cam-bottom-btn', 'bottom'], ['cam-front-btn', 'front'], ['cam-measure-btn', 'measure']
   ];
   const LAYER_TOGGLES = [
     ['layer-stock', 'stock'], ['layer-spoilboard', 'spoilboard'],
@@ -856,43 +856,94 @@
     const ctx = canvas.getContext('2d');
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     const cam = state.camResult;
-    if (!cam || !cam.sheets || !cam.sheets.length) return;
+    const sheets = cam ? (cam.sheets || (cam.effective_sheet ? [cam.effective_sheet] : [])) : [];
+    if (!sheets.length || state.camViewMode === 'sim') return;
 
-    const sheet = cam.sheets[0];
-    const pad = 16;
-    const scale = Math.min((canvas.width - pad * 2) / sheet.width_mm, (canvas.height - pad * 2) / sheet.length_mm);
-    const ox = (canvas.width - sheet.width_mm * scale) / 2;
-    const oy = (canvas.height - sheet.length_mm * scale) / 2;
+    const sheetIndex = parseNum('sim-sheet-select', Number(sheets[0].sheet_index ?? 0), 0, 999);
+    const sheet = sheets.find((s, i) => Number(s.sheet_index ?? i) === sheetIndex) || sheets[0];
+    const resolvedIndex = Number(sheet.sheet_index ?? 0);
+    const sheetW = Math.max(1, numeric(sheet.width_mm, 1220));
+    const sheetL = Math.max(1, numeric(sheet.length_mm, 2440));
+    const side = el('sim-side-select').value || 'top';
+    const flipAxis = String(el('ds-flip-axis').value || 'x').toLowerCase();
+    const focusIndex = el('sim-focus-part-select').selectedIndex - 1;
 
-    if (state.camViewMode === 'sim' && cam.simulation && cam.simulation.depths_mm) {
-      const sim = cam.simulation;
-      const cw = (sim.width_mm * scale) / sim.grid_w;
-      const ch = (sim.length_mm * scale) / sim.grid_h;
-      for (let gy = 0; gy < sim.grid_h; gy++) {
-        for (let gx = 0; gx < sim.grid_w; gx++) {
-          const z = sim.depths_mm[gy * sim.grid_w + gx];
-          const ratio = Math.min(1, Math.abs(z) / Math.max(1, sim.thickness_mm));
-          const shade = Math.round(210 - ratio * 175);
-          ctx.fillStyle = z < -sim.thickness_mm + 0.1 ? '#0f172a' : `rgb(${shade}, ${Math.round(shade * 0.82)}, ${Math.round(shade * 0.6)})`;
-          ctx.fillRect(ox + gx * cw, canvas.height - (oy + (gy + 1) * ch), cw + 0.6, ch + 0.6);
-        }
+    let minX = 0;
+    let minY = 0;
+    let viewW = sheetW;
+    let viewH = sheetL;
+    let focusBox = null;
+    if (focusIndex >= 0 && Array.isArray(sheet.pieces) && sheet.pieces[focusIndex]) {
+      const piece = sheet.pieces[focusIndex];
+      let fx = numeric(piece.x_mm, 0);
+      let fy = numeric(piece.y_mm, 0);
+      const fw = Math.max(1, numeric(piece.width_mm, 1));
+      const fh = Math.max(1, numeric(piece.height_mm, 1));
+      if (side === 'bottom') {
+        if (flipAxis === 'y') fy = sheetL - fy - fh;
+        else fx = sheetW - fx - fw;
       }
-      return;
+      focusBox = { x: fx, y: fy, w: fw, h: fh };
+      const margin = Math.max(8, Math.min(fw, fh) * 0.08);
+      minX = fx - margin;
+      minY = fy - margin;
+      viewW = fw + margin * 2;
+      viewH = fh + margin * 2;
     }
 
-    ctx.strokeStyle = '#475569';
-    ctx.strokeRect(ox, oy, sheet.width_mm * scale, sheet.length_mm * scale);
+    const pad = 16;
+    const scale = Math.min((canvas.width - pad * 2) / viewW, (canvas.height - pad * 2) / viewH);
+    const ox = (canvas.width - viewW * scale) / 2;
+    const oy = (canvas.height - viewH * scale) / 2;
+    const toCanvasX = (x) => ox + (x - minX) * scale;
+    const toCanvasY = (y) => canvas.height - (oy + (y - minY) * scale);
+    const alignPoint = (pt, tpSide) => {
+      const x = numeric(pt[0], 0);
+      const y = numeric(pt[1], 0);
+      if (side === 'both' && tpSide === 'bottom') {
+        return flipAxis === 'y' ? [x, sheetL - y] : [sheetW - x, y];
+      }
+      return [x, y];
+    };
 
-    const colors = { cut: '#38bdf8', tab: '#4ade80', plunge: '#fb923c', ramp: '#fb923c', rapid: 'rgba(148,163,184,0.4)' };
-    cam.toolpaths.filter((tp) => tp.sheet_index === 0 && tp.side === 'top').forEach((tp) => {
-      tp.segments.forEach((seg) => {
-        ctx.beginPath();
-        ctx.moveTo(ox + seg.from[0] * scale, canvas.height - (oy + seg.from[1] * scale));
-        ctx.lineTo(ox + seg.to[0] * scale, canvas.height - (oy + seg.to[1] * scale));
-        ctx.strokeStyle = colors[seg.move_kind] || '#38bdf8';
-        ctx.lineWidth = seg.move_kind === 'rapid' ? 0.7 : 1.4;
-        ctx.stroke();
+    ctx.strokeStyle = focusBox ? '#334155' : '#475569';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(toCanvasX(0), toCanvasY(sheetL), sheetW * scale, sheetL * scale);
+    if (focusBox) {
+      ctx.strokeStyle = '#64748b';
+      ctx.strokeRect(toCanvasX(focusBox.x), toCanvasY(focusBox.y + focusBox.h), focusBox.w * scale, focusBox.h * scale);
+    }
+
+    const buckets = {
+      rapid: { color: 'rgba(148,163,184,0.4)', width: 0.7, lines: [] },
+      plunge: { color: '#fb923c', width: 1.4, lines: [] },
+      cut: { color: '#38bdf8', width: 1.4, lines: [] },
+      tab: { color: '#4ade80', width: 1.4, lines: [] }
+    };
+    (cam.toolpaths || []).forEach((tp) => {
+      if (!tp || Number(tp.sheet_index ?? 0) !== resolvedIndex) return;
+      const tpSide = tp.side || 'top';
+      if (side !== 'both' && tpSide !== side) return;
+      (tp.segments || []).forEach((seg) => {
+        if (!seg || !seg.from || !seg.to) return;
+        const kind = seg.move_kind === 'ramp' ? 'plunge' : (buckets[seg.move_kind] ? seg.move_kind : 'cut');
+        const a = alignPoint(seg.from, tpSide);
+        const b = alignPoint(seg.to, tpSide);
+        buckets[kind].lines.push(toCanvasX(a[0]), toCanvasY(a[1]), toCanvasX(b[0]), toCanvasY(b[1]));
       });
+    });
+
+    ['rapid', 'plunge', 'cut', 'tab'].forEach((kind) => {
+      const bucket = buckets[kind];
+      if (!bucket.lines.length) return;
+      ctx.beginPath();
+      for (let i = 0; i < bucket.lines.length; i += 4) {
+        ctx.moveTo(bucket.lines[i], bucket.lines[i + 1]);
+        ctx.lineTo(bucket.lines[i + 2], bucket.lines[i + 3]);
+      }
+      ctx.strokeStyle = bucket.color;
+      ctx.lineWidth = bucket.width;
+      ctx.stroke();
     });
   }
 
@@ -909,25 +960,55 @@
   function populateSimControls() {
     const cam = state.camResult || {};
     const sheets = cam.sheets || (cam.effective_sheet ? [cam.effective_sheet] : []);
-    replaceOptions(el('sim-sheet-select'), sheets.map((s, i) => [String(s.sheet_index !== undefined ? s.sheet_index : i), `Lembar ${i + 1}`]));
-
-    const parts = state.parts.map((p, i) => [p.id || `part_${i}`, `Fokus 1 Part: ${p.name}`]);
-    replaceOptions(el('sim-focus-part-select'), [['sheet', 'Seluruh lembar']].concat(parts));
-
-    const toolpaths = cam.toolpaths || [];
-    const prevOp = el('sim-op-select').value;
-    replaceOptions(el('sim-op-select'), [['', 'Semua operasi']].concat(toolpaths.map((tp, i) => [
-      tp.id != null ? String(tp.id) : `pass_${i}`, tp.label || tp.operation || `Operasi ${i + 1}`
-    ])));
-    if (prevOp && Array.prototype.some.call(el('sim-op-select').options, (o) => o.value === prevOp)) {
-      el('sim-op-select').value = prevOp;
-    }
-
-    const selectedSheet = parseNum('sim-sheet-select', 0, 0, 999);
-    syncCollisionButton(collectCollisions(cam, selectedSheet).concat(state.simCollisions));
+    replaceOptions(el('sim-sheet-select'), sheets.map((s, i) => [String(s.sheet_index ?? i), `Lembar ${i + 1}`]));
+    el('sim-filter-bar').hidden = sheets.length === 0;
     el('sim-state-box').hidden = sheets.length > 0;
-    if (sheets.length) el('sim-state-box').textContent = '';
-    else el('sim-state-box').textContent = 'Belum ada hasil simulasi untuk lembaran ini.';
+    el('sim-state-box').textContent = sheets.length ? '' : 'Belum ada hasil simulasi untuk lembaran ini.';
+    selectSimSheet();
+  }
+
+  function selectSimSheet() {
+    const cam = state.camResult || {};
+    const sheets = cam.sheets || (cam.effective_sheet ? [cam.effective_sheet] : []);
+    const index = Number(el('sim-sheet-select').value);
+    const sheet = sheets.find((s, i) => Number(s.sheet_index ?? i) === index) || sheets[0];
+    const pieces = sheet?.pieces || [];
+    const parts = pieces.map((p,i) => {
+      const id = p.part_id || p.id || String(i);
+      const name = p.name || state.parts.find((part) => part.id === id)?.name || id;
+      return [id, `${i+1}. ${name}`];
+    });
+    replaceOptions(el('sim-focus-part-select'), [['sheet', 'Seluruh lembar'], ...parts]);
+    const paths = (cam.toolpaths || []).filter((tp) => Number(tp.sheet_index ?? 0) === index);
+    const top = paths.some((tp) => tp.side !== 'bottom');
+    const bottom = paths.some((tp) => tp.side === 'bottom');
+    const sides = [];
+    if (top && bottom) sides.push(['both', 'Kedua sisi']);
+    if (top || !bottom) sides.push(['top', 'Sisi atas']);
+    if (bottom) sides.push(['bottom', 'Sisi bawah']);
+    replaceOptions(el('sim-side-select'), sides);
+    el('sim-final-btn').disabled = !paths.some((p) => p.segments?.length);
+  }
+
+  function simPasses(sheetIndex, side) {
+    const cam = state.camResult;
+    const all = (cam.toolpaths || []).filter((tp) => Number(tp.sheet_index ?? 0) === sheetIndex);
+    const visible = all.filter((tp) => side === 'both' || (tp.side || 'top') === side);
+    replaceOptions(el('sim-op-select'), [['', 'Lompat ke operasi…'], ...visible.map((tp,i) => [
+      String(tp.id ?? `pass_${i}`), (tp.side === 'bottom' ? 'Bawah · ' : 'Atas · ') + (tp.label || tp.operation || `Operasi ${i+1}`)
+    ])]);
+    const outlines = all.filter((p) => p.operation?.startsWith('profile_outside'));
+    const scope = [];
+    if (hasSafetyError(cam)) scope.push('Simulasi belum lengkap. Ekspor ditahan.');
+    if (!visible.length) scope.push('Tidak ada jalur pada sisi ini.');
+    else if (outlines.length) {
+      const face = outlines[0].side === 'bottom' ? 'bawah' : 'atas';
+      scope.push(`${outlines.length} bentuk luar di sisi ${face}.`);
+      if (side !== 'both' && side !== (outlines[0].side || 'top')) scope.push('Klik Hasil akhir untuk melihat kedua sisi.');
+    } else scope.push('Tidak ada jalur keliling luar pada lembar ini.');
+    el('sim-scope').classList.toggle('incomplete', hasSafetyError(cam));
+    el('sim-scope').textContent = scope.join(' ');
+    return visible;
   }
 
   function simPlayingLabel(playing) {
@@ -943,6 +1024,20 @@
     const y = firstValue(hud.y, pos[1], 0);
     const z = firstValue(hud.z, pos[2], 0);
     const seg = hud.activeSegment || {};
+    const measuring = hud.camera?.preset === 'measure' && hud.rendererMode === 'webgl' && hud.ready;
+    el('sim-inspection').hidden = !measuring;
+    el('cam-measure-btn').disabled = hud.rendererMode === 'canvas2d' || !hud.ready;
+    const factor = hud.rendererMode === 'webgl' && !measuring ? (hud.depthScaleView || 1) : 1;
+    const thickness = Number(hud.thicknessMm || 0).toLocaleString('id-ID', {maximumFractionDigits: 3});
+    el('sim-stock-label').textContent = hud.ready ?
+      `Tebal ${thickness} mm` + (factor > 1 ? ` · Tampilan ×${factor}` : '') : '';
+    el('sim-stock-label').classList.toggle('enlarged', factor > 1);
+    el('sim-depth-view').disabled = hud.rendererMode === 'canvas2d' || measuring;
+    const op = seg.operation || '';
+    const stage = op.startsWith('profile_outside') ? 'Keliling luar' :
+      ({profile_inside:'Lubang', pocket:'Kantong', registration_pin:'Pasak', drill:'Bor'})[op] || seg.label || op;
+    el('sim-stage').textContent = hud.ready && hud.totalSegments ?
+      (seg.side === 'bottom' ? 'Sisi bawah' : 'Sisi atas') + (stage ? ' · ' + stage : '') : '';
     let tool = firstValue(hud.tool, hud.activeTool);
     if (tool === undefined && seg.tool) {
       const found = state.tools.find((t) => t.id === seg.tool.id);
@@ -983,15 +1078,22 @@
   function loadSim() {
     if (!state.simPlayer || !state.camResult) return;
     state.simCollisions = [];
+    resetProbe();
     const side = el('sim-side-select').value;
     const focusSelection = el('sim-focus-part-select').value;
     const sheetIndex = parseNum('sim-sheet-select', 0, 0, 999);
-    const sheetReports = (state.camResult.sim_reports || []).filter((report) => report.sheet_index === undefined || Number(report.sheet_index) === Number(sheetIndex));
+    const toolpaths = simPasses(sheetIndex, side);
+    const sheetReports = (state.camResult.sim_reports || []).filter((report) =>
+      (report.sheet_index === undefined || Number(report.sheet_index) === sheetIndex) &&
+      (side === 'both' || !report.side || report.side === side));
     const simResult = Object.assign({}, state.camResult, {
       sheets: state.camResult.sheets || (state.camResult.effective_sheet ? [state.camResult.effective_sheet] : []),
-      sim_reports: sheetReports
+      toolpaths, sim_reports: sheetReports
     });
+    syncCollisionButton(collectCollisions(simResult, sheetIndex));
     const opts = {
+      flipAxis: el('ds-flip-axis').value,
+      focusPieceIndex: el('sim-focus-part-select').selectedIndex - 1,
       tools: state.tools,
       material: el('material-select').value,
       sheetIndex,
@@ -1043,7 +1145,7 @@
         engine = canvas.getContext('webgl') || canvas.getContext('experimental-webgl') ? 'WebGL 3D Solid' : 'Canvas 2D';
       } catch (err) { engine = 'Canvas 2D'; }
     }
-    el('hud-engine').textContent = engine ? String(engine) : 'Simulasi belum dimuat';
+    el('hud-engine').textContent = engine === 'webgl' ? 'WebGL 3D' : engine ? 'Canvas 2D' : 'Simulasi belum dimuat';
     if (hud && numeric(hud.speed, 0) > 0) {
       const speed = numeric(hud.speed, 1);
       const options = Array.prototype.slice.call(el('sim-speed').options);
@@ -1052,7 +1154,6 @@
       ), options[0]);
       if (nearest) el('sim-speed').value = nearest.value;
     }
-    populateSimControls();
     if (player) {
       try { player.setCameraPreset(firstValue(hud && hud.camera && hud.camera.preset, 'iso')); } catch (err) { /* ignore */ }
     }
@@ -1081,8 +1182,7 @@
     }
 
     const sum = res.summary || {};
-    const sim = res.simulation || {};
-    let summaryText = `${sum.total_sheets || 0} lembaran · ${sum.total_operations || 0} operasi · Estimasi ${sum.estimated_minutes || 0} menit · Terdalam ${sum.min_z_mm || 0} mm · Bahan terkikis ${sim.removed_volume_pct || 0}%`;
+    let summaryText = `${sum.total_sheets || 0} lembaran · ${sum.total_operations || 0} operasi · Estimasi ${sum.estimated_minutes || 0} menit · Terdalam ${sum.min_z_mm || 0} mm`;
     if (res.registration_pins && res.registration_pins.length) {
       summaryText += ` · ${res.registration_pins.length} pasak dua sisi`;
     }
@@ -1111,9 +1211,9 @@
 
     const firstCode = res.gcode_sample || res.gcode_files?.[0]?.content || '';
     el('gcode-sample').textContent = firstCode.split('\n').slice(0, 45).join('\n') || 'Belum ada keluaran.';
-    drawCamPreview();
     populateSimControls();
     loadSim();
+    drawCamPreview();
     updatePrimaryAction();
   }
 
@@ -1133,8 +1233,12 @@
     el('gcode-sample').textContent = 'Belum ada keluaran.';
     el('preview-su-btn').textContent = 'Pratinjau di SketchUp';
     syncCollisionButton([]);
+    el('sim-filter-bar').hidden = true;
     el('sim-state-box').hidden = false;
     el('sim-state-box').textContent = 'Pindai papan, lalu hitung jalur potong untuk memulai simulasi 3D.';
+    el('sim-final-btn').disabled = true;
+    el('sim-scope').classList.remove('incomplete');
+    el('sim-scope').textContent = '';
     state.camViewMode = 'paths';
     syncCamMode();
     if (state.simPlayer) {
@@ -1417,6 +1521,24 @@
     }
   }
 
+  function resetProbe() {
+    el('sim-probe').textContent = 'Arahkan kursor ke papan untuk melihat perkiraan sisa kayu.';
+  }
+
+  function readProbe(event) {
+    if (el('sim-inspection').hidden) return;
+    const rect = el('sim-canvas').getBoundingClientRect();
+    const cell = state.simPlayer.inspectStock(event.clientX - rect.left, event.clientY - rect.top);
+    if (!cell) return resetProbe();
+    const mm = (v) => v.toLocaleString('id-ID',{maximumFractionDigits:3}) + ' mm';
+    const side = el('sim-side-select').value;
+    const values = ['Sisa ≈ ' + mm(cell.remaining)];
+    if (side !== 'bottom') values.push('Atas ' + mm(cell.top));
+    if (side !== 'top') values.push('Bawah ' + mm(cell.bottom));
+    if (side !== 'both') values.push('Hanya sisi terpilih');
+    el('sim-probe').textContent = values.join(' · ');
+  }
+
   function bindSimEvents() {
     if (!window.SketSimPlayer || typeof window.SketSimPlayer.createPlayer !== 'function') return;
     try {
@@ -1449,8 +1571,36 @@
     el('sim-speed').addEventListener('change', (e) => {
       try { player.setSpeed(Number(e.target.value)); } catch (err) { /* ignore */ }
     });
-    ['sim-sheet-select', 'sim-side-select', 'sim-focus-part-select'].forEach((id) => {
-      el(id).addEventListener('change', loadSim);
+    el('sim-sheet-select').addEventListener('change', () => {
+      selectSimSheet();
+      loadSim();
+      drawCamPreview();
+    });
+    ['sim-side-select', 'sim-focus-part-select'].forEach((id) => {
+      el(id).addEventListener('change', () => {
+        const percent = player.getState().percent;
+        loadSim();
+        drawCamPreview();
+        if (percent > 0 && (percent === 100 || id === 'sim-focus-part-select')) player.seekPercent(percent);
+      });
+    });
+    el('sim-depth-view').addEventListener('change', (e) => player.setDepthScaleView(e.target.value));
+    el('sim-final-btn').addEventListener('click', () => {
+      if (!state.camResult) return;
+      if (state.camViewMode !== 'sim') {
+        state.camViewMode = 'sim';
+        syncCamMode();
+        syncSimMode();
+      }
+      const sides = el('sim-side-select');
+      if (sides.selectedIndex !== 0) {
+        sides.selectedIndex = 0;
+        loadSim();
+      }
+      if (!el('layer-stock').checked) el('layer-stock').click();
+      if (el('layer-toolpath').checked) el('layer-toolpath').click();
+      el('cam-iso-btn').click();
+      player.seekPercent(100);
     });
     el('sim-op-select').addEventListener('change', (e) => {
       if (e.target.value) {
@@ -1461,8 +1611,16 @@
       try { player.jumpToNextCollision(); } catch (err) { /* ignore */ }
     });
 
+    el('sim-canvas').addEventListener('pointermove', readProbe);
+    el('sim-canvas').addEventListener('pointerdown', readProbe);
+    el('sim-canvas').addEventListener('pointerleave', resetProbe);
+    el('sim-canvas').addEventListener('wheel', resetProbe);
     CAMERA_BUTTONS.forEach(([id, preset]) => {
       el(id).addEventListener('click', () => {
+        if (preset === 'measure') {
+          player.pause();
+          resetProbe();
+        }
         CAMERA_BUTTONS.forEach(([other]) => {
           const btn = el(other);
           const active = other === id;
@@ -1551,7 +1709,6 @@
     el('mode-sim-btn').addEventListener('click', () => {
       state.camViewMode = 'sim';
       syncCamMode();
-      drawCamPreview();
       syncSimMode();
     });
 

@@ -398,6 +398,62 @@ def exercise_sim_integration(browser, output: Path) -> None:
     assert after["hash"] != before["hash"], (before, after)
     page.screenshot(path=output / "sim-integration-1040x720.png")
 
+    # The result shortcut covers both sides of this sheet only, even when
+    # export is blocked. Camera buttons never change the selected machining face.
+    sheet = FIXTURE_CAM["sheets"][0]
+    def placed(index, thickness):
+        piece = {**sheet["pieces"][0], "part_id": f"id-{index}", "thickness_mm": thickness}
+        return {**sheet, "sheet_index": index, "pieces": [piece]}
+    profile = {**FIXTURE_CAM["toolpaths"][0], "side": "bottom"}
+    hole = {**profile, "id": "inside", "side": "top", "operation": "profile_inside", "label": "Lubang"}
+    page.locator("#tab-advanced").click()
+    page.locator("#calc-all-btn").click()
+    reply(page, result={**FIXTURE_CAM, "sheets": [placed(0, 18), placed(1, 9.001)],
+                        "toolpaths": [hole, profile, {**profile, "id": "other", "sheet_index": 1}],
+                        "gcode_files": [], "safety_checks": [
+                            {"level": "error", "code": "hole_path_unavailable", "message": "Lubang gagal"}]})
+    page.locator("#review-hide").click()
+    page.locator("#mode-sim-btn").click()
+    expect(page.locator("#sim-side-select")).to_have_value("both")
+    page.locator("#sim-side-select").select_option("top")
+    expect(page.locator("#sim-op-select option")).to_have_count(2)
+    expect(page.locator("#sim-scope")).to_contain_text("bawah")
+    page.locator("#sim-final-btn").click()
+    expect(page.locator("#sim-side-select")).to_have_value("both")
+    expect(page.locator("#hud-progress")).to_have_text("100%")
+    expect(page.locator("#sim-scope")).to_contain_text("belum lengkap")
+    expect(page.locator("#save-gcode-btn")).to_be_disabled()
+    page.locator("#cam-measure-btn").click()
+    expect(page.locator("#sim-inspection")).to_be_visible()
+    page.locator("#sim-canvas").hover()
+    expect(page.locator("#sim-probe")).to_contain_text("Sisa")
+    page.locator("#cam-front-btn").click()
+    page.locator("#sim-depth-view").select_option("4")
+    expect(page.locator("#sim-stock-label")).to_contain_text("18 mm")
+    expect(page.locator("#hud-progress")).to_have_text("100%")
+    page.locator("#sim-sheet-select").select_option("1")
+    expect(page.locator("#sim-stock-label")).to_contain_text("9,001 mm")
+    expect(page.locator("#sim-side-select")).to_have_value("bottom")
+    expect(page.locator("#sim-focus-part-select option")).to_have_count(2)
+    page.locator("#mode-path-btn").click()
+    expect(page.locator("#sim-sheet-select")).to_be_visible()
+    expect(page.locator("#sim-side-select")).to_have_value("bottom")
+    # An actual bottom-face cut must leave a blue stroke on the 2D canvas.
+    assert page.locator("#cam-canvas").evaluate("""canvas=>{
+        const a=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;
+        return a.some((v,i)=>i%4===2 && v>175 && v-a[i-2]>80);
+    }""")
+    page.locator("#sim-focus-part-select").select_option("id-1")
+    assert page.locator("#cam-canvas").evaluate("""canvas=>{
+        const a=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;
+        return a.some((v,i)=>i%4===2 && v>175 && v-a[i-2]>80);
+    }""")
+    page.locator("#sim-final-btn").click()
+    expect(page.locator("#sim-viewport-wrap")).to_be_visible()
+    expect(page.locator("#hud-progress")).to_have_text("100%")
+    expect(page.locator("#sim-sheet-select")).to_have_value("1")
+    expect(page.locator("#save-gcode-btn")).to_be_disabled()
+
     # Re-run CAM with an injected collision report: jump button must go live.
     page.locator("#tab-advanced").click()
     page.locator("#calc-all-btn").click()
