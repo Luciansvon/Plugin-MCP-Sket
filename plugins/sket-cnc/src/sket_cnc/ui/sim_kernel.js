@@ -248,10 +248,14 @@
     var segments = built.segments;
     var segmentBudgetExceeded = segments.length > MAX_SEGMENTS;
     if (segmentBudgetExceeded) segments.length = MAX_SEGMENTS;
+    var activeSide = String(o.side || 'top').toLowerCase().indexOf('bot') >= 0 ? 'bottom' : 'top';
     // Bottom coordinates are relative to flipped stock. Use a single, fixed
     // sheet frame for the combined preview, including paths and collisions.
     // flatten() copied the coordinates, so CAM and machine files stay unchanged.
-    var flipAxis = doubleSided && o.flipAxis ? String(o.flipAxis).toLowerCase() : '';
+    var rawFlipAxis = o.flipAxis ? String(o.flipAxis).toLowerCase() : '';
+    var flipAxis = doubleSided && rawFlipAxis ? rawFlipAxis : '';
+    var mirrorPieces = !doubleSided && activeSide === 'bottom';
+    var pieceFlipAxis = mirrorPieces ? (rawFlipAxis || 'x') : '';
     function align(point, side) {
       if (flipAxis && side === 'bottom') {
         if (flipAxis === 'y') point[1] = sheetLengthMm - point[1];
@@ -263,6 +267,95 @@
       align(seg.from, seg.side);
       align(seg.to, seg.side);
     });
+
+    // Rasterize piece outline polygons (minus through holes) once in the sheet frame.
+    var partMask = null;
+    var hasPiecePolygons = false;
+    var boundarySamples = [];
+    var hasTabSegments = false;
+    var maxToolDia = 0;
+    segments.forEach(function (seg) {
+      if (seg.moveKind === 'tab') hasTabSegments = true;
+      if (seg.tool && seg.tool.diameter_mm > maxToolDia) maxToolDia = seg.tool.diameter_mm;
+    });
+    if (!(maxToolDia > 0)) maxToolDia = 6;
+
+    function transformPolyPt(pt) {
+      var px = finite(Array.isArray(pt) ? pt[0] : (pt && pt.x), 0);
+      var py = finite(Array.isArray(pt) ? pt[1] : (pt && pt.y), 0);
+      if (mirrorPieces) {
+        if (pieceFlipAxis === 'y') py = sheetLengthMm - py;
+        else px = sheetWidthMm - px;
+      }
+      return [px, py];
+    }
+
+    function fillPolygonMask(mask, poly, val, additive) {
+      var n = poly ? poly.length : 0;
+      if (n < 3) return;
+      var minY = Infinity, maxY = -Infinity, i, j;
+      for (i = 0; i < n; i++) {
+        if (poly[i][1] < minY) minY = poly[i][1];
+        if (poly[i][1] > maxY) maxY = poly[i][1];
+      }
+      var gy0 = clamp(Math.floor((minY - originY) / cellH), 0, gridH - 1);
+      var gy1 = clamp(Math.ceil((maxY - originY) / cellH), 0, gridH - 1);
+      var xs = [];
+      for (var gy = gy0; gy <= gy1; gy++) {
+        var y = originY + (gy + 0.5) * cellH;
+        xs.length = 0;
+        for (i = 0, j = n - 1; i < n; j = i++) {
+          var y0 = poly[j][1], y1 = poly[i][1];
+          if ((y0 > y) !== (y1 > y)) {
+            xs.push(poly[j][0] + (y - y0) * (poly[i][0] - poly[j][0]) / (y1 - y0));
+          }
+        }
+        if (xs.length < 2) continue;
+        xs.sort(function (a, b) { return a - b; });
+        var rowBase = gy * gridW;
+        for (i = 0; i + 1 < xs.length; i += 2) {
+          var c0 = Math.max(0, Math.ceil((xs[i] - originX) / cellW - 0.5));
+          var c1 = Math.min(gridW - 1, Math.floor((xs[i + 1] - originX) / cellW - 0.5));
+          for (var gx = c0; gx <= c1; gx++) {
+            if (additive) mask[rowBase + gx] = val;
+            else mask[rowBase + gx] = val;
+          }
+        }
+      }
+    }
+
+    var rawPieces = Array.isArray(o.pieces) ? o.pieces : [];
+    var sampleStepMm = Math.max(4, Math.min(cellW, cellH) * 2);
+    rawPieces.forEach(function (piece) {
+      if (!piece || !Array.isArray(piece.outline) || piece.outline.length < 3) return;
+      if (!partMask) partMask = new Uint8Array(gridW * gridH);
+      hasPiecePolygons = true;
+      var outline = piece.outline.map(transformPolyPt);
+      fillPolygonMask(partMask, outline, 1, true);
+      if (Array.isArray(piece.through_holes)) {
+        piece.through_holes.forEach(function (hole) {
+          if (Array.isArray(hole) && hole.length >= 3) {
+            fillPolygonMask(partMask, hole.map(transformPolyPt), 0, false);
+          }
+        });
+      }
+      for (var e = 0; e < outline.length; e++) {
+        var pa = outline[e], pb = outline[(e + 1) % outline.length];
+        var elen = Math.hypot(pb[0] - pa[0], pb[1] - pa[1]);
+        var steps = Math.max(1, Math.ceil(elen / sampleStepMm));
+        for (var st = 0; st < steps; st++) {
+          var u = st / steps;
+          var sx = pa[0] + (pb[0] - pa[0]) * u;
+          var sy = pa[1] + (pb[1] - pa[1]) * u;
+          var sgx = Math.floor((sx - originX) / cellW);
+          var sgy = Math.floor((sy - originY) / cellH);
+          if (sgx >= 0 && sgx < gridW && sgy >= 0 && sgy < gridH) {
+            boundarySamples.push([sgx, sgy]);
+          }
+        }
+      }
+    });
+
     // Use the selected passes and the same distance/rate convention as
     // the worker. The global summary also includes every other sheet.
     var time = new Float64Array(segments.length + 1);
@@ -271,7 +364,9 @@
       time[i+1] = time[i] + (seg.feed > 0 ? 60*Math.hypot(b[0]-a[0],b[1]-a[1],b[2]-a[2])/seg.feed : 0);
     });
     var total = segments.length;
-    var version = 0, lastTarget = -1, lastFrac = -1, gridChanged = false, lastSeekResult = null;
+    var version = 0, geometryVersion = 0, dirtyAll = true;
+    var lastTarget = -1, lastFrac = -1, gridChanged = false, lastSeekResult = null;
+    var cachedSepVer = -1, cachedSepResult = null;
     var interval = Math.max(60, Math.ceil(total / (doubleSided ? 10 : 20)));
     var keyframes = [];
     var collisions = [];
@@ -479,6 +574,21 @@
       }
     }
 
+    function pushKeyframeIfDue(segIndex) {
+      if ((segIndex + 1) % interval === 0 &&
+          (!keyframes.length || keyframes[keyframes.length - 1].nextIndex < segIndex + 1)) {
+        keyframes.push({
+          nextIndex: segIndex + 1,
+          top: topDepths.slice(),
+          bottom: bottomDepths ? bottomDepths.slice() : null,
+          collisionCount: collisionCount,
+          collisions: collisions.slice(),
+          pos: pos.slice()
+        });
+        if (keyframes.length > 20) keyframes.shift();
+      }
+    }
+
     function seekToSegment(targetIndex, frac) {
       var target = clamp(Math.round(finite(targetIndex, 0)), 0, Math.max(0, total - 1));
       var f = clamp(finite(frac, 1), 0, 1);
@@ -486,46 +596,56 @@
       gridChanged = false;
       // The work cap applies to one seek/replay, not the lifetime of the kernel.
       workUsed = 0;
-      var start = 0, kf = null, k;
-      for (k = keyframes.length - 1; k >= 0; k--) {
-        if (keyframes[k].nextIndex <= target) { kf = keyframes[k]; break; }
-      }
-      if (kf) {
-        topDepths.set(kf.top);
-        if (bottomDepths) bottomDepths.set(kf.bottom);
-        collisionCount = kf.collisionCount;
-        collisions.length = 0;
-        kf.collisions.forEach(function (hit) { collisions.push(hit); });
-        start = kf.nextIndex;
-        pos = kf.pos.slice();
-      } else {
-        topDepths.fill(0);
-        if (bottomDepths) bottomDepths.fill(0);
-        collisions.length = 0;
-        baseCollisions.forEach(function (collision) { collisions.push(collision); });
-        collisionCount = baseCollisions.length;
-        start = 0;
-        pos = total ? segments[0].from.slice() : [0, 0, 0];
-      }
       resetDirty();
-      activeSegment = start > 0 ? segments[start - 1] : (total ? segments[0] : null);
-      for (var i = start; i <= target; i++) {
-        var isLast = i === target;
-        applySegment(i, 0, isLast ? f : 1);
-        if (!isLast && (i + 1) % interval === 0 &&
-            (!keyframes.length || keyframes[keyframes.length - 1].nextIndex < i + 1)) {
-          keyframes.push({
-            nextIndex: i + 1,
-            top: topDepths.slice(),
-            bottom: bottomDepths ? bottomDepths.slice() : null,
-            collisionCount: collisionCount,
-            collisions: collisions.slice(),
-            pos: pos.slice()
-          });
-          if (keyframes.length > 20) keyframes.shift();
+      var isForward = lastTarget >= 0 && (target > lastTarget || (target === lastTarget && f > lastFrac));
+      if (isForward) {
+        dirtyAll = false;
+        if (total > 0) {
+          if (lastTarget === target) {
+            if (f > lastFrac) applySegment(target, lastFrac, f);
+          } else {
+            if (lastFrac < 1) applySegment(lastTarget, lastFrac, 1);
+            pushKeyframeIfDue(lastTarget);
+            for (var fi = lastTarget + 1; fi <= target; fi++) {
+              var fiLast = fi === target;
+              applySegment(fi, 0, fiLast ? f : 1);
+              if (!fiLast) pushKeyframeIfDue(fi);
+            }
+          }
         }
+        if (gridChanged) geometryVersion++;
+      } else {
+        dirtyAll = true;
+        var start = 0, kf = null, k;
+        for (k = keyframes.length - 1; k >= 0; k--) {
+          if (keyframes[k].nextIndex <= target) { kf = keyframes[k]; break; }
+        }
+        if (kf) {
+          topDepths.set(kf.top);
+          if (bottomDepths) bottomDepths.set(kf.bottom);
+          collisionCount = kf.collisionCount;
+          collisions.length = 0;
+          kf.collisions.forEach(function (hit) { collisions.push(hit); });
+          start = kf.nextIndex;
+          pos = kf.pos.slice();
+        } else {
+          topDepths.fill(0);
+          if (bottomDepths) bottomDepths.fill(0);
+          collisions.length = 0;
+          baseCollisions.forEach(function (collision) { collisions.push(collision); });
+          collisionCount = baseCollisions.length;
+          start = 0;
+          pos = total ? segments[0].from.slice() : [0, 0, 0];
+        }
+        activeSegment = start > 0 ? segments[start - 1] : (total ? segments[0] : null);
+        for (var i = start; i <= target; i++) {
+          var isLast = i === target;
+          applySegment(i, 0, isLast ? f : 1);
+          if (!isLast) pushKeyframeIfDue(i);
+        }
+        geometryVersion++;
       }
-      // Any stamping, clearing or move to a different seek point invalidates the mesh.
+      // Any stamping, clearing or move to a different seek point invalidates the legacy epoch.
       if (gridChanged || target !== lastTarget || f !== lastFrac) version++;
       lastTarget = target; lastFrac = f;
       lastSeekResult = {
@@ -534,7 +654,9 @@
         pos: pos.slice(),
         activeSegment: activeSegment,
         collisionsUpToNow: collisionCount,
-        dirtyRect: dirtyCopy()
+        dirtyRect: dirtyCopy(),
+        dirtyAll: dirtyAll,
+        geometryVersion: geometryVersion
       };
       return lastSeekResult;
     }
@@ -547,19 +669,131 @@
       return top + bottom >= thickness - 0.05;
     }
 
+    function evaluateScrapSeparation() {
+      if (cachedSepVer === geometryVersion && cachedSepResult) return cachedSepResult;
+      var result;
+      var budgetHit = collisions.some(function (c) { return c && c.kind === 'simulation_budget_exceeded'; });
+      if (budgetHit) {
+        result = {
+          separable: false, hasTabs: false, mask: partMask,
+          reason: 'Simulasi berhenti karena batas langkah; hasil potong belum lengkap.'
+        };
+      } else if (hasPiecePolygons && partMask) {
+        var totalSamples = boundarySamples.length;
+        var hits = 0;
+        var searchRad = clamp(Math.ceil(Math.max(4.5, maxToolDia * 0.65) / Math.min(cellW, cellH)), 2, 8);
+        for (var si = 0; si < totalSamples; si++) {
+          var bx = boundarySamples[si][0], by = boundarySamples[si][1];
+          var found = false;
+          var x0 = Math.max(0, bx - searchRad), x1 = Math.min(gridW - 1, bx + searchRad);
+          var y0 = Math.max(0, by - searchRad), y1 = Math.min(gridH - 1, by + searchRad);
+          for (var ny = y0; ny <= y1 && !found; ny++) {
+            for (var nx = x0; nx <= x1; nx++) {
+              if (isThrough(nx, ny)) { found = true; break; }
+            }
+          }
+          if (found) hits++;
+        }
+        var ratio = totalSamples > 0 ? hits / totalSamples : 0;
+        if (totalSamples === 0 || ratio < 0.55) {
+          result = {
+            separable: false, hasTabs: false, mask: partMask,
+            reason: 'Belum ada potongan tembus penuh di keliling papan \u2014 bahan sisa masih menyatu.'
+          };
+        } else {
+          var tabsPresent = hasTabSegments || ratio < 0.96;
+          result = {
+            separable: true, hasTabs: tabsPresent, mask: partMask,
+            reason: tabsPresent
+              ? 'Jembatan penahan dilepas secara visual untuk melihat hasil potongan.'
+              : 'Potongan keliling tembus \u2014 bahan sisa siap digeser.'
+          };
+        }
+      } else {
+        // Fallback flood-fill when piece polygons are absent: non-through cells
+        // unreachable from sheet borders are treated as cut-free parts.
+        var totalCells = gridW * gridH;
+        var visited = new Uint8Array(totalCells);
+        var queue = new Int32Array(totalCells);
+        var head = 0, tail = 0;
+        var x, y, idx;
+        for (x = 0; x < gridW; x++) {
+          idx = x;
+          if (!isThrough(x, 0)) { visited[idx] = 1; queue[tail++] = idx; }
+          idx = (gridH - 1) * gridW + x;
+          if (!visited[idx] && !isThrough(x, gridH - 1)) { visited[idx] = 1; queue[tail++] = idx; }
+        }
+        for (y = 1; y < gridH - 1; y++) {
+          idx = y * gridW;
+          if (!visited[idx] && !isThrough(0, y)) { visited[idx] = 1; queue[tail++] = idx; }
+          idx = y * gridW + (gridW - 1);
+          if (!visited[idx] && !isThrough(gridW - 1, y)) { visited[idx] = 1; queue[tail++] = idx; }
+        }
+        while (head < tail) {
+          var cur = queue[head++];
+          var cx = cur % gridW, cy = (cur / gridW) | 0;
+          var nIdx;
+          if (cx > 0) {
+            nIdx = cur - 1;
+            if (!visited[nIdx] && !isThrough(cx - 1, cy)) { visited[nIdx] = 1; queue[tail++] = nIdx; }
+          }
+          if (cx + 1 < gridW) {
+            nIdx = cur + 1;
+            if (!visited[nIdx] && !isThrough(cx + 1, cy)) { visited[nIdx] = 1; queue[tail++] = nIdx; }
+          }
+          if (cy > 0) {
+            nIdx = cur - gridW;
+            if (!visited[nIdx] && !isThrough(cx, cy - 1)) { visited[nIdx] = 1; queue[tail++] = nIdx; }
+          }
+          if (cy + 1 < gridH) {
+            nIdx = cur + gridW;
+            if (!visited[nIdx] && !isThrough(cx, cy + 1)) { visited[nIdx] = 1; queue[tail++] = nIdx; }
+          }
+        }
+        var fbMask = new Uint8Array(totalCells);
+        var partCells = 0;
+        for (idx = 0; idx < totalCells; idx++) {
+          if (!visited[idx] && !isThrough(idx % gridW, (idx / gridW) | 0)) {
+            fbMask[idx] = 1;
+            partCells++;
+          }
+        }
+        if (partCells === 0) {
+          result = {
+            separable: false, hasTabs: false, mask: fbMask,
+            reason: 'Belum ada potongan tembus yang memisahkan kepingan papan.'
+          };
+        } else {
+          result = {
+            separable: true, hasTabs: false, mask: fbMask,
+            reason: 'Bahan sisa terpisah dari kepingan hasil potongan.'
+          };
+        }
+      }
+      cachedSepVer = geometryVersion;
+      cachedSepResult = result;
+      return result;
+    }
+
     var api = {
       version: 0,
+      geometryVersion: 0,
+      dirtyAll: true,
       depthScale: DEPTH_SCALE,
       widthMm: widthMm, lengthMm: lengthMm, thicknessMm: thickness,
       gridW: gridW, gridH: gridH, cellW: cellW, cellH: cellH,
       originX: originX, originY: originY,
       topDepths: topDepths, bottomDepths: bottomDepths,
+      partMask: partMask, hasPiecePolygons: hasPiecePolygons,
       dirtyRect: dirty, segments: segments, passes: built.passes,
       collisions: collisions, totalSegments: total,
       doubleSided: doubleSided, flipAxis: flipAxis, focusPiece: focus, material: String(o.material || 'plywood_hpl'),
-      seekToSegment: seekToSegment, toolZOffset: toolZOffset, isThrough: isThrough
+      seekToSegment: seekToSegment, toolZOffset: toolZOffset, isThrough: isThrough,
+      evaluateScrapSeparation: evaluateScrapSeparation
     };
     Object.defineProperty(api, 'version', { get: function () { return version; } });
+    Object.defineProperty(api, 'geometryVersion', { get: function () { return geometryVersion; } });
+    Object.defineProperty(api, 'dirtyAll', { get: function () { return dirtyAll; } });
     return api;
   }
 

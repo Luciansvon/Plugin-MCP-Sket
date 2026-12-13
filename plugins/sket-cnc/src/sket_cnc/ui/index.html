@@ -631,16 +631,6 @@
 
           <div id="sim-state-box" class="state-box" hidden></div>
 
-          <div id="sim-filter-bar" hidden>
-            <div class="sim-row sim-filters">
-              <select id="sim-sheet-select" class="state-select" aria-label="Lembaran simulasi"></select>
-              <select id="sim-side-select" class="state-select" aria-label="Sisi pengerjaan"></select>
-              <select id="sim-focus-part-select" class="state-select" aria-label="Fokus papan"></select>
-              <button id="sim-final-btn" class="primary mini" type="button" disabled>Hasil akhir</button>
-            </div>
-            <div id="sim-scope" role="status"></div>
-          </div>
-
           <div id="cam-view-wrap">
             <div class="canvas-box">
               <canvas id="cam-canvas" width="520" height="320" aria-label="Pratinjau jalur potong 2D"></canvas>
@@ -653,83 +643,107 @@
             </div>
           </div>
 
-          <div id="sim-viewport-wrap" hidden>
-            <div class="card-head">
-              <div class="btn-row">
-                <button id="cam-iso-btn" type="button" class="mini active-toggle" aria-pressed="true">Iso 3D</button>
-                <button id="cam-top-btn" type="button" class="mini" aria-pressed="false">Atas</button>
-                <button id="cam-bottom-btn" type="button" class="mini" aria-pressed="false">Dari bawah</button>
-                <button id="cam-front-btn" type="button" class="mini" aria-pressed="false">Depan</button>
-                <button id="cam-measure-btn" type="button" class="mini" aria-pressed="false">Cek sisa</button>
-                <select id="sim-depth-view" class="state-select" aria-label="Pembesaran visual tebal papan">
-                  <option value="1">Tebal asli</option>
-                  <option value="4">Tebal ×4</option>
-                  <option value="8">Tebal ×8</option>
-                </select>
-                <button id="sim-collision-btn" type="button" class="mini">Lompat Tabrakan (0)</button>
+          <div id="sim-stage-shell" class="sim-stage-shell">
+            <div id="sim-filter-bar" hidden>
+              <div class="sim-row sim-filters">
+                <select id="sim-sheet-select" class="state-select" aria-label="Lembaran simulasi"></select>
+                <select id="sim-side-select" class="state-select" aria-label="Sisi pengerjaan"></select>
+                <select id="sim-focus-part-select" class="state-select" aria-label="Fokus papan"></select>
+                <button id="sim-final-btn" class="primary mini" type="button" disabled>Hasil akhir</button>
               </div>
+              <div id="sim-scope" role="status"></div>
             </div>
-            <div class="canvas-box">
-              <div id="sim-inspection" hidden>
-                <div class="sim-map-key"><span>Coakan atas</span><span>Coakan bawah</span><span>Dua sisi</span><span>Tembus</span></div>
-                <strong id="sim-probe"></strong>
-              </div>
-              <div class="sim-info"><strong id="sim-stock-label"></strong><span id="sim-stage"></span></div>
-              <canvas id="sim-canvas" class="sim-canvas-el" width="840" height="460" aria-label="Viewport simulasi pemotongan CNC 3D solid"></canvas>
-              <div class="hud-bar num">
-                <div class="hud-coords">
-                  <span>X: <strong id="hud-x">0.0</strong> mm</span>
-                  <span>Y: <strong id="hud-y">0.0</strong> mm</span>
-                  <span>Z: <strong id="hud-z">0.0</strong> mm</span>
-                </div>
-                <div>
-                  <span id="hud-engine">WebGL 3D Solid</span>
-                  <span class="hud-muted"> · </span>
-                  <span id="hud-tool">—</span>
-                  <span class="hud-muted"> · </span>
-                  <span id="hud-time">0.0 s</span>
-                  <span class="hud-muted"> · </span>
-                  <span id="hud-progress">0%</span>
-                </div>
-              </div>
-            </div>
-            <div class="sim-controls">
-              <div class="sim-row">
-                <button id="sim-play-btn" type="button" class="primary">Putar</button>
-                <button id="sim-prev-btn" type="button" class="mini" aria-label="Langkah sebelumnya">Mundur</button>
-                <button id="sim-next-btn" type="button" class="mini" aria-label="Langkah berikutnya">Maju</button>
-                <div class="scrubber-wrap">
-                  <input id="sim-scrubber" class="num" type="range" min="0" max="100" step="1" value="0" aria-label="Linimasa simulasi pemotongan">
-                  <span id="sim-pct-label" class="num">0%</span>
-                </div>
-                <select id="sim-speed" class="state-select" aria-label="Kecepatan simulasi">
-                  <option value="1">1x</option>
-                  <option value="5" selected>5x</option>
-                  <option value="10">10x</option>
-                  <option value="25">25x</option>
-                </select>
-              </div>
-              <div class="sim-row">
-                <label for="sim-op-select">Operasi
-                  <select id="sim-op-select" class="state-select" aria-label="Lompat ke operasi">
-                    <option value="">Semua operasi</option>
+
+            <div id="sim-viewport-wrap" hidden>
+              <div class="card-head">
+                <div class="btn-row">
+                  <button id="cam-iso-btn" type="button" class="mini active-toggle" aria-pressed="true">Iso 3D</button>
+                  <button id="cam-top-btn" type="button" class="mini" aria-pressed="false">Atas</button>
+                  <button id="cam-bottom-btn" type="button" class="mini" aria-pressed="false">Dari bawah</button>
+                  <button id="cam-front-btn" type="button" class="mini" aria-pressed="false">Depan</button>
+                  <button id="cam-measure-btn" type="button" class="mini" aria-pressed="false">Cek sisa</button>
+                  <select id="sim-depth-view" class="state-select" aria-label="Pembesaran visual tebal papan">
+                    <option value="1">Tebal asli</option>
+                    <option value="4">Tebal ×4</option>
+                    <option value="8">Tebal ×8</option>
                   </select>
-                </label>
+                  <button id="sim-collision-btn" type="button" class="mini">Lompat Tabrakan (0)</button>
+                  <button id="sim-hud-toggle-btn" type="button" class="mini" aria-pressed="false" hidden>Sembunyikan kendali</button>
+                  <button id="sim-fullscreen-btn" type="button" class="mini" aria-pressed="false">Layar penuh</button>
+                </div>
               </div>
-              <div class="layer-bar">
-                <label><input id="layer-stock" type="checkbox" checked> Stok 3D</label>
-                <label><input id="layer-spoilboard" type="checkbox" checked> Spoilboard</label>
-                <label><input id="layer-toolpath" type="checkbox"> Jalur potong</label>
-                <label><input id="layer-cutter" type="checkbox" checked> Pisau / spindle</label>
-                <label><input id="layer-collisions" type="checkbox" checked> Tabrakan</label>
+              <div class="canvas-box">
+                <div id="sim-inspection" hidden>
+                  <div class="sim-map-key"><span>Coakan atas</span><span>Coakan bawah</span><span>Dua sisi</span><span>Tembus</span></div>
+                  <strong id="sim-probe"></strong>
+                </div>
+                <div class="sim-info"><strong id="sim-stock-label"></strong><span id="sim-stage"></span></div>
+                <canvas id="sim-canvas" class="sim-canvas-el" width="840" height="460" aria-label="Viewport simulasi pemotongan CNC 3D solid"></canvas>
+                <div class="hud-bar num">
+                  <div class="hud-coords">
+                    <span>X: <strong id="hud-x">0.0</strong> mm</span>
+                    <span>Y: <strong id="hud-y">0.0</strong> mm</span>
+                    <span>Z: <strong id="hud-z">0.0</strong> mm</span>
+                  </div>
+                  <div>
+                    <span id="hud-engine">WebGL 3D Solid</span>
+                    <span class="hud-muted"> · </span>
+                    <span id="hud-tool">—</span>
+                    <span class="hud-muted"> · </span>
+                    <span id="hud-time">0.0 s</span>
+                    <span class="hud-muted"> · </span>
+                    <span id="hud-progress">0%</span>
+                  </div>
+                </div>
               </div>
-            </div>
-            <div class="legend-row">
-              <span><i class="swatch cut"></i>Jalur potong</span>
-              <span><i class="swatch tab"></i>Jembatan penahan</span>
-              <span><i class="swatch plunge"></i>Turun / landai</span>
-              <span><i class="swatch rapid"></i>Gerak udara (G0)</span>
-              <span><i class="swatch collision"></i>Tabrakan / Gouge</span>
+              <div class="sim-controls">
+                <div class="sim-row">
+                  <button id="sim-play-btn" type="button" class="primary">Putar</button>
+                  <button id="sim-prev-btn" type="button" class="mini" aria-label="Langkah sebelumnya">Mundur</button>
+                  <button id="sim-next-btn" type="button" class="mini" aria-label="Langkah berikutnya">Maju</button>
+                  <div class="scrubber-wrap">
+                    <input id="sim-scrubber" class="num" type="range" min="0" max="100" step="1" value="0" aria-label="Linimasa simulasi pemotongan">
+                    <span id="sim-pct-label" class="num">0%</span>
+                  </div>
+                  <select id="sim-speed" class="state-select" aria-label="Kecepatan simulasi">
+                    <option value="1">1x</option>
+                    <option value="5" selected>5x</option>
+                    <option value="10">10x</option>
+                    <option value="25">25x</option>
+                  </select>
+                </div>
+                <div class="sim-row">
+                  <label for="sim-op-select">Operasi
+                    <select id="sim-op-select" class="state-select" aria-label="Lompat ke operasi">
+                      <option value="">Semua operasi</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="layer-bar">
+                  <label><input id="layer-stock" type="checkbox" checked> Stok 3D</label>
+                  <label><input id="layer-spoilboard" type="checkbox" checked> Spoilboard</label>
+                  <label><input id="layer-toolpath" type="checkbox"> Jalur potong</label>
+                  <label><input id="layer-cutter" type="checkbox" checked> Pisau / spindle</label>
+                  <label><input id="layer-collisions" type="checkbox" checked> Tabrakan</label>
+                </div>
+                <div id="sim-scrap-bar" class="sim-scrap-bar">
+                  <label for="sim-scrap-slider" class="sim-scrap-slider-wrap">Geser sisa
+                    <input id="sim-scrap-slider" class="num" type="range" min="0" max="100" step="1" value="0" aria-label="Jarak geser bahan sisa" disabled>
+                    <span id="sim-scrap-pct" class="num">0%</span>
+                  </label>
+                  <button id="sim-scrap-hide-btn" type="button" class="mini" aria-pressed="false" disabled>Sembunyikan sisa</button>
+                  <button id="sim-scrap-drag-btn" type="button" class="mini" aria-pressed="false" disabled>Seret sisa</button>
+                  <button id="sim-scrap-reset-btn" type="button" class="mini" hidden>Rapatkan</button>
+                  <span id="sim-scrap-hint" class="beg-note" role="status"></span>
+                </div>
+              </div>
+              <div class="legend-row">
+                <span><i class="swatch cut"></i>Jalur potong</span>
+                <span><i class="swatch tab"></i>Jembatan penahan</span>
+                <span><i class="swatch plunge"></i>Turun / landai</span>
+                <span><i class="swatch rapid"></i>Gerak udara (G0)</span>
+                <span><i class="swatch collision"></i>Tabrakan / Gouge</span>
+              </div>
             </div>
           </div>
         </div>

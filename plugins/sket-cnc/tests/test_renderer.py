@@ -285,6 +285,191 @@ class SimulationBrowserTests(unittest.TestCase):
         self.assertEqual(result["alpha"], 255)
         self.assertEqual(result["overlays"], 2)  # original simulation canvas + preview canvas
 
+    def test_strip_cache_zero_orbit_rebuilds_and_rewind(self):
+        result = self.page.evaluate("""() => {
+          const c=document.querySelector('#sim'), gl=c.getContext('webgl',{preserveDrawingBuffer:true});
+          const p=SketSimPlayer.createPlayer({canvas:c});
+          const segs=[];
+          for(let i=0;i<60;i++){
+            const y=100+i*10;
+            segs.push({from:[100,y,-18.2],to:[1100,y,-18.2],move_kind:'cut'});
+          }
+          p.load({sheets:[{sheet_index:0,width_mm:1220,length_mm:2440,pieces:[{thickness_mm:18}]}],
+            toolpaths:[{sheet_index:0,side:'top',segments:segs}]});
+          p.setLayer('spoilboard',false); p.setLayer('cutter',false);
+          const snap0=new Uint8Array(c.width*c.height*4);
+          gl.readPixels(0,0,c.width,c.height,gl.RGBA,gl.UNSIGNED_BYTE,snap0);
+
+          p.seekPercent(50);
+          const s50=p.getRendererStats();
+          p.setCameraPreset({yaw:-0.9,pitch:0.6});
+          p.setDepthScaleView(4);
+          const sOrbit=p.getRendererStats();
+
+          p.seekPercent(90);
+          const s90=p.getRendererStats();
+          p.seekPercent(20);
+          const s20=p.getRendererStats();
+          p.setCameraPreset({yaw:-0.7,pitch:0.5});
+          p.setDepthScaleView(4);
+          const s20Orbit=p.getRendererStats();
+          p.setCameraPreset('iso'); p.setDepthScaleView(1);
+          p.seekPercent(0);
+          const s0=p.getRendererStats();
+          const snapBack=new Uint8Array(c.width*c.height*4);
+          gl.readPixels(0,0,c.width,c.height,gl.RGBA,gl.UNSIGNED_BYTE,snapBack);
+          let diff=0;
+          for(let i=0;i<snap0.length;i++) if(snap0[i]!==snapBack[i]) diff++;
+          let maxDepth=0;
+          const td=p.getKernel().topDepths;
+          for(let i=0;i<td.length;i++) if(td[i]>maxDepth) maxDepth=td[i];
+          p.dispose();
+          return {s50,sOrbit,s90,s20,s20Orbit,s0,diff,maxDepth};
+        }""")
+        self.assertGreater(result["s50"]["stripCount"], 1, result)
+        self.assertEqual(result["sOrbit"]["stripBuilds"], result["s50"]["stripBuilds"], result)
+        self.assertLess(result["s90"]["stripBuilds"] - result["s50"]["stripBuilds"], result["s50"]["stripCount"], result)
+        self.assertGreater(result["s20"]["stripBuilds"], result["s90"]["stripBuilds"], result)
+        self.assertEqual(result["s20Orbit"]["stripBuilds"], result["s20"]["stripBuilds"], result)
+        self.assertGreater(result["s0"]["stripBuilds"], result["s20Orbit"]["stripBuilds"], result)
+        self.assertEqual(result["maxDepth"], 0, result)
+        self.assertEqual(result["diff"], 0, result)
+
+    def test_bottom_only_and_focus_scrap_classification_alignment(self):
+        result = self.page.evaluate("""() => {
+          const c=document.querySelector('#sim');
+          const p=SketSimPlayer.createPlayer({canvas:c});
+          // Asymmetric triangle in lower half (y in [20, 80]) on 120x220 sheet.
+          const piece={part_id:'tri',name:'Segitiga',width_mm:60,height_mm:60,x_mm:30,y_mm:20,thickness_mm:18,
+            outline:[[30,20],[90,20],[30,80]]};
+          // Toolpath mirrored on flipAxis:'y' (y becomes 220 - y, so y in [140, 200]).
+          const tp=[{sheet_index:0,side:'bottom',operation:'profile_outside',segments:[
+            {from:[30,200,-18.2],to:[90,200,-18.2]},
+            {from:[90,200,-18.2],to:[30,140,-18.2]},
+            {from:[30,140,-18.2],to:[30,200,-18.2]}
+          ]}];
+          const cam={sheets:[{sheet_index:0,width_mm:120,length_mm:220,pieces:[piece]}],toolpaths:tp};
+          p.load(cam,{sheetIndex:0,side:'bottom',flipAxis:'y',overcut_mm:0.3});
+          p.seekPercent(100);
+          const stSheet=p.getState().scrap;
+          const k=p.getKernel();
+          // Centroid (50, 180) is inside mirrored triangle (bottom half mirrored to y=140..200), (50, 40) is NOT!
+          const gxIn=Math.floor(50/k.cellW), gyMirrored=Math.floor(180/k.cellH), gyOrig=Math.floor(40/k.cellH);
+          const inMirrored=k.partMask[gyMirrored*k.gridW+gxIn], inOrig=k.partMask[gyOrig*k.gridW+gxIn];
+
+          // Now verify focus mode on the same bottom-only piece.
+          p.load(cam,{sheetIndex:0,side:'bottom',flipAxis:'y',focusPartId:'tri',focusPieceIndex:0,overcut_mm:0.3});
+          p.seekPercent(100);
+          const stFocus=p.getState().scrap;
+          const kf=p.getKernel();
+          const fgx=Math.floor((50-kf.originX)/kf.cellW), fgy=Math.floor((180-kf.originY)/kf.cellH);
+          const focusIn=kf.partMask[fgy*kf.gridW+fgx];
+          p.dispose();
+          return {sheetSep:stSheet.separable,inMirrored,inOrig,focusSep:stFocus.separable,focusIn};
+        }""")
+        self.assertTrue(result["sheetSep"], result)
+        self.assertEqual(result["inMirrored"], 1, result)
+        self.assertEqual(result["inOrig"], 0, result)
+        self.assertTrue(result["focusSep"], result)
+        self.assertEqual(result["focusIn"], 1, result)
+
+    def test_scrap_cut_through_gate_tabs_and_measure_reset(self):
+        result = self.page.evaluate("""() => {
+          const c=document.querySelector('#sim');
+          const p=SketSimPlayer.createPlayer({canvas:c});
+          const sq={part_id:'sq',width_mm:60,height_mm:60,x_mm:30,y_mm:30,thickness_mm:18,
+            outline:[[30,30],[90,30],[90,90],[30,90]]};
+          // Case 1: shallow pocket only (Z=-9 on 18 mm) -> MUST NOT separate.
+          p.load({sheets:[{width_mm:120,length_mm:120,pieces:[sq]}],toolpaths:[
+            {side:'top',operation:'pocket',segments:[{from:[45,60,-9],to:[75,60,-9]}]}]});
+          p.seekPercent(100);
+          const shallowSep=p.getState().scrap.separable;
+          const trySlideShallow=p.setScrapSeparation(50);
+
+          // Case 2: through-cut with tabs -> MUST separate with hasTabs=true.
+          p.load({sheets:[{width_mm:120,length_mm:120,pieces:[sq]}],toolpaths:[
+            {side:'top',operation:'profile_outside',segments:[
+              {from:[27,27,-18.2],to:[93,27,-18.2],move_kind:'cut'},
+              {from:[93,27,-18.2],to:[93,57,-18.2],move_kind:'cut'},
+              {from:[93,57,-15.0],to:[93,63,-15.0],move_kind:'tab'},
+              {from:[93,63,-18.2],to:[93,93,-18.2],move_kind:'cut'},
+              {from:[93,93,-18.2],to:[27,93,-18.2],move_kind:'cut'},
+              {from:[27,93,-18.2],to:[27,27,-18.2],move_kind:'cut'}
+            ]}]},{overcut_mm:0.3});
+          p.seekPercent(100);
+          const tabSt=p.getState().scrap;
+          const slid=p.setScrapSeparation(60);
+          const offAfterSlide=p.getState().scrap.offsetX;
+          p.setCameraPreset('measure');
+          const offAtMeasure=p.getState().scrap.offsetX;
+          p.setCameraPreset('iso');
+          p.setScrapSeparation(80);
+          p.seekPercent(50);
+          const offAfterRewind=p.getState().scrap.offsetX;
+          p.dispose();
+          return {shallowSep,trySlideShallow,tabSep:tabSt.separable,hasTabs:tabSt.hasTabs,
+            slid,offAfterSlide,offAtMeasure,offAfterRewind};
+        }""")
+        self.assertFalse(result["shallowSep"], result)
+        self.assertFalse(result["trySlideShallow"], result)
+        self.assertTrue(result["tabSep"], result)
+        self.assertTrue(result["hasTabs"], result)
+        self.assertTrue(result["slid"], result)
+        self.assertGreater(result["offAfterSlide"], 0, result)
+        self.assertEqual(result["offAtMeasure"], 0, result)
+        self.assertEqual(result["offAfterRewind"], 0, result)
+
+    def test_webgl_scrap_drag_and_canvas2d_scrap_fallback(self):
+        webgl = self.page.evaluate("""() => {
+          const c=document.querySelector('#sim');
+          const p=SketSimPlayer.createPlayer({canvas:c});
+          const sq={part_id:'sq',width_mm:60,height_mm:60,x_mm:30,y_mm:30,thickness_mm:18,
+            outline:[[30,30],[90,30],[90,90],[30,90]]};
+          p.load({sheets:[{width_mm:120,length_mm:120,pieces:[sq]}],toolpaths:[
+            {side:'top',operation:'profile_outside',segments:[
+              {from:[27,27,-18.2],to:[93,27,-18.2]},{from:[93,27,-18.2],to:[93,93,-18.2]},
+              {from:[93,93,-18.2],to:[27,93,-18.2]},{from:[27,93,-18.2],to:[27,27,-18.2]}
+            ]}]},{overcut_mm:0.3});
+          p.seekPercent(100);
+          const buildsBefore=p.getRendererStats().stripBuilds;
+          const yawBefore=p.getState().camera.yaw;
+          p.setScrapDragMode(true);
+          c.dispatchEvent(new PointerEvent('pointerdown',{clientX:200,clientY:200,button:0,pointerId:1}));
+          c.dispatchEvent(new PointerEvent('pointermove',{clientX:280,clientY:240,button:0,pointerId:1}));
+          c.dispatchEvent(new PointerEvent('pointerup',{clientX:280,clientY:240,button:0,pointerId:1}));
+          const after=p.getState(), statsAfter=p.getRendererStats();
+          p.dispose();
+          return {offX:after.scrap.offsetX,offY:after.scrap.offsetY,yawSame:after.camera.yaw===yawBefore,
+            rebuilds:statsAfter.stripBuilds-buildsBefore};
+        }""")
+        self.assertTrue(abs(webgl["offX"]) > 1 or abs(webgl["offY"]) > 1, webgl)
+        self.assertTrue(webgl["yawSame"], webgl)
+        self.assertEqual(webgl["rebuilds"], 0, webgl)
+
+        fallback = self.page.evaluate("""() => {
+          const old=HTMLCanvasElement.prototype.getContext;
+          HTMLCanvasElement.prototype.getContext=function(type,...args){
+            if(type==='webgl'||type==='experimental-webgl') return null;
+            return old.call(this,type,...args);
+          };
+          const c=document.createElement('canvas'); c.width=320;c.height=240;document.body.appendChild(c);
+          const p=SketSimPlayer.createPlayer({canvas:c});
+          const sq={part_id:'sq',width_mm:60,height_mm:60,x_mm:30,y_mm:30,thickness_mm:18,
+            outline:[[30,30],[90,30],[90,90],[30,90]]};
+          p.load({sheets:[{width_mm:120,length_mm:120,pieces:[sq]}],toolpaths:[
+            {side:'top',operation:'profile_outside',segments:[
+              {from:[27,27,-18.2],to:[93,27,-18.2]},{from:[93,27,-18.2],to:[93,93,-18.2]},
+              {from:[93,93,-18.2],to:[27,93,-18.2]},{from:[27,93,-18.2],to:[27,27,-18.2]}
+            ]}]},{overcut_mm:0.3});
+          p.seekPercent(100);
+          const pxShown=Array.from(c.getContext('2d').getImageData(160,18,1,1).data);
+          p.setScrapHidden(true);
+          const pxHidden=Array.from(c.getContext('2d').getImageData(160,18,1,1).data);
+          p.dispose(); HTMLCanvasElement.prototype.getContext=old;
+          return {pxShown,pxHidden};
+        }""")
+        self.assertNotEqual(fallback["pxShown"][:3], fallback["pxHidden"][:3], fallback)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

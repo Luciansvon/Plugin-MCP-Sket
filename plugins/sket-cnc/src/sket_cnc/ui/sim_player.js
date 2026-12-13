@@ -58,8 +58,57 @@
     var speed = 1, playing = false, lastResult = null;
     var layers = { stock: true, spoilboard: true, toolpath: false, cutter: true, collisions: true };
     var camera = { preset: 'iso', yaw: PRESETS.iso.yaw, pitch: PRESETS.iso.pitch, zoom: 1 };
+    var scrap = { progressPct: 0, offsetX: 0, offsetY: 0, offsetZ: 0, hidden: false, dragMode: false };
     var lastTs = 0, lastHudAt = 0, needsRender = true, kernelToken = 0;
     var visibilityObserver = null;
+
+    function resetScrapState(keepDrag) {
+      scrap.progressPct = 0;
+      scrap.offsetX = 0;
+      scrap.offsetY = 0;
+      scrap.offsetZ = 0;
+      scrap.hidden = false;
+      if (!keepDrag) scrap.dragMode = false;
+    }
+
+    function getScrapStatus() {
+      var sep = kernel && typeof kernel.evaluateScrapSeparation === 'function'
+        ? kernel.evaluateScrapSeparation()
+        : { separable: false, hasTabs: false, reason: 'Simulasi belum siap.', mask: null };
+      var available = !!kernel && total > 0;
+      var atEnd = available && progress >= 0.999;
+      var separable = atEnd && !!sep.separable;
+      var reason = !available ? '' : (!atEnd ? 'Jalankan simulasi sampai 100% untuk menggeser bahan sisa.' : sep.reason);
+      var moved = Math.abs(scrap.offsetX) > 0.5 || Math.abs(scrap.offsetY) > 0.5 || Math.abs(scrap.offsetZ) > 0.5;
+      return {
+        available: available,
+        atEnd: atEnd,
+        separable: separable,
+        hasTabs: !!sep.hasTabs,
+        reason: reason,
+        progressPct: separable ? scrap.progressPct : 0,
+        offsetX: separable ? scrap.offsetX : 0,
+        offsetY: separable ? scrap.offsetY : 0,
+        offsetZ: separable ? scrap.offsetZ : 0,
+        hidden: separable ? scrap.hidden : false,
+        dragMode: separable ? scrap.dragMode : false,
+        moved: separable && moved,
+        mask: sep.mask || null
+      };
+    }
+
+    function syncScrapToRenderer(skipRender) {
+      if (!renderer || typeof renderer.setScrapState !== 'function') return;
+      var st = getScrapStatus();
+      renderer.setScrapState({
+        mask: st.separable ? st.mask : null,
+        offsetX: st.offsetX,
+        offsetY: st.offsetY,
+        offsetZ: st.offsetZ,
+        hidden: st.hidden,
+        dragMode: st.dragMode
+      }, skipRender);
+    }
 
     // app.js normalizes collisions; expose both spellings so either key works.
     function normalizeCollisions(list) {
@@ -142,6 +191,7 @@
         cellW: kernel ? kernel.cellW : 0, cellH: kernel ? kernel.cellH : 0,
         layers: Object.assign({}, layers),
         camera: Object.assign({}, camera),
+        scrap: getScrapStatus(),
         summary: cam ? cam.summary : null,
         safetyChecks: cam ? cam.safety_checks : []
       };
@@ -190,6 +240,7 @@
         material: material,
         layers: Object.assign({}, layers),
         camera: Object.assign({}, camera),
+        scrap: getScrapStatus(),
         presets: PRESETS
       };
     }
@@ -227,6 +278,16 @@
         if (typeof renderer.setData === 'function') renderer.setData(kernel, kernel ? kernel.collisions : []);
         else callAny(renderer, ['setKernel'], [kernel]);
       } catch (e) { initError = 'Renderer setData failed: ' + describe(e); }
+      callAny(renderer, ['setOnScrapChange'], [function (next) {
+        if (!next || !getScrapStatus().separable) return;
+        scrap.offsetX = finite(next.offsetX, 0);
+        scrap.offsetY = finite(next.offsetY, 0);
+        scrap.offsetZ = finite(next.offsetZ, 0);
+        var maxSpan = Math.max(1, Math.hypot(widthMm * 0.28, lengthMm * 0.08));
+        scrap.progressPct = clamp(Math.round(Math.hypot(scrap.offsetX, scrap.offsetY) / maxSpan * 100), 0, 100);
+        emitHud(true);
+      }]);
+      syncScrapToRenderer(true);
       applyCameraToRenderer();
     }
 
@@ -246,9 +307,10 @@
     }
 
     function rebuild() {
-      if (!kernel) { renderFrame(); return; }
+      if (!kernel) { syncScrapToRenderer(true); renderFrame(); return; }
       try { lastResult = kernel.seekToSegment(index, frac); }
       catch (e) { lastResult = { pos: [0, 0, 0], activeSegment: null, collisionsUpToNow: 0, dirtyRect: null }; }
+      syncScrapToRenderer(true);
       renderFrame();
     }
 
@@ -273,6 +335,7 @@
     function pause() { playing = false; emitHud(true); }
     function play() {
       if (!kernel || total <= 0) return;
+      resetScrapState(false);
       if (progress >= 1) setPositionFromProgress(0);
       playing = true;
       lastTs = 0;
@@ -293,6 +356,7 @@
     function seekPercent(pct) {
       var p = clamp(finite(pct, 0), 0, 100);
       if (p >= 100) playing = false;
+      else resetScrapState(false);
       setPositionFromProgress(p / 100);
       rebuild();
       emitHud(true);
@@ -310,6 +374,7 @@
     function stepPrev() {
       if (!total) return;
       pause();
+      resetScrapState(false);
       if (frac > 0) frac = 0;
       else if (index > 0) { index = index - 1; frac = 1; }
       progress = total > 0 ? (index + frac) / total : 0;
@@ -329,6 +394,7 @@
       });
       if (!target) return false;
       pause();
+      resetScrapState(false);
       index = clamp(target.startIndex, 0, Math.max(0, total - 1));
       frac = 0;
       progress = total > 0 ? index / total : 0;
@@ -355,6 +421,7 @@
       });
       if (!found) return null;
       pause();
+      resetScrapState(false);
       index = clamp(finite(found.segIndex, finite(found.seg_index, found.segment_index)), 0, Math.max(0, total - 1));
       frac = 1;
       progress = total > 0 ? (index + frac) / total : 0;
@@ -385,6 +452,10 @@
         camera.pitch = p.pitch;
         camera.preset = PRESETS[key] ? key : 'iso';
       }
+      if (camera.preset === 'measure') {
+        resetScrapState(false);
+        syncScrapToRenderer(true);
+      }
       applyCameraToRenderer();
       needsRender = true;
       renderFrame();
@@ -393,6 +464,7 @@
 
     function clear() {
       pause();
+      resetScrapState(false);
       initError = '';
       if (renderer && typeof renderer.dispose === 'function') {
         try { renderer.dispose(); } catch (e) { initError = 'Renderer dispose failed: ' + describe(e); }
@@ -469,6 +541,9 @@
         kernel = K.createKernel({
           widthMm: widthMm, lengthMm: lengthMm, thicknessMm: thicknessMm,
           originX: originX, originY: originY, material: material,
+          sheetWidthMm: widthMm, sheetLengthMm: lengthMm,
+          side: side,
+          pieces: Array.isArray(sheet.pieces) ? sheet.pieces : [],
           toolpaths: selectedToolpaths, tools: tools,
           doubleSided: combined, focusPiece: focusPiece, flipAxis: flipAxis,
           overcutMm: finite(opt.overcut_mm, finite(cam && cam.overcut_mm, 0)),
@@ -479,6 +554,7 @@
       kernelToken++;
       total = kernel ? kernel.totalSegments : 0;
       playing = false;
+      resetScrapState(false);
       setPositionFromProgress(0);
       initRenderer();
       rebuild();
@@ -512,6 +588,50 @@
         emitHud(true);
       },
       setLayer: setLayer, setCameraPreset: setCameraPreset, clear: clear,
+      setScrapSeparation: function (pct) {
+        if (!getScrapStatus().separable) return false;
+        var p = clamp(finite(pct, 0), 0, 100);
+        scrap.progressPct = p;
+        scrap.offsetX = Math.round(widthMm * 0.28 * (p / 100));
+        scrap.offsetY = Math.round(lengthMm * 0.08 * (p / 100));
+        scrap.offsetZ = Math.round(Math.max(12, thicknessMm * 1.1) * (p / 100));
+        syncScrapToRenderer(false);
+        emitHud(true);
+        return true;
+      },
+      setScrapHidden: function (hidden) {
+        if (!getScrapStatus().separable) return false;
+        scrap.hidden = !!hidden;
+        if (scrap.hidden) scrap.dragMode = false;
+        syncScrapToRenderer(false);
+        emitHud(true);
+        return true;
+      },
+      setScrapDragMode: function (enabled) {
+        if (!getScrapStatus().separable) return false;
+        scrap.dragMode = !!enabled;
+        if (scrap.dragMode) {
+          scrap.hidden = false;
+          if (camera.preset === 'measure') {
+            camera.preset = 'iso';
+            camera.yaw = PRESETS.iso.yaw;
+            camera.pitch = PRESETS.iso.pitch;
+            applyCameraToRenderer();
+          }
+        }
+        syncScrapToRenderer(false);
+        emitHud(true);
+        return true;
+      },
+      resetScrap: function () {
+        resetScrapState(false);
+        syncScrapToRenderer(false);
+        emitHud(true);
+      },
+      resize: function () { callAny(renderer, ['resize'], []); },
+      getRendererStats: function () {
+        return renderer && typeof renderer.getStats === 'function' ? renderer.getStats() : null;
+      },
       dispose: dispose,
       inspectStock: function (x,y) { return renderer?.inspectStock?.(x,y) || null; },
       getKernel: function () { return kernel; },

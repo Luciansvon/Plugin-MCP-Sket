@@ -435,6 +435,88 @@ canvas { display: block; width: 100%; height: auto; }
 .review-tech summary { font-weight: 600; color: var(--accent); }
 .review-tech p { margin-top: 4px; color: var(--muted); overflow-wrap: anywhere; }
 .safety-item-body { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
+.sim-stage-shell { display: grid; gap: 8px; min-width: 0; }
+.sim-stage-shell.sim-fullscreen {
+  position: fixed; inset: 0; z-index: 9999; background: #0e131c; color: #e2e8f0;
+  padding: 8px 12px 34px; display: flex; flex-direction: column; gap: 6px; overflow: auto;
+}
+.sim-stage-shell.sim-fullscreen::backdrop { background: #0e131c; }
+#sim-stage-shell.sim-fullscreen #sim-viewport-wrap:not([hidden]) {
+  flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; gap: 6px; pointer-events: none;
+}
+#sim-stage-shell.sim-fullscreen #sim-viewport-wrap .canvas-box {
+  position: fixed; inset: 0; z-index: 0; border: 0; border-radius: 0; background: #0e131c; pointer-events: auto;
+}
+#sim-stage-shell.sim-fullscreen #sim-viewport-wrap .sim-canvas-el {
+  position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; aspect-ratio: auto; display: block;
+}
+#sim-stage-shell.sim-fullscreen #sim-viewport-wrap .sim-info { display: none; }
+#sim-stage-shell.sim-fullscreen #sim-viewport-wrap .hud-bar {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 6; pointer-events: auto;
+  padding: 5px 12px; background: rgba(10, 15, 24, 0.88); color: #e2e8f0;
+  border-top: 1px solid rgba(148, 163, 184, 0.2);
+}
+#sim-stage-shell.sim-fullscreen #sim-inspection:not([hidden]) {
+  position: fixed; left: 12px; top: 108px; z-index: 7; max-width: calc(100vw - 24px);
+  border-radius: 6px; border: 1px solid rgba(148, 163, 184, 0.28); background: rgba(15, 22, 34, 0.88);
+}
+@media (max-width: 720px) {
+  #sim-stage-shell.sim-fullscreen #sim-inspection:not([hidden]) { top: auto; bottom: 210px; }
+}
+#sim-stage-shell.sim-fullscreen #sim-filter-bar:not([hidden]),
+#sim-stage-shell.sim-fullscreen #sim-viewport-wrap > .card-head,
+#sim-stage-shell.sim-fullscreen #sim-viewport-wrap .sim-controls {
+  position: relative; z-index: 5; pointer-events: auto;
+  background: rgba(15, 22, 34, 0.80); backdrop-filter: blur(8px);
+  border: 1px solid rgba(148, 163, 184, 0.24); border-radius: 8px;
+  padding: 6px 10px; color: #e2e8f0;
+}
+#sim-stage-shell.sim-fullscreen #sim-viewport-wrap .sim-controls {
+  margin-top: auto; display: flex; flex-direction: row; flex-wrap: wrap;
+  align-items: center; gap: 5px 12px;
+}
+#sim-stage-shell.sim-fullscreen #sim-viewport-wrap .sim-controls > .sim-row:first-child { flex: 1 0 100%; }
+#sim-stage-shell.sim-fullscreen #sim-viewport-wrap .sim-controls > .sim-row:nth-child(2) { flex: 0 1 250px; min-width: 0; }
+#sim-stage-shell.sim-fullscreen #sim-viewport-wrap .sim-controls > .sim-row:nth-child(2) label {
+  flex-direction: row; align-items: center; gap: 6px;
+}
+#sim-stage-shell.sim-fullscreen #sim-viewport-wrap .layer-bar { flex: 1 1 320px; }
+#sim-stage-shell.sim-fullscreen #sim-scrap-bar {
+  flex: 1 0 100%; padding-top: 4px; border-top-color: rgba(148, 163, 184, 0.2);
+}
+#sim-stage-shell.sim-fullscreen .legend-row { display: none; }
+#sim-stage-shell.sim-fullscreen button:not(.primary),
+#sim-stage-shell.sim-fullscreen select {
+  background: #1e293b; color: #f1f5f9; border-color: rgba(148, 163, 184, 0.35);
+}
+#sim-stage-shell.sim-fullscreen button.active-toggle {
+  background: #1e3a5f; color: #93c5fd; border-color: #60a5fa;
+}
+#sim-stage-shell.sim-fullscreen label,
+#sim-stage-shell.sim-fullscreen #sim-scope,
+#sim-stage-shell.sim-fullscreen #sim-scrap-hint { color: #cbd5e1; }
+#sim-stage-shell.sim-fullscreen.sim-hud-hidden #sim-filter-bar,
+#sim-stage-shell.sim-fullscreen.sim-hud-hidden #sim-viewport-wrap .sim-controls,
+#sim-stage-shell.sim-fullscreen.sim-hud-hidden #sim-viewport-wrap .hud-bar,
+#sim-stage-shell.sim-fullscreen.sim-hud-hidden #sim-viewport-wrap > .card-head .btn-row > *:not(#sim-hud-toggle-btn):not(#sim-fullscreen-btn) {
+  display: none !important;
+}
+#sim-stage-shell.sim-fullscreen.sim-hud-hidden #sim-viewport-wrap > .card-head {
+  align-self: flex-end; width: auto;
+}
+body.has-sim-fullscreen { overflow: hidden; }
+.sim-scrap-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  padding-top: 6px; border-top: 1px solid var(--divider); min-width: 0;
+}
+.sim-scrap-slider-wrap {
+  display: inline-flex; flex-direction: row; align-items: center; gap: 6px;
+  flex: 1 1 170px; min-width: 0; font-size: 12px; font-weight: 600;
+}
+.sim-scrap-slider-wrap input[type="range"] { flex: 1 1 90px; min-width: 60px; }
+#sim-scrap-hint { flex: 1 1 200px; }
+#sim-canvas.scrap-drag-active { cursor: grab; }
+#sim-canvas.scrap-drag-active:active { cursor: grabbing; }
 @media (max-width: 560px) {
   .form-grid.compact { grid-template-columns: minmax(0, 1fr); }
   .beg-step-footer button { width: 100%; }

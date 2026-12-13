@@ -43,6 +43,8 @@
     camSource: '',
     uiMode: 'beginner',
     beginnerStep: 1,
+    simFullscreen: false,
+    simHudHidden: false,
     originalSelection: null,
     unsavedCatalogIds: [],
     hadCamBefore: false,
@@ -334,6 +336,7 @@
     el('save-gcode-btn').disabled = true;
     if (state.activeJobId) callHost('cnc_job_cancel', { job_id: state.activeJobId }).catch(() => {});
     if (clearPreview && state.modelKey) callHost('toggle_preview', { visible: false }).catch(() => {});
+    invalidateSimFullscreen();
     if (message) setNotice(message, false);
     renderBeginner();
     updatePrimaryAction();
@@ -389,9 +392,12 @@
     });
 
     const showOutput = isBeginner ? step === 3 : state.activeView === 'output';
-    if (!showOutput && state.simPlayer && state.simPlaying) {
-      state.simPlayer.pause();
-      updateSimHud(state.simPlayer.getState());
+    if (!showOutput) {
+      if (state.simFullscreen) exitSimFullscreen(false);
+      if (state.simPlayer && state.simPlaying) {
+        state.simPlayer.pause();
+        updateSimHud(state.simPlayer.getState());
+      }
     }
 
     document.querySelectorAll('[role="tabpanel"]').forEach((panel) => {
@@ -1224,6 +1230,106 @@
       el('sim-pct-label').textContent = `${p}%`;
       el('hud-progress').textContent = `${p}%`;
     }
+    const scrap = hud.scrap || {};
+    const canScrap = !!scrap.separable;
+    const scrapPct = Math.round(numeric(scrap.progressPct, 0));
+    el('sim-scrap-slider').disabled = !canScrap;
+    el('sim-scrap-slider').value = String(scrapPct);
+    el('sim-scrap-pct').textContent = `${scrapPct}%`;
+    el('sim-scrap-hide-btn').disabled = !canScrap;
+    el('sim-scrap-hide-btn').textContent = scrap.hidden ? 'Tampilkan sisa' : 'Sembunyikan sisa';
+    el('sim-scrap-hide-btn').setAttribute('aria-pressed', scrap.hidden ? 'true' : 'false');
+    el('sim-scrap-hide-btn').classList.toggle('active-toggle', !!scrap.hidden);
+    el('sim-scrap-drag-btn').disabled = !canScrap;
+    el('sim-scrap-drag-btn').setAttribute('aria-pressed', scrap.dragMode ? 'true' : 'false');
+    el('sim-scrap-drag-btn').classList.toggle('active-toggle', !!scrap.dragMode);
+    el('sim-scrap-reset-btn').hidden = !canScrap || (!scrap.moved && !scrap.hidden);
+    el('sim-scrap-hint').textContent = scrap.reason || '';
+    el('sim-canvas').classList.toggle('scrap-drag-active', canScrap && !!scrap.dragMode && !scrap.hidden);
+    const activeCamPreset = hud.camera && hud.camera.preset;
+    if (activeCamPreset) {
+      CAMERA_BUTTONS.forEach(([id, preset]) => {
+        const camBtn = el(id);
+        if (!camBtn) return;
+        const active = preset === activeCamPreset;
+        camBtn.classList.toggle('active-toggle', active);
+        camBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+    }
+  }
+
+  function setSimHudHidden(hidden) {
+    const shell = el('sim-stage-shell');
+    const toggleBtn = el('sim-hud-toggle-btn');
+    state.simHudHidden = !!hidden && state.simFullscreen;
+    if (shell) shell.classList.toggle('sim-hud-hidden', state.simHudHidden);
+    if (toggleBtn) {
+      toggleBtn.textContent = state.simHudHidden ? 'Tampilkan kendali' : 'Sembunyikan kendali';
+      toggleBtn.setAttribute('aria-pressed', state.simHudHidden ? 'true' : 'false');
+      toggleBtn.classList.toggle('active-toggle', state.simHudHidden);
+    }
+  }
+
+  function enterSimFullscreen() {
+    const shell = el('sim-stage-shell');
+    const canvas = el('sim-canvas');
+    if (!shell) return;
+    state.simFullscreen = true;
+    state.simNativeFullscreen = false;
+    shell.classList.add('sim-fullscreen');
+    document.body.classList.add('has-sim-fullscreen');
+    if (canvas) canvas.dataset.fullscreen = '1';
+    const hudBtn = el('sim-hud-toggle-btn');
+    if (hudBtn) hudBtn.hidden = false;
+    setSimHudHidden(false);
+    const btn = el('sim-fullscreen-btn');
+    if (btn) {
+      btn.textContent = 'Keluar layar penuh';
+      btn.setAttribute('aria-pressed', 'true');
+      btn.classList.add('active-toggle');
+    }
+    if (typeof shell.requestFullscreen === 'function' && !document.fullscreenElement) {
+      Promise.resolve(shell.requestFullscreen())
+        .then(() => {
+          if (state.simFullscreen && document.fullscreenElement === shell) {
+            state.simNativeFullscreen = true;
+          }
+        })
+        .catch(() => {});
+    }
+    requestAnimationFrame(() => { if (state.simPlayer && state.simPlayer.resize) state.simPlayer.resize(); });
+  }
+
+  function exitSimFullscreen(restoreFocus) {
+    const shell = el('sim-stage-shell');
+    const canvas = el('sim-canvas');
+    if (!shell) return;
+    const wasActive = state.simFullscreen || shell.classList.contains('sim-fullscreen');
+    state.simFullscreen = false;
+    state.simNativeFullscreen = false;
+    setSimHudHidden(false);
+    const hudBtn = el('sim-hud-toggle-btn');
+    if (hudBtn) hudBtn.hidden = true;
+    shell.classList.remove('sim-fullscreen');
+    document.body.classList.remove('has-sim-fullscreen');
+    if (canvas && canvas.dataset) delete canvas.dataset.fullscreen;
+    const btn = el('sim-fullscreen-btn');
+    if (btn) {
+      btn.textContent = 'Layar penuh';
+      btn.setAttribute('aria-pressed', 'false');
+      btn.classList.remove('active-toggle');
+    }
+    if (document.fullscreenElement === shell && typeof document.exitFullscreen === 'function') {
+      Promise.resolve(document.exitFullscreen()).catch(() => {});
+    }
+    if (wasActive && state.simPlayer && state.simPlayer.resize) {
+      requestAnimationFrame(() => { if (state.simPlayer && state.simPlayer.resize) state.simPlayer.resize(); });
+    }
+    if (restoreFocus && wasActive && btn) btn.focus();
+  }
+
+  function invalidateSimFullscreen() {
+    if (state.simFullscreen) exitSimFullscreen(false);
   }
 
   function loadSim() {
@@ -1944,6 +2050,73 @@
         try { player.setLayer(layer, e.target.checked); } catch (err) { /* ignore */ }
       });
     });
+
+    el('sim-scrap-slider').addEventListener('input', (e) => {
+      try { player.setScrapSeparation(Number(e.target.value)); } catch (err) { /* ignore */ }
+    });
+    el('sim-scrap-hide-btn').addEventListener('click', () => {
+      try {
+        const cur = player.getState().scrap || {};
+        player.setScrapHidden(!cur.hidden);
+      } catch (err) { /* ignore */ }
+    });
+    el('sim-scrap-drag-btn').addEventListener('click', () => {
+      try {
+        const cur = player.getState().scrap || {};
+        player.setScrapDragMode(!cur.dragMode);
+      } catch (err) { /* ignore */ }
+    });
+    el('sim-scrap-reset-btn').addEventListener('click', () => {
+      try { player.resetScrap(); } catch (err) { /* ignore */ }
+    });
+    el('sim-hud-toggle-btn').addEventListener('click', () => {
+      setSimHudHidden(!state.simHudHidden);
+    });
+    el('sim-fullscreen-btn').addEventListener('click', () => {
+      if (state.simFullscreen) exitSimFullscreen(true);
+      else enterSimFullscreen();
+    });
+    document.addEventListener('fullscreenchange', () => {
+      const shell = el('sim-stage-shell');
+      if (state.simFullscreen && state.simNativeFullscreen && document.fullscreenElement !== shell) {
+        exitSimFullscreen(true);
+      } else if (state.simPlayer && state.simPlayer.resize) {
+        state.simPlayer.resize();
+      }
+    });
+    document.addEventListener('keydown', (e) => {
+      if (!state.simFullscreen) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        exitSimFullscreen(true);
+        return;
+      }
+      if (e.key === 'Tab') {
+        const shell = el('sim-stage-shell');
+        if (!shell) return;
+        const focusables = Array.prototype.slice.call(
+          shell.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])')
+        ).filter((node) => node.offsetParent !== null && !node.closest('[hidden]'));
+        if (!focusables.length) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (!shell.contains(document.activeElement)) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus();
+        } else if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    });
+    window.addEventListener('resize', () => {
+      if (state.camViewMode === 'sim' && state.simPlayer && state.simPlayer.resize) {
+        state.simPlayer.resize();
+      }
+    });
   }
 
   function bindPreviewEvents() {
@@ -2387,6 +2560,7 @@
     });
 
     el('mode-path-btn').addEventListener('click', () => {
+      invalidateSimFullscreen();
       state.camViewMode = 'paths';
       syncCamMode();
       drawCamPreview();

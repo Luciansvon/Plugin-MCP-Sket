@@ -482,6 +482,128 @@ def exercise_sim_integration(browser, output: Path) -> None:
     page.close()
 
 
+def exercise_fullscreen_and_scrap(browser, output: Path, width: int, height: int) -> None:
+    """Verify fullscreen sim shell (with filters inside), Esc exit, and scrap separation/drag/reset."""
+    page = browser.new_page(viewport={"width": width, "height": height})
+    errors = []
+    console_errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+    page.add_init_script(HOST_SCRIPT)
+    page.goto(PANEL.as_uri())
+    page.wait_for_function("() => window.cncRequests.some((request) => request.action === 'panel_ready')")
+    reply(page, result={"model_title": "Uji Layar Penuh", "model_key": "model:fs", "library": {"tools": FIXTURE_TOOLS, "catalog": [], "materials": [], "material": "mdf"}})
+    switch_to_expert_mode(page)
+
+    page.locator("#scan-selection-btn").click()
+    page.wait_for_function("() => window.cncRequests.some((request) => request.action === 'scan_parts')")
+    reply(page, result={"model_title": "Uji Layar Penuh", "parts": FIXTURE_PARTS})
+    page.locator("#tab-advanced").click()
+    page.locator("#calc-all-btn").click()
+    page.wait_for_function("() => window.cncRequests.some((request) => request.action === 'generate_cam')")
+
+    full_cam = copy.deepcopy(FIXTURE_CAM)
+    full_cam["toolpaths"][0]["segments"] = [
+        {"from": [10, 10, 5], "to": [10, 10, -18.2], "move_kind": "plunge", "feed_mm_min": 450},
+        {"from": [10, 10, -18.2], "to": [610, 10, -18.2], "move_kind": "cut", "feed_mm_min": 1400},
+        {"from": [610, 10, -18.2], "to": [610, 410, -18.2], "move_kind": "cut", "feed_mm_min": 1400},
+        {"from": [610, 410, -18.2], "to": [10, 410, -18.2], "move_kind": "cut", "feed_mm_min": 1400},
+        {"from": [10, 410, -18.2], "to": [10, 10, -18.2], "move_kind": "cut", "feed_mm_min": 1400},
+    ]
+    reply(page, result=full_cam)
+    page.locator("#mode-sim-btn").click()
+    expect(page.locator("#sim-viewport-wrap")).to_be_visible()
+    expect(page.locator("#sim-scrap-slider")).to_be_disabled()
+    before_box = page.locator("#sim-canvas").bounding_box()
+    assert before_box is not None
+
+    page.locator("#sim-fullscreen-btn").click()
+    expect(page.locator("#sim-stage-shell.sim-fullscreen")).to_be_visible()
+    expect(page.locator("#sim-filter-bar")).to_be_visible()
+    expect(page.locator("#sim-scope")).to_be_visible()
+    expect(page.locator("#sim-final-btn")).to_be_visible()
+    expect(page.locator("#sim-scrap-bar")).to_be_visible()
+
+    fs_box = page.locator("#sim-canvas").bounding_box()
+    assert fs_box is not None
+    fs_aspect = page.locator("#sim-canvas").evaluate("c => getComputedStyle(c).aspectRatio")
+    assert fs_aspect == "auto", fs_aspect
+    assert fs_box["width"] >= width - 4 and fs_box["height"] >= height - 4, (width, height, fs_box)
+    for _ in range(18):
+        page.keyboard.press("Tab")
+        assert page.evaluate("document.getElementById('sim-stage-shell').contains(document.activeElement)")
+    for _ in range(4):
+        page.keyboard.press("Shift+Tab")
+        assert page.evaluate("document.getElementById('sim-stage-shell').contains(document.activeElement)")
+
+    page.locator("#sim-final-btn").click()
+    expect(page.locator("#hud-progress")).to_have_text("100%")
+    expect(page.locator("#sim-scrap-slider")).to_be_enabled()
+    expect(page.locator("#sim-scrap-hide-btn")).to_be_enabled()
+    expect(page.locator("#sim-scrap-drag-btn")).to_be_enabled()
+
+    before_slide = canvas_signature(page)
+    page.locator("#sim-scrap-slider").evaluate("node => { node.value = '75'; node.dispatchEvent(new Event('input', { bubbles: true })); }")
+    expect(page.locator("#sim-scrap-pct")).to_have_text("75%")
+    expect(page.locator("#sim-scrap-reset-btn")).to_be_visible()
+    after_slide = canvas_signature(page)
+    assert after_slide["hash"] != before_slide["hash"], (before_slide, after_slide)
+    page.screenshot(path=output / f"sim-fullscreen-scrap-{width}x{height}.png")
+
+    expect(page.locator("#sim-hud-toggle-btn")).to_be_visible()
+    page.locator("#sim-hud-toggle-btn").click()
+    expect(page.locator("#sim-hud-toggle-btn")).to_have_text("Tampilkan kendali")
+    expect(page.locator("#sim-filter-bar")).to_be_hidden()
+    expect(page.locator("#sim-scrap-bar")).to_be_hidden()
+    page.screenshot(path=output / f"sim-fullscreen-studio-clean-{width}x{height}.png")
+    page.locator("#sim-hud-toggle-btn").click()
+    expect(page.locator("#sim-hud-toggle-btn")).to_have_text("Sembunyikan kendali")
+    expect(page.locator("#sim-scrap-bar")).to_be_visible()
+
+    page.locator("#sim-scrap-drag-btn").click()
+    expect(page.locator("#sim-scrap-drag-btn")).to_have_attribute("aria-pressed", "true")
+    box = page.locator("#sim-canvas").bounding_box()
+    assert box is not None
+    page.mouse.move(box["x"] + box["width"] * 0.5, box["y"] + box["height"] * 0.5)
+    page.mouse.down()
+    page.mouse.move(box["x"] + box["width"] * 0.65, box["y"] + box["height"] * 0.55)
+    page.mouse.up()
+
+    page.locator("#sim-scrap-hide-btn").click()
+    expect(page.locator("#sim-scrap-hide-btn")).to_have_text("Tampilkan sisa")
+    expect(page.locator("#sim-scrap-drag-btn")).to_have_attribute("aria-pressed", "false")
+
+    page.locator("#sim-scrubber").evaluate("node => { node.value = '50'; node.dispatchEvent(new Event('input', { bubbles: true })); }")
+    expect(page.locator("#sim-scrap-pct")).to_have_text("0%")
+    expect(page.locator("#sim-scrap-slider")).to_be_disabled()
+    expect(page.locator("#sim-scrap-reset-btn")).to_be_hidden()
+
+    page.keyboard.press("Escape")
+    expect(page.locator("#sim-stage-shell.sim-fullscreen")).to_have_count(0)
+    expect(page.locator("#sim-fullscreen-btn")).to_have_text("Layar penuh")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+    # Entering fullscreen then switching tab must auto-exit fullscreen cleanly.
+    page.locator("#sim-fullscreen-btn").click()
+    expect(page.locator("#sim-stage-shell.sim-fullscreen")).to_be_visible()
+    page.evaluate("document.getElementById('tab-advanced').click()")
+    expect(page.locator("#sim-stage-shell.sim-fullscreen")).to_have_count(0)
+
+    # Also verify Beginner Mode step 3 supports fullscreen enter & exit cleanly.
+    page.locator("#ui-mode-toggle-btn").click()
+    page.locator("#beg-step-btn-3").click()
+    expect(page.locator("#sim-viewport-wrap")).to_be_visible()
+    page.locator("#sim-fullscreen-btn").click()
+    expect(page.locator("#sim-stage-shell.sim-fullscreen")).to_be_visible()
+    page.locator("#sim-fullscreen-btn").click()
+    expect(page.locator("#sim-stage-shell.sim-fullscreen")).to_have_count(0)
+
+    assert not errors, errors
+    assert not console_errors, console_errors
+    page.close()
+    print("FULLSCREEN_SCRAP_OK", width, height)
+
+
 def exercise_cache_invalidation(browser) -> None:
     """A late CAM reply after an input edit must never enable preview or export."""
     page = browser.new_page(viewport={"width": 1040, "height": 720})
@@ -1211,6 +1333,7 @@ def main() -> None:
                 exercise(browser, args.output, w, h)
                 exercise_review(browser, args.output, w, h)
                 exercise_scan_and_sheet_switcher(browser, args.output, w, h)
+                exercise_fullscreen_and_scrap(browser, args.output, w, h)
             exercise_features(browser, args.output)
             exercise_sim_integration(browser, args.output)
             exercise_cache_invalidation(browser)
