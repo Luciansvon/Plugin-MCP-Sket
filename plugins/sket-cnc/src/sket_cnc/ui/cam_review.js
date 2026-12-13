@@ -14,8 +14,9 @@
     return item;
   }
 
-  function row(title, description) {
+  function row(title, description, code) {
     const item = node('div', '', 'review-row');
+    if (code) item.dataset.code = code;
     const copy = node('div', '', 'review-copy');
     copy.append(node('strong', title), node('p', description));
     item.append(copy);
@@ -203,6 +204,12 @@
     el('review-apply').onclick = null;
     el('review-apply').textContent = 'Terapkan & hitung ulang';
     el('review-apply').disabled = true;
+    const safeBtn = el('review-safe-all');
+    if (safeBtn) {
+      safeBtn.hidden = true;
+      safeBtn.disabled = true;
+      safeBtn.onclick = null;
+    }
     el('review-items').onchange = null;
     el('review-items').oninput = null;
     document.querySelectorAll('.review-feature').forEach((info) => info.remove());
@@ -283,13 +290,37 @@
       handled.add('opposing_blind_cuts');
     }
     errors.filter((e) => !handled.has(e.code)).forEach((e) => {
-      row('Perlu diperiksa', e.message || e.code);
+      if (window.SketBeginner && typeof window.SketBeginner.translateSafetyCheck === 'function') {
+        const info = window.SketBeginner.translateSafetyCheck(e);
+        const desc = info.actionHint ? `${info.explanation} Saran: ${info.actionHint}` : info.explanation;
+        const item = row(info.title, desc, e.code);
+        const details = node('details', '', 'review-tech');
+        details.append(node('summary', 'Detail teknis untuk operator PT'), node('p', info.rawMessage));
+        item.querySelector('.review-copy').append(details);
+      } else {
+        row('Perlu diperiksa', e.message || e.code, e.code);
+      }
     });
 
     const selected = () => actions.map((fn) => fn()).filter(Boolean);
     const update = () => {
       el('review-apply').disabled = !selected().length || state.busy;
     };
+    const safeBtn = el('review-safe-all');
+    if (safeBtn) {
+      // Strictly scope safe auto-tick to non-destructive tab reductions only.
+      const hasSafeTab = Boolean(el('review-tabs'));
+      safeBtn.hidden = !hasSafeTab;
+      safeBtn.disabled = !hasSafeTab;
+      safeBtn.onclick = hasSafeTab ? () => {
+        if (state.busy) return;
+        const tabBox = el('review-tabs');
+        if (tabBox) {
+          tabBox.checked = true;
+          update();
+        }
+      } : null;
+    }
     el('review-items').onchange = update;
     el('review-items').oninput = update;
     el('review-apply').hidden = !actions.length;

@@ -146,6 +146,16 @@ def find_browser(explicit: Path | None) -> Path | None:
     return None
 
 
+def switch_to_expert_mode(page: Page) -> None:
+    """Assert initial beginner mode is active and toggle cleanly to expert 5-tab mode."""
+    expect(page.locator("#beginner-workspace")).to_be_visible()
+    expect(page.locator("#ui-mode-toggle-btn")).to_have_text("Mode Ahli")
+    page.locator("#ui-mode-toggle-btn").click()
+    expect(page.locator("#ui-mode-toggle-btn")).to_have_text("Mode Pemula")
+    expect(page.locator("#beginner-workspace")).to_be_hidden()
+    expect(page.locator(".segments")).to_be_visible()
+
+
 def reply(page, **fields) -> None:
     page.evaluate("""fields => {
       const request = window.cncRequests.at(-1);
@@ -168,6 +178,7 @@ def exercise(browser, output: Path, width: int, height: int) -> None:
         {"id": "catalog-only", "number": 55, "name": "Pisau katalog khusus", "tool_type": "bowl_tray", "diameter_mm": 19.0, "cam_supported": False, "catalog_only": True},
     ]
     reply(page, result={"model_title": "Meja Sketsa", "model_key": "model:smoke", "selection_count": 1, "library": {"tools": FIXTURE_TOOLS, "catalog": catalog, "materials": [], "material": "softwood"}})
+    switch_to_expert_mode(page)
     expect(page.locator("#model-label")).to_have_text("Meja Sketsa")
     expect(page.locator("#primary-action")).to_be_in_viewport()
     expect(page.locator("#save-tools-btn")).to_be_enabled()
@@ -240,6 +251,7 @@ def exercise_features(browser, output: Path) -> None:
     page.goto(PANEL.as_uri())
     page.wait_for_function("() => window.cncRequests.some((request) => request.action === 'panel_ready')")
     reply(page, result={"model_title": "Uji Fitur", "model_key": "model:features", "library": {"tools": FIXTURE_TOOLS, "catalog": [], "materials": [], "material": "softwood"}})
+    switch_to_expert_mode(page)
 
     # Public modules must be present and callable before app.js wires the UI.
     api = page.evaluate("""() => ({
@@ -363,6 +375,7 @@ def exercise_sim_integration(browser, output: Path) -> None:
     assert csp["inline_scripts"] == 0 and csp["inline_handlers"] == 0 and csp["inline_styles"] == 0, csp
 
     reply(page, result={"model_title": "Integrasi Simulasi", "library": {"tools": FIXTURE_TOOLS, "materials": [], "material": "softwood"}})
+    switch_to_expert_mode(page)
     page.locator("#scan-selection-btn").click()
     reply(page, result={"parts": FIXTURE_PARTS})
     page.locator("#primary-action").click()  # nest
@@ -478,6 +491,7 @@ def exercise_cache_invalidation(browser) -> None:
     page.goto(PANEL.as_uri())
     page.wait_for_function("() => window.cncRequests.some((request) => request.action === 'panel_ready')")
     reply(page, result={"model_title": "Cache uji", "model_key": "model:cache", "library": {"tools": FIXTURE_TOOLS, "catalog": [], "materials": [], "material": "softwood"}})
+    switch_to_expert_mode(page)
 
     page.locator("#scan-selection-btn").click()
     page.wait_for_function("() => window.cncRequests.some((request) => request.action === 'scan_parts')")
@@ -569,6 +583,7 @@ def check_sket_cnc_simulation(page: Page) -> None:
     )
     page.goto(PANEL.as_uri())
     page.wait_for_function("() => window.__cncRequests.some((request) => request.action === 'panel_ready')")
+    page.locator("#ui-mode-toggle-btn").click()
 
     profiles = page.evaluate(
         """() => {
@@ -656,6 +671,7 @@ def exercise_review(browser, output, width, height):
     page.wait_for_function("() => window.cncRequests.length > 0")
     bit = {**FIXTURE_TOOLS[0], "id": "drill_5", "tool_type": "drill", "number": 7, "diameter_mm": 5}
     reply(page, result={"model_key": "test", "library": {"tools": [*FIXTURE_TOOLS, bit]}})
+    switch_to_expert_mode(page)
     page.locator("#scan-selection-btn").click()
     slot = [[10,10],[28,10],[28,10.3],[29,10.3],[29,60],[10,60]]
     pair = [{"points": [[100,100],[120,100],[120,130],[100,130]], "side": face, "depth_mm": depth}
@@ -822,6 +838,7 @@ def exercise_scan_and_sheet_switcher(browser, output: Path, width: int, height: 
     assert csp["inline_scripts"] == 0 and csp["inline_handlers"] == 0 and csp["inline_styles"] == 0, csp
     page.wait_for_function("() => window.cncRequests.some((r) => r.action === 'panel_ready')")
     reply(page, result={"model_title": "dump-idea", "model_key": "model:dump", "library": {"tools": FIXTURE_TOOLS, "catalog": [], "materials": [], "material": "plywood_hpl"}})
+    switch_to_expert_mode(page)
 
     # Scenario 1: 1 valid board + 3 identical Group#11 failures + 1 XSS entity diagnostic.
     page.locator("#scan-selection-btn").click()
@@ -926,6 +943,257 @@ def exercise_scan_and_sheet_switcher(browser, output: Path, width: int, height: 
     print("SCAN_AND_SHEETS_OK", width, height)
 
 
+def exercise_beginner_mode(browser, output: Path, width: int, height: int) -> None:
+    """Verify Mode Pemula 3-step workflow, backend-parity tool filter, safety guards, and PT summary."""
+    page = browser.new_page(viewport={"width": width, "height": height}, reduced_motion="reduce")
+    errors = []
+    console_errors = []
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+    page.add_init_script(HOST_SCRIPT)
+    page.goto(PANEL.as_uri())
+
+    csp = page.evaluate("""() => {
+      const meta = document.querySelector('meta[http-equiv="Content-Security-Policy"]');
+      return {
+        meta: meta ? meta.content : null,
+        inline_scripts: document.querySelectorAll('script:not([src])').length,
+        inline_handlers: document.querySelectorAll('[onclick], [onerror], [onload], [onmouseover]').length,
+        inline_styles: document.querySelectorAll('[style]').length
+      };
+    }""")
+    assert csp["meta"] and "script-src 'self'" in csp["meta"], csp
+    assert csp["inline_scripts"] == 0 and csp["inline_handlers"] == 0 and csp["inline_styles"] == 0, csp
+
+    beg_tools = [
+        {"id": "endmill_3", "number": 1, "name": "Pisau Rata 3 mm (Up-cut)", "tool_type": "end_mill", "diameter_mm": 3.0, "shank_diameter_mm": 3.175, "flute_length_mm": 15.0, "cut_direction": "upcut", "pass_depth_mm": 2.0, "feed_rate_mm_min": 900.0, "plunge_rate_mm_min": 300.0, "spindle_rpm": 16000},
+        {"id": "endmill_6", "number": 2, "name": "Pisau Rata 6 mm (Up-cut)", "tool_type": "end_mill", "diameter_mm": 6.0, "shank_diameter_mm": 6.0, "flute_length_mm": 22.0, "cut_direction": "upcut", "pass_depth_mm": 3.5, "feed_rate_mm_min": 1400.0, "plunge_rate_mm_min": 450.0, "spindle_rpm": 15000},
+        {"id": "endmill_8", "number": 3, "name": "Pisau Rata 8 mm (Up-cut)", "tool_type": "end_mill", "diameter_mm": 8.0, "shank_diameter_mm": 8.0, "flute_length_mm": 28.0, "cut_direction": "upcut", "pass_depth_mm": 4.5, "feed_rate_mm_min": 1600.0, "plunge_rate_mm_min": 500.0, "spindle_rpm": 14000},
+        {"id": "comp_6", "number": 4, "name": "Compression 6 mm (HPL/Plywood)", "tool_type": "compression", "diameter_mm": 6.0, "shank_diameter_mm": 6.0, "flute_length_mm": 22.0, "cut_direction": "compression", "pass_depth_mm": 3.5, "feed_rate_mm_min": 1300.0, "plunge_rate_mm_min": 400.0, "spindle_rpm": 16000},
+        {"id": "comp_8", "number": 5, "name": "Compression 8 mm (Produksi)", "tool_type": "compression", "diameter_mm": 8.0, "shank_diameter_mm": 8.0, "flute_length_mm": 28.0, "cut_direction": "compression", "pass_depth_mm": 4.5, "feed_rate_mm_min": 1500.0, "plunge_rate_mm_min": 450.0, "spindle_rpm": 15000},
+        {"id": "downcut_6", "number": 6, "name": "Down-cut 6 mm (Dado/Groove)", "tool_type": "down_cut", "diameter_mm": 6.0, "shank_diameter_mm": 6.0, "flute_length_mm": 22.0, "cut_direction": "downcut", "pass_depth_mm": 3.0, "feed_rate_mm_min": 1100.0, "plunge_rate_mm_min": 350.0, "spindle_rpm": 16000},
+        {"id": "drill_5", "number": 7, "name": "Mata Bor 5 mm", "tool_type": "drill", "diameter_mm": 5.0, "shank_diameter_mm": 6.0, "flute_length_mm": 30.0, "cut_direction": "upcut", "pass_depth_mm": 3.0, "feed_rate_mm_min": 600.0, "plunge_rate_mm_min": 250.0, "spindle_rpm": 4500},
+        {"id": "ball_6", "number": 11, "name": "Pisau Bulat 6 mm (3D)", "tool_type": "ball_nose", "diameter_mm": 6.0, "shank_diameter_mm": 6.0, "flute_length_mm": 22.0, "cut_direction": "upcut", "pass_depth_mm": 2.5, "feed_rate_mm_min": 1200.0, "plunge_rate_mm_min": 400.0, "spindle_rpm": 16000},
+        {"id": "vbit_90_12", "number": 13, "name": "Pisau V 90° Ø12 mm", "tool_type": "v_bit", "diameter_mm": 12.0, "shank_diameter_mm": 6.0, "flute_length_mm": 12.0, "cut_direction": "straight", "v_angle_deg": 90.0, "pass_depth_mm": 3.0, "feed_rate_mm_min": 1000.0, "plunge_rate_mm_min": 350.0, "spindle_rpm": 16000},
+    ]
+    beg_catalog = [
+        {"id": "comp_6_lr", "number": 18, "name": "Compression Spiral 6.0 mm Long-Reach (FL28)", "tool_type": "compression", "diameter_mm": 6.0, "shank_diameter_mm": 6.0, "flute_length_mm": 28.0, "cut_direction": "compression", "pass_depth_mm": 3.5, "stepover_pct": 45.0, "feed_rate_mm_min": 1300.0, "plunge_rate_mm_min": 400.0, "spindle_rpm": 16000, "cam_supported": True, "number_is_proposal": True, "settings_status": "unverified_candidate"},
+        {"id": "downcut_8", "number": 14, "name": "Down-Cut Spiral 8.0 mm (Pocket Bersih)", "tool_type": "down_cut", "diameter_mm": 8.0, "shank_diameter_mm": 8.0, "flute_length_mm": 28.0, "cut_direction": "downcut", "pass_depth_mm": 4.0, "stepover_pct": 42.0, "feed_rate_mm_min": 1450.0, "plunge_rate_mm_min": 450.0, "spindle_rpm": 15000, "cam_supported": True, "number_is_proposal": True},
+        {"id": "upcut_12", "number": 10, "name": "Endmill Up-Cut 12.0 mm (Kayu Solid Tebal)", "tool_type": "end_mill", "diameter_mm": 12.0, "shank_diameter_mm": 12.0, "flute_length_mm": 42.0, "cut_direction": "upcut", "pass_depth_mm": 6.0, "stepover_pct": 45.0, "feed_rate_mm_min": 2100.0, "plunge_rate_mm_min": 650.0, "spindle_rpm": 14000, "cam_supported": True, "number_is_proposal": True},
+        {"id": "dovetail_14_127", "number": 54, "name": "Dovetail 14° 12.7 mm", "tool_type": "dovetail", "diameter_mm": 12.7, "shank_diameter_mm": 8.0, "flute_length_mm": 16.0, "cut_direction": "straight", "pass_depth_mm": 3.0, "cam_supported": False, "catalog_only": True},
+        {"id": "oflute_6", "number": 24, "name": "Single-Flute O-Flute 6.0 mm (Akrilik)", "tool_type": "end_mill", "diameter_mm": 6.0, "shank_diameter_mm": 6.0, "flute_length_mm": 22.0, "cut_direction": "upcut", "pass_depth_mm": 2.5, "cam_supported": False, "catalog_only": True},
+    ]
+
+    page.wait_for_function("() => window.cncRequests.some((r) => r.action === 'panel_ready')")
+    reply(page, result={
+        "model_title": "dump-idea",
+        "model_key": "model:beg",
+        "selection_count": 4,
+        "library": {"tools": beg_tools, "catalog": beg_catalog, "materials": [], "material": "softwood"},
+    })
+
+    # Initial state MUST be Mode Pemula Step 1 with 5 expert tabs hidden.
+    expect(page.locator("#beginner-workspace")).to_be_visible()
+    expect(page.locator(".segments")).to_be_hidden()
+    expect(page.locator("#beg-step-1")).to_be_visible()
+    expect(page.locator("#beg-step-2")).to_be_hidden()
+    expect(page.locator("#beg-step-3")).to_be_hidden()
+    expect(page.locator("#ui-mode-toggle-btn")).to_have_text("Mode Ahli")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+    # Step 1: Scan mixed boards (24 mm, 41 mm, 10 mm wood lip, 10x8.8x8.8 mm insert).
+    slot = [[10, 10], [28, 10], [28, 10.3], [29, 10.3], [29, 60], [10, 60]]
+    pair = [{"points": [[100, 100], [120, 100], [120, 130], [100, 130]], "side": face, "depth_mm": d} for face, d in [("top", 14), ("bottom", 13)]]
+    mixed_parts = [
+        {**FIXTURE_PARTS[0], "id": "p_hmr", "name": "Dudukan tetap HMR 24 mm", "width_mm": 472.0, "height_mm": 382.0, "thickness_mm": 24.0, "pockets": pair, "through_holes": [[[1, 1], [2, 1], [2, 2]], slot]},
+        {**FIXTURE_PARTS[0], "id": "p_41", "name": "Pengikat belakang sandaran", "width_mm": 472.0, "height_mm": 55.0, "thickness_mm": 41.0, "pockets": [], "drills": []},
+        {**FIXTURE_PARTS[0], "id": "p_bibir", "name": "Bibir kantong sandaran 1", "width_mm": 42.0, "height_mm": 17.0, "thickness_mm": 10.0, "pockets": [], "drills": []},
+        {**FIXTURE_PARTS[0], "id": "p_insert", "name": "Insert nakas 1", "width_mm": 10.0, "height_mm": 8.8, "thickness_mm": 8.8, "pockets": [], "drills": []},
+    ]
+    page.locator("#beg-scan-sel-btn").click()
+    reply(page, result={"model_title": "dump-idea", "part_count": 4, "parts": mixed_parts})
+
+    expect(page.locator("#beg-board-summary")).to_contain_text("24 mm")
+    expect(page.locator("#beg-board-summary")).to_contain_text("41 mm")
+    expect(page.locator("#beg-small-warning")).to_be_visible()
+    expect(page.locator("#beg-small-warning")).to_contain_text("Insert nakas 1")
+    small_text = page.locator("#beg-small-warning").inner_text()
+    assert "Bibir kantong sandaran 1" not in small_text, small_text
+
+    # Separate thick board (>28 mm), restore back to 4, then separate again for Step 2-3.
+    expect(page.locator("#beg-thick-helper")).to_be_visible()
+    page.locator("#beg-split-thick-btn").click()
+    expect(page.locator("#beg-part-rows tr")).to_have_count(3)
+    expect(page.locator("#partial-history")).to_be_visible()
+    page.locator("#beg-restore-parts-btn").click()
+    expect(page.locator("#beg-part-rows tr")).to_have_count(4)
+    expect(page.locator("#beg-thick-helper")).to_be_visible()
+    page.locator("#beg-split-thick-btn").click()
+    expect(page.locator("#beg-part-rows tr")).to_have_count(3)
+
+    page.locator("#beg-nest-btn").click()
+    reply(page, result=FIXTURE_NEST)
+    expect(page.locator("#beg-nest-summary")).to_contain_text("Efisiensi 8.1%")
+    expect(page.locator("#beg-dxf-btn")).to_be_enabled()
+    page.screenshot(path=output / f"beginner-step1-{width}x{height}.png")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+    # Step 2: Material selection & backend-parity multi-option tool cards.
+    page.locator("#beg-next-step2-btn").click()
+    expect(page.locator("#beg-step-2")).to_be_visible()
+    expect(page.locator("#beg-two-sided-wrap")).to_be_visible()
+
+    # Check plywood_hpl guard: compression bits must NEVER appear because comp_6_lr lacks HPL entry and comp_8 pass_depth*0.8 < 8.0.
+    page.locator("#beg-material-select").select_option("plywood_hpl")
+    card_ids_hpl = page.locator("#beg-tool-cards [data-tool-id]").evaluate_all("els => els.map(e => e.dataset.toolId)")
+    assert len(card_ids_hpl) >= 2, card_ids_hpl
+    assert "comp_6" not in card_ids_hpl and "comp_8" not in card_ids_hpl and "comp_6_lr" not in card_ids_hpl, card_ids_hpl
+    assert "dovetail_14_127" not in card_ids_hpl and "oflute_6" not in card_ids_hpl, card_ids_hpl
+
+    # Switch to MDF: comp_6_lr (Kandidat katalog), endmill_8 (Pustaka aktif), etc.
+    page.locator("#beg-material-select").select_option("mdf")
+    expect(page.locator("#beg-tool-cards [data-tool-id='comp_6_lr']")).to_be_visible()
+    expect(page.locator("#beg-tool-cards [data-tool-id='comp_6_lr']")).to_contain_text("Kandidat katalog")
+    expect(page.locator("#beg-tool-cards [data-tool-id='endmill_8']")).to_be_visible()
+    expect(page.locator("#beg-tool-cards [data-tool-id='endmill_8']")).to_contain_text("Pustaka aktif")
+
+    # Click catalog card comp_6_lr: imports safely to a free T-number without auto-calling save_tools.
+    page.locator("#beg-tool-cards [data-tool-id='comp_6_lr']").click()
+    assert page.locator("#ops-tool-id").input_value() == "comp_6_lr"
+    expect(page.locator("#beg-save-tools-bar")).to_be_visible()
+    assert not page.evaluate("window.cncRequests.some(r => r.action === 'save_tools')")
+    t_numbers = page.locator("#tool-rows tr td:first-child").all_text_contents()
+    assert len(t_numbers) == len(set(t_numbers)) == 10, t_numbers
+
+    # Click backup 8 mm card while #relief-dia is 6: #relief-dia MUST stay 6 until user checks #beg-relief-sync!
+    expect(page.locator("#relief-dia")).to_have_value("6")
+    page.locator("#beg-tool-cards [data-tool-id='endmill_8']").click()
+    assert page.locator("#ops-tool-id").input_value() == "endmill_8"
+    expect(page.locator("#relief-dia")).to_have_value("6")
+    expect(page.locator("#beg-relief-sync-box")).to_be_visible()
+    expect(page.locator("#beg-relief-sync")).not_to_be_checked()
+    page.locator("#beg-relief-sync").check()
+    expect(page.locator("#relief-dia")).to_have_value("8")
+    page.locator("#beg-relief-sync").uncheck()
+    expect(page.locator("#relief-dia")).to_have_value("6")
+
+    # 99-slot full library guard must fail cleanly without error or mutation.
+    guard_99 = page.evaluate("""() => {
+      const res = window.SketBeginner.recommendTools({
+        parts: [{id:'x', name:'Papan', qty:1, thickness_mm:24, pockets:[], through_holes:[], drills:[]}],
+        material: 'mdf',
+        tools: Array.from({length: 99}, (_, i) => ({id:`t_${i}`, number:i+1, name:`Bit ${i+1}`, tool_type:'end_mill', diameter_mm:8, flute_length_mm:28, pass_depth_mm:4, feed_rate_mm_min:1200, plunge_rate_mm_min:400, spindle_rpm:15000})),
+        catalog: [{id:'comp_6_lr', number:18, name:'Cat 6', tool_type:'compression', diameter_mm:6, flute_length_mm:28, pass_depth_mm:3.5, feed_rate_mm_min:1300, plunge_rate_mm_min:400, spindle_rpm:16000, cam_supported:true}],
+        overcutMm: 0.3,
+        doubleSided: false
+      });
+      return res.options.length;
+    }""")
+    assert guard_99 >= 2, guard_99
+    page.screenshot(path=output / f"beginner-step2-{width}x{height}.png")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+    # Step 3: Mixed errors -> preflight two-sided stays in Mode Pemula Step 3 -> then backend mixed errors -> safe-all strictness.
+    page.locator("#beg-next-step3-btn").click()
+    expect(page.locator("#beg-step-3")).to_be_visible()
+    page.locator("#beg-calc-btn").click()
+    expect(page.locator("#beginner-workspace")).to_be_visible()
+    expect(page.locator("#beg-step-3")).to_be_visible()
+    expect(page.locator(".segments")).to_be_hidden()
+    expect(page.locator("#review-flip")).to_be_visible()
+    page.locator("#review-flip").check()
+    page.locator("#review-apply").click()
+    page.wait_for_function("() => window.cncRequests.at(-1).action === 'generate_cam'")
+
+    def err_item(code, message):
+        return {"level": "error", "code": code, "message": message}
+
+    mixed_cam_err = {
+        **FIXTURE_CAM,
+        "gcode_files": [],
+        "safety_checks": [
+            err_item("profile_path_unavailable", "Bibir kantong tidak muat 4 tab."),
+            err_item("two_sided_required", "Ada pengerjaan di sisi bawah."),
+            err_item("hole_path_unavailable", "Lubang tidak muat."),
+            err_item("opposing_blind_cuts", "Kedalaman 14 + 13 mm pada papan 24 mm."),
+            err_item("empty_operation", "Ukiran 3D kosong."),
+            err_item("profile_flute_reach_insufficient", "Potong papan sedalam 41.3 mm memerlukan flute minimal 41.3 mm; pisau Pisau Rata 8 mm hanya 28.0 mm."),
+        ],
+        "review": {"tab_options": {"p_bibir": 2}, "blocked_holes": {"p_hmr": [2]}},
+    }
+    reply(page, result=mixed_cam_err)
+    expect(page.locator("#beginner-workspace")).to_be_visible()
+    expect(page.locator("#beg-step-3")).to_be_visible()
+    expect(page.locator(".segments")).to_be_hidden()
+    expect(page.locator("#cam-review")).to_be_visible()
+    expect(page.locator(".review-tech").first).to_contain_text("Detail teknis untuk operator PT")
+    expect(page.locator("#beg-save-gcode-btn")).to_be_disabled()
+    expect(page.locator("#save-gcode-btn")).to_be_disabled()
+
+    # Click "Tandai saran aman": ONLY #review-tabs becomes checked; #review-flip/#review-slots/#review-depths must remain unchecked!
+    expect(page.locator("#review-safe-all")).to_be_visible()
+    page.locator("#review-safe-all").click()
+    expect(page.locator("#review-tabs")).to_be_checked()
+    expect(page.locator("#review-flip")).not_to_be_checked()
+    if page.locator("#review-slots").count() > 0:
+        expect(page.locator("#review-slots")).not_to_be_checked()
+    if page.locator("#review-depths").count() > 0:
+        expect(page.locator("#review-depths")).not_to_be_checked()
+
+    # Calculate clean CAM result and inspect PT Summary + anti-stale machine change.
+    page.locator("#beg-calc-btn").click()
+    reply(page, result=FIXTURE_CAM)
+    expect(page.locator("#beginner-workspace")).to_be_visible()
+    expect(page.locator("#beg-step-3")).to_be_visible()
+    expect(page.locator("#view-output")).to_be_visible()
+    expect(page.locator("#beg-save-gcode-btn")).to_be_enabled()
+    summary_text = page.locator("#beg-pt-summary").input_value()
+    for required in ("GRBL", "sket_cnc.nc", "G54", "Pisau Rata 8 mm", "SIAP"):
+        assert required in summary_text, (required, summary_text)
+    assert "Compression Spiral 6.0 mm Long-Reach" in summary_text, summary_text
+
+    # Changing machine controller MUST immediately disable export and mark PT summary stale!
+    page.locator("#beg-machine-select").select_option("mach3")
+    expect(page.locator("#machine-select")).to_have_value("mach3")
+    expect(page.locator("#beg-save-gcode-btn")).to_be_disabled()
+    expect(page.locator("#save-gcode-btn")).to_be_disabled()
+    stale_text = page.locator("#beg-pt-summary").input_value()
+    assert "PERLU HITUNG ULANG" in stale_text and "Mach3" in stale_text, stale_text
+
+    page.locator("#beg-copy-summary-btn").click()
+    expect(page.locator("#beg-copy-status")).not_to_be_empty()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.screenshot(path=output / f"beginner-step3-{width}x{height}.png")
+
+    # Explicit flute <= 0 must be rejected just like Ruby/Rust backend.
+    bad_flute = page.evaluate("""() => window.SketBeginner.isValidCuttingTool({
+      id: 'bad_flute', tool_type: 'end_mill', diameter_mm: 8, flute_length_mm: 0,
+      pass_depth_mm: 3, feed_rate_mm_min: 1000, plunge_rate_mm_min: 300, spindle_rpm: 15000
+    })""")
+    assert bad_flute is False, bad_flute
+
+    # Toggle to Mode Ahli and verify at most 1 visible role="alert" even on error during scan warning.
+    switch_to_expert_mode(page)
+    expect(page.locator("#machine-select")).to_have_value("mach3")
+    page.locator("#scan-selection-btn").click()
+    reply(page, result={"model_title": "dump-idea", "parts": FIXTURE_PARTS, "diagnostics": [{"entity": "Bolt", "code": "scan_failed", "message": "Lebih dari satu kontur luar pada papan."}]})
+    expect(page.locator("#scan-warning")).to_be_visible()
+    page.locator("#tab-tools").click()
+    page.locator("#save-tools-btn").click()
+    reply(page, error="Simulasi gagal simpan.")
+    alerts_count = page.evaluate("Array.from(document.querySelectorAll('[role=\"alert\"]')).filter(n => !n.hidden && n.offsetParent !== null).length")
+    assert alerts_count == 1, alerts_count
+    page.locator("#scan-warning-close").click()
+    page.locator("#ui-mode-toggle-btn").click()
+    expect(page.locator("#beginner-workspace")).to_be_visible()
+    expect(page.locator("#beg-machine-select")).to_have_value("mach3")
+
+    assert not errors, errors
+    assert not console_errors, console_errors
+    page.close()
+    print("BEGINNER_MODE_OK", width, height)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--browser", type=Path)
@@ -939,6 +1207,7 @@ def main() -> None:
         browser = playwright.chromium.launch(executable_path=browser_path)
         try:
             for w, h in ((1040, 720), (420, 520)):
+                exercise_beginner_mode(browser, args.output, w, h)
                 exercise(browser, args.output, w, h)
                 exercise_review(browser, args.output, w, h)
                 exercise_scan_and_sheet_switcher(browser, args.output, w, h)

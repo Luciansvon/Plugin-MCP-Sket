@@ -20,6 +20,7 @@
     <div class="actions">
       <button id="scan-selection-btn" type="button" class="secondary">Pindai pilihan</button>
       <button id="scan-model-btn" type="button" class="secondary">Pindai model</button>
+      <button id="ui-mode-toggle-btn" type="button" class="secondary" aria-pressed="false">Mode Ahli</button>
       <button id="theme-toggle-btn" type="button" aria-pressed="false">Mode gelap</button>
       <button id="primary-action" type="button" class="primary">Pindai pilihan</button>
     </div>
@@ -52,7 +53,10 @@
       <div id="review-items"></div>
       <div class="review-actions">
         <span id="review-hint">Pilih perubahan yang sesuai. Model SketchUp tetap utuh.</span>
-        <button id="review-apply" type="button" class="primary" disabled>Terapkan &amp; hitung ulang</button>
+        <div class="btn-row">
+          <button id="review-safe-all" type="button" class="secondary" hidden>Tandai saran aman</button>
+          <button id="review-apply" type="button" class="primary" disabled>Terapkan &amp; hitung ulang</button>
+        </div>
       </div>
     </section>
     <div id="geometry-history" class="review-history" hidden>
@@ -63,6 +67,194 @@
       <span id="review-applied"></span>
       <button type="button" id="review-undo" class="mini">Urungkan &amp; hitung ulang</button>
     </div>
+    <div id="scan-warning" class="scan-warning" role="alert" hidden>
+      <strong id="scan-warning-title"></strong>
+      <ul id="scan-warning-list"></ul>
+      <p id="scan-warning-hint"></p>
+      <div class="btn-row">
+        <button id="scan-use-valid-btn" type="button" class="primary mini" hidden></button>
+        <button id="scan-warning-close" type="button" class="mini">Tutup</button>
+      </div>
+    </div>
+    <div id="scan-skipped-banner" class="review-history scan-skipped" hidden>
+      <span id="scan-skipped-text"></span>
+    </div>
+
+    <!-- MODE PEMULA: 3 LANGKAH RINGKAS -->
+    <section id="beginner-workspace" class="beginner-workspace" aria-label="Mode Pemula Sket CNC">
+      <nav id="beg-stepper" class="beg-stepper" aria-label="Langkah Mode Pemula">
+        <button id="beg-step-btn-1" type="button" class="beg-step-btn" data-beg-step="1" aria-current="step">1. Pindai &amp; Cek Papan</button>
+        <button id="beg-step-btn-2" type="button" class="beg-step-btn" data-beg-step="2">2. Bahan &amp; Pilihan Pisau</button>
+        <button id="beg-step-btn-3" type="button" class="beg-step-btn" data-beg-step="3">3. Simulasi &amp; Operator PT</button>
+      </nav>
+
+      <!-- LANGKAH 1: PINDAI & CEK PAPAN -->
+      <div id="beg-step-1" class="beg-step-pane">
+        <div class="split-grid">
+          <div class="card">
+            <div class="card-head">
+              <h2>Papan dari Model SketchUp</h2>
+              <div class="btn-row">
+                <button id="beg-scan-sel-btn" type="button" class="primary">Pindai pilihan</button>
+                <button id="beg-scan-model-btn" type="button" class="secondary">Pindai model</button>
+              </div>
+            </div>
+            <div id="beg-parts-empty" class="state-box">
+              Pilih furnitur atau papan di SketchUp, lalu klik <strong>Pindai pilihan</strong>.
+            </div>
+            <div id="beg-board-summary" class="stack" hidden>
+              <div id="beg-thickness-chips" class="beg-chips num"></div>
+              <div id="beg-small-warning" class="beg-callout warn" role="status" hidden></div>
+              <div id="beg-thick-helper" class="beg-callout info" hidden>
+                <div id="beg-thick-text"></div>
+                <div class="btn-row">
+                  <button id="beg-split-thick-btn" type="button" class="mini primary">Pisahkan papan tebal (&gt;28 mm) &amp; lanjutkan lainnya</button>
+                  <button id="beg-restore-parts-btn" type="button" class="mini" hidden>Kembalikan semua papan</button>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Nama Papan</th>
+                      <th>Ukuran (mm)</th>
+                      <th>Tebal (mm)</th>
+                      <th>Jumlah</th>
+                    </tr>
+                  </thead>
+                  <tbody id="beg-part-rows"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>Susunan di Lembaran Papan</h2>
+              <div class="btn-row">
+                <button id="beg-nest-btn" type="button" class="primary" disabled>Tata papan</button>
+                <button id="beg-dxf-btn" type="button" disabled>Simpan DXF</button>
+              </div>
+            </div>
+            <div id="beg-nest-summary" class="summary-strip num" hidden></div>
+            <div id="beg-sheet-bar" class="sim-row nest-sheet-bar" hidden>
+              <select id="beg-sheet-select" class="state-select" aria-label="Pilih lembar susunan papan"></select>
+              <span id="beg-sheet-info" class="num"></span>
+            </div>
+            <div class="canvas-box">
+              <canvas id="beg-sheet-canvas" width="520" height="240" aria-label="Pratinjau susunan lembaran papan Mode Pemula"></canvas>
+            </div>
+            <div class="beg-step-footer">
+              <button id="beg-next-step2-btn" type="button" class="primary" disabled>Lanjut: Bahan &amp; Pilihan Pisau</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- LANGKAH 2: BAHAN & PILIHAN PISAU -->
+      <div id="beg-step-2" class="beg-step-pane stack" hidden>
+        <div class="card">
+          <div class="card-head">
+            <h2>Bahan Kayu &amp; Opsi Mata Pisau Aman</h2>
+            <span id="beg-req-depth" class="chip num"></span>
+          </div>
+          <div class="form-grid compact">
+            <label for="beg-material-select">Jenis bahan kayu / papan
+              <select id="beg-material-select">
+                <option value="plywood_hpl">Multipleks + HPL</option>
+                <option value="softwood">Kayu Lunak (Pinus / Sengon)</option>
+                <option value="hardwood">Kayu Keras (Jati / Mahoni / Sungkai)</option>
+                <option value="mdf">Papan MDF / HMR / Tripleks</option>
+                <option value="acrylic">Akrilik</option>
+              </select>
+            </label>
+          </div>
+          <p id="beg-material-note" class="beg-note"></p>
+
+          <div id="beg-two-sided-wrap" class="beg-callout info" hidden>
+            <label class="check-row"><input id="beg-two-sided" type="checkbox"> Papan punya coakan di sisi bawah (potong bolak-balik dua sisi)</label>
+            <div class="form-grid compact">
+              <label for="beg-flip-axis">Cara membalik papan di mesin PT
+                <select id="beg-flip-axis">
+                  <option value="x" selected>Balik kiri-kanan (sumbu X)</option>
+                  <option value="y">Balik atas-bawah (sumbu Y)</option>
+                </select>
+              </label>
+            </div>
+            <p id="beg-pin-note" class="beg-note"></p>
+          </div>
+
+          <div id="beg-tool-cards" class="beg-tool-grid" role="radiogroup" aria-label="Pilihan mata pisau utama dan cadangan"></div>
+
+          <div id="beg-relief-sync-box" class="beg-callout warn" hidden>
+            <label class="check-row"><input id="beg-relief-sync" type="checkbox"> <span id="beg-relief-sync-text">Samakan ukuran coakan sudut dalam dengan pisau ini</span></label>
+            <p class="beg-note">Mengubah ukuran coakan sudut dapat memengaruhi kelonggaran sambungan furnitur. Hanya centang jika memang ingin disamakan.</p>
+          </div>
+
+          <div id="beg-save-tools-bar" class="review-history" hidden>
+            <span id="beg-save-tools-text">Pisau dari katalog ditambahkan untuk sesi ini. Simpan ke model SketchUp jika ingin dipakai lagi nanti.</span>
+            <button id="beg-save-tools-btn" type="button" class="mini primary">Simpan pisau ke model</button>
+          </div>
+
+          <details class="beg-optional">
+            <summary>Ukuran lembaran papan standar (opsional, bawaan 1220 × 2440 mm)</summary>
+            <div class="form-grid compact">
+              <label for="beg-sheet-w">Lebar lembaran (mm)
+                <input id="beg-sheet-w" class="num" type="number" min="50" step="10" value="1220">
+              </label>
+              <label for="beg-sheet-h">Panjang lembaran (mm)
+                <input id="beg-sheet-h" class="num" type="number" min="50" step="10" value="2440">
+              </label>
+            </div>
+          </details>
+
+          <div class="beg-step-footer">
+            <button id="beg-back-step1-btn" type="button" class="secondary">Kembali ke Langkah 1</button>
+            <button id="beg-next-step3-btn" type="button" class="primary" disabled>Lanjut: Hitung &amp; Simulasi</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- LANGKAH 3: SIMULASI & KOORDINASI OPERATOR PT -->
+      <div id="beg-step-3" class="beg-step-pane stack" hidden>
+        <div class="split-grid">
+          <div class="card">
+            <div class="card-head">
+              <h2>Hitung Kesiapan &amp; Berkas Mesin PT</h2>
+              <button id="beg-calc-btn" type="button" class="primary" disabled>Hitung &amp; periksa kesiapan potong</button>
+            </div>
+            <div class="form-grid compact">
+              <label for="beg-machine-select">Pengendali mesin CNC di PT (tanyakan ke operator PT)
+                <select id="beg-machine-select">
+                  <option value="grbl" selected>GRBL (.nc) — CNC Router lokal / rakitan</option>
+                  <option value="mach3">Mach3 (.tap) — Mesin industri / Windows</option>
+                  <option value="linuxcnc">LinuxCNC (.ngc)</option>
+                </select>
+              </label>
+            </div>
+            <p id="beg-cam-status" class="beg-note" role="status">Klik tombol biru di atas untuk memeriksa keamanan potong dan membuat simulasi 3D.</p>
+            <div class="btn-row">
+              <button id="beg-save-dxf-btn" type="button" disabled>Simpan DXF untuk Koordinasi</button>
+              <button id="beg-save-gcode-btn" type="button" class="primary" disabled>Simpan Kode Mesin</button>
+              <button id="beg-back-step2-btn" type="button" class="secondary">Kembali ke Langkah 2</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>Ringkasan untuk Operator PT</h2>
+              <div class="btn-row">
+                <span id="beg-summary-badge" class="chip">Tahap koordinasi awal</span>
+                <button id="beg-copy-summary-btn" type="button" class="mini primary">Salin ringkasan</button>
+              </div>
+            </div>
+            <textarea id="beg-pt-summary" class="pt-summary-text num" readonly rows="10" aria-label="Ringkasan koordinasi operator PT"></textarea>
+            <div id="beg-copy-status" class="beg-note" role="status"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- TAB 1: PAPAN & PENATAAN (FASE 1) -->
     <section id="view-parts" class="panel-view" role="tabpanel" aria-labelledby="tab-parts">
       <div class="split-grid">
@@ -70,18 +262,6 @@
           <div class="card-head">
             <h2>Daftar Papan Terdeteksi</h2>
             <span id="part-count-badge" class="chip num">0 papan</span>
-          </div>
-          <div id="scan-warning" class="scan-warning" role="alert" hidden>
-            <strong id="scan-warning-title"></strong>
-            <ul id="scan-warning-list"></ul>
-            <p id="scan-warning-hint"></p>
-            <div class="btn-row">
-              <button id="scan-use-valid-btn" type="button" class="primary mini" hidden></button>
-              <button id="scan-warning-close" type="button" class="mini">Tutup</button>
-            </div>
-          </div>
-          <div id="scan-skipped-banner" class="review-history scan-skipped" hidden>
-            <span id="scan-skipped-text"></span>
           </div>
           <div id="parts-empty" class="state-box">
             Pilih papan di SketchUp, lalu klik <strong>Pindai pilihan</strong> atau <strong>Pindai model</strong>.
@@ -586,6 +766,7 @@
   <script src="sim_kernel.js"></script>
   <script src="sim_renderer_webgl.js"></script>
   <script src="sim_player.js"></script>
+  <script src="beginner_assistant.js"></script>
   <script src="cam_review.js"></script>
   <script src="app.js"></script>
 </body>
