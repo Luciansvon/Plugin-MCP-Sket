@@ -871,6 +871,155 @@ class SimulationBrowserTests(unittest.TestCase):
         self.assertLess(result["elapsedMs"], 2500, result)
         self.assertLess(wall_ms, 5000, result)
 
+    def test_audit_webgl_lod_focus_flip_multiseek_scrap_and_gl_state(self):
+        result = self.page.evaluate("""() => {
+          const c = document.querySelector('#sim');
+          const gl = c.getContext('webgl', { preserveDrawingBuffer: true });
+          const countDarkCenter = () => {
+            const w = c.width, h = c.height;
+            const buf = new Uint8Array(w * h * 4);
+            gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+            let dark = 0;
+            const x0 = Math.floor(w * 0.35), x1 = Math.floor(w * 0.65);
+            const y0 = Math.floor(h * 0.35), y1 = Math.floor(h * 0.65);
+            for (let y = y0; y < y1; y++) {
+              for (let x = x0; x < x1; x++) {
+                const i = (y * w + x) * 4;
+                if (buf[i] < 95 && buf[i + 1] < 95) dark++;
+              }
+            }
+            return dark;
+          };
+
+          // 1) S5000-17 Focus Mode LOD alignment (large 900x900 focus panel so base cellW > 0.65 and LOD triggers)
+          const pf = SketSimPlayer.createPlayer({ canvas: c });
+          pf.load({
+            material: 'mdf',
+            sheets: [{
+              sheet_index: 0, width_mm: 1220, length_mm: 2440,
+              pieces: [{ part_id: 'p_foc', x_mm: 200, y_mm: 1000, width_mm: 900, height_mm: 900, thickness_mm: 18 }]
+            }],
+            tools: [{ id: 'end12', tool_type: 'end_mill', diameter_mm: 12, flute_length_mm: 22 }],
+            toolpaths: [{
+              sheet_index: 0, side: 'top', tool_id: 'end12',
+              segments: [{ from: [350, 1450, -18.2], to: [950, 1450, -18.2], move_kind: 'cut' }]
+            }]
+          }, { sheetIndex: 0, focusPartId: 'p_foc', overcut_mm: 0.3 });
+          pf.seekPercent(100);
+          pf.setLayer('spoilboard', false); pf.setLayer('cutter', false); pf.setLayer('toolpath', false);
+          pf.setCameraPreset({ preset: 'top' });
+          pf.setCameraPreset({ preset: 'custom', yaw: 0, pitch: 1.57079, zoom: 6.0, panX: 0, panY: 0 });
+          const focusCoarseDark = countDarkCenter();
+          pf.flushDetailNow();
+          const focusStats = pf.getRendererStats();
+          const focusDetailDark = countDarkCenter();
+          const focusErr = gl.getError();
+          pf.dispose();
+
+          // 2) S5000-16 Bottom Flip LOD parity + S5000-20 mixed lines/points GL error
+          // Cut on bottom side at sheet X=[180..380], Y=1220; flipAxis='x' moves it to X=[840..1040].
+          const pb = SketSimPlayer.createPlayer({ canvas: c });
+          pb.load({
+            material: 'mdf',
+            sheets: [{ sheet_index: 0, width_mm: 1220, length_mm: 2440, pieces: [{ thickness_mm: 18 }] }],
+            tools: [{ id: 'end16', tool_type: 'end_mill', diameter_mm: 16, flute_length_mm: 22 }],
+            toolpaths: [
+              { sheet_index: 0, side: 'top', tool_id: 'end16', segments: [{ from: [100, 100, -4], to: [200, 100, -4], move_kind: 'cut' }] },
+              { sheet_index: 0, side: 'bottom', tool_id: 'end16', segments: [{ from: [180, 1220, -18.2], to: [380, 1220, -18.2], move_kind: 'cut' }] }
+            ],
+            sim_reports: [{ sheet_index: 0, side: 'bottom', collisions: [{ pass_id: 'pass_1', side: 'bottom', seg_index: 0, position_mm: [280, 1220, 0] }] }]
+          }, { sheetIndex: 0, combinedDoubleSided: true, flipAxis: 'x', overcut_mm: 0.3 });
+          pb.seekPercent(100);
+          pb.setLayer('spoilboard', false); pb.setLayer('cutter', false); pb.setLayer('toolpath', false);
+          // After sim_kernel flip + WebGL flip, bottom cut [180..380] appears at panX = -330 (x = 280), while +330 stays solid.
+          pb.setCameraPreset({ preset: 'custom', yaw: 0, pitch: 1.57079, zoom: 6.0, panX: -330, panY: 0 });
+          const bottomCoarseDark = countDarkCenter();
+          pb.flushDetailNow();
+          const bottomStats = pb.getRendererStats();
+          const bottomDetailDark = countDarkCenter();
+          // Also draw with lines/points active to check S5000-20 mixed shader attributes
+          pb.setLayer('toolpath', true); pb.setLayer('collisions', true);
+          pb.renderFrame && pb.renderFrame();
+          const bottomErr = gl.getError();
+          pb.dispose();
+
+          // 3) S5000-18 Multi-seek before render + S5000-41 non-sticky forceDetail + S5000-42 scrap mask clear + S5000-61 zoom-out release
+          const k = SketSimKernel.createKernel({
+            widthMm: 1000, lengthMm: 2000, thicknessMm: 18,
+            toolpaths: [{
+              side: 'top',
+              tool: { id: 'e12', tool_type: 'end_mill', diameter_mm: 12 },
+              segments: [
+                { from: [400, 200, -18.2], to: [600, 200, -18.2], move_kind: 'cut' },
+                { from: [400, 1750, -18.2], to: [600, 1750, -18.2], move_kind: 'cut' }
+              ]
+            }]
+          });
+          const r = SketSimRenderer.createRenderer(c);
+          r.setCameraPreset({ preset: 'top' });
+          r.setData(k, []);
+          k.seekToSegment(0, 1);
+          k.seekToSegment(1, 1); // 2 forward seeks before renderFrame!
+          r.renderFrame({ progress: 1, layers: { spoilboard: false, toolpath: false, cutter: false } });
+          const w = c.width, h = c.height;
+          const mbuf = new Uint8Array(w * h * 4);
+          gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, mbuf);
+          let lowDark = 0, highDark = 0;
+          for (let x = Math.floor(w * 0.4); x < Math.floor(w * 0.6); x++) {
+            for (let y = Math.floor(h * 0.05); y < Math.floor(h * 0.3); y++) {
+              const i = (y * w + x) * 4;
+              if (mbuf[i] < 95 && mbuf[i + 1] < 95) lowDark++;
+            }
+            for (let y = Math.floor(h * 0.7); y < Math.floor(h * 0.95); y++) {
+              const i = (y * w + x) * 4;
+              if (mbuf[i] < 95 && mbuf[i + 1] < 95) highDark++;
+            }
+          }
+
+          // S5000-41: flushDetailNow() once, then pan away -> must NOT stay synchronous detailActive
+          r.setCameraPreset({ preset: 'custom', yaw: 0, pitch: 1.57079, zoom: 5.0, panX: 0, panY: 0 });
+          r.flushDetailNow();
+          const detailAfterFlush = r.getStats().detailActive;
+          r.setCameraPreset({ preset: 'custom', yaw: 0, pitch: 1.57079, zoom: 5.0, panX: 450, panY: 700 });
+          const detailAfterPan = r.getStats().detailActive;
+
+          // S5000-42: set scrap mask then clear it while detailActive
+          r.setCameraPreset({ preset: 'custom', yaw: 0, pitch: 1.57079, zoom: 5.0, panX: 0, panY: 0 });
+          r.flushDetailNow();
+          r.setScrapState({ mask: k.partMask, hidden: true });
+          r.setScrapState({ mask: null, hidden: false });
+          const maskClearedActive = r.getStats().detailActive;
+
+          // S5000-61: zoom out drops detail
+          r.setCameraPreset({ zoom: 1.0 });
+          const detailAfterZoomOut = r.getStats().detailActive;
+          const finalErr = gl.getError();
+          r.dispose();
+
+          return {
+            focusStats, focusCoarseDark, focusDetailDark, focusErr,
+            bottomStats, bottomCoarseDark, bottomDetailDark, bottomErr,
+            lowDark, highDark,
+            detailAfterFlush, detailAfterPan,
+            maskClearedActive, detailAfterZoomOut, finalErr
+          };
+        }""")
+        self.assertEqual(result["focusErr"], 0, result)
+        self.assertEqual(result["bottomErr"], 0, result)
+        self.assertEqual(result["finalErr"], 0, result)
+        self.assertTrue(result["focusStats"]["detailActive"], result)
+        self.assertGreater(result["focusCoarseDark"], 5, result)
+        self.assertGreater(result["focusDetailDark"], 5, result)
+        self.assertTrue(result["bottomStats"]["detailActive"], result)
+        self.assertGreater(result["bottomCoarseDark"], 5, result)
+        self.assertGreater(result["bottomDetailDark"], 5, result)
+        self.assertGreater(result["lowDark"], 2, result)
+        self.assertGreater(result["highDark"], 2, result)
+        self.assertTrue(result["detailAfterFlush"], result)
+        self.assertFalse(result["detailAfterPan"], result)
+        self.assertTrue(result["maskClearedActive"], result)
+        self.assertFalse(result["detailAfterZoomOut"], result)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

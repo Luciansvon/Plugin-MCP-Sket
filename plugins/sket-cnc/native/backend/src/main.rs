@@ -20,8 +20,8 @@ use model::{
 use phase1_prep::{build_dxf_with_flip, nest_parts, run_nest_and_dxf};
 use phase2_cam25d::{default_library_result, default_tools, generate_25d_for_sheet};
 use phase3_advanced::{
-    build_registration_pins_checked, generate_chamfer_checked, generate_vcarve_checked,
-    mirror_sheet_for_bottom,
+    build_registration_pins_checked, check_surface_3d_cuts, generate_chamfer_checked_with_ops,
+    generate_vcarve_checked, mirror_sheet_for_bottom,
 };
 use phase4_surface3d::generate_3d_checked;
 use post_processor::{generate_gcode_outputs, prepare_toolpaths};
@@ -152,13 +152,14 @@ fn generate_cam(request_cmd: &Command) -> Result<GenerateCamResult, JobError> {
                 ));
             }
             if let Some(cfg) = chamfer {
-                all_passes.extend(generate_chamfer_checked(
+                all_passes.extend(generate_chamfer_checked_with_ops(
                     face,
                     side,
                     &tool_list,
                     material,
                     cfg,
-                    ops_25d.safe_z_mm,
+                    ops_25d,
+                    !ds_enabled || side == "bottom",
                     &mut safety_checks,
                 ));
             }
@@ -172,6 +173,16 @@ fn generate_cam(request_cmd: &Command) -> Result<GenerateCamResult, JobError> {
                     ops_25d.safe_z_mm,
                     &mut safety_checks,
                 ));
+                check_surface_3d_cuts(
+                    face,
+                    side,
+                    Some(cfg),
+                    v_carve.as_ref(),
+                    chamfer.as_ref(),
+                    &tool_list,
+                    material,
+                    &mut safety_checks,
+                );
             }
             for pass in &all_passes[first..] {
                 segment_count = segment_count.saturating_add(pass.segments.len());
@@ -552,6 +563,8 @@ mod tests {
             name: "Daun Meja".to_string(),
             qty: 2,
             thickness_mm: 18.0,
+            width_mm: None,
+            height_mm: None,
             grain: "x".to_string(),
             side: "top".to_string(),
             outline: vec![[0.0, 0.0], [600.0, 0.0], [600.0, 400.0], [0.0, 400.0]],
@@ -575,6 +588,7 @@ mod tests {
                 [220.0, 280.0],
             ]],
             surface_triangles: vec![],
+            has_3d_surface: None,
         }
     }
 
@@ -1189,6 +1203,8 @@ mod tests {
             name: name.to_string(),
             qty: 1,
             thickness_mm: 18.0,
+            width_mm: None,
+            height_mm: None,
             grain: "x".to_string(),
             side: "top".to_string(),
             outline: vec![[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]],
@@ -1197,6 +1213,7 @@ mod tests {
             drills: vec![],
             v_carve_contours: vec![],
             surface_triangles: vec![],
+            has_3d_surface: None,
         };
         let gap = 10.0;
         let res = run_nest_and_dxf(
@@ -1239,5 +1256,50 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn nested_unknown_fields_are_rejected_and_machine_enum_is_trimmed() {
+        let valid_json = serde_json::json!({
+            "schema_version": SCHEMA_VERSION,
+            "job_id": "test-1",
+            "command": {
+                "operation": "generate_cam",
+                "parts": [sample_panel_part()],
+                "sheet": SheetConfig::default(),
+                "corner_relief": CornerReliefConfig::default(),
+                "tools": default_tools(),
+                "material": "softwood",
+                "ops_25d": Ops25dConfig::default(),
+                "machine": "  GrBl  "
+            }
+        });
+        let req: Request = serde_json::from_value(valid_json).expect("trimmed enum must parse");
+        match req.command {
+            Command::GenerateCam { machine, .. } => assert_eq!(machine, "grbl"),
+            _ => panic!("unexpected command"),
+        }
+
+        let bad_nested = serde_json::json!({
+            "schema_version": SCHEMA_VERSION,
+            "job_id": "test-2",
+            "command": {
+                "operation": "generate_cam",
+                "parts": [sample_panel_part()],
+                "sheet": SheetConfig::default(),
+                "corner_relief": CornerReliefConfig::default(),
+                "tools": default_tools(),
+                "material": "softwood",
+                "ops_25d": {
+                    "profile_tool_id": "endmill_6",
+                    "typppo_field": 123
+                },
+                "machine": "grbl"
+            }
+        });
+        assert!(
+            serde_json::from_value::<Request>(bad_nested).is_err(),
+            "nested unknown field must be rejected"
+        );
     }
 }

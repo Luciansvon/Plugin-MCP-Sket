@@ -104,6 +104,21 @@ class PackagingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "root"):
             package_plugin.validate_members({"elsewhere/file.rb": b"x"}, allowed_roots={package_plugin.PLUGIN_ID})
 
+    def test_manifest_rejects_control_characters_and_reserved_stems(self) -> None:
+        for name in ("CON .rb", "nul.txt", "bad\x00.txt", "bad\x1f.txt", "bad\x7f.txt"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                package_plugin.validate_members({name: b"x"})
+
+    def test_manifest_rejects_loader_children_and_bare_plugin_root(self) -> None:
+        roots = {package_plugin.LOADER, package_plugin.PLUGIN_ID}
+        for name in (f"{package_plugin.LOADER}/child.rb", package_plugin.PLUGIN_ID):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                package_plugin.validate_members({name: b"x"}, allowed_roots=roots)
+        package_plugin.validate_members({
+            package_plugin.LOADER: b"x",
+            f"{package_plugin.PLUGIN_ID}/main.rb": b"x",
+        }, allowed_roots=roots)
+
     def test_payload_collects_uppercase_asset_extensions_and_tool_catalog(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -137,6 +152,44 @@ class PackagingTests(unittest.TestCase):
         self.assertEqual(flags[:2], ["--cfg", "feature=local"])
         self.assertEqual(flags[2], "--remap-path-prefix")
         self.assertTrue(flags[3].endswith("crate with spaces=."))
+
+    def test_worker_treats_blank_home_variables_as_unset(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            crate = Path(directory) / "crate"
+            _, options = package_plugin._cargo_build_environment(crate, {
+                "HOME": directory,
+                "CARGO_HOME": "",
+                "RUSTUP_HOME": "   ",
+            })
+        self.assertEqual(options[0], "--config")
+        remaps = json.loads(options[1].split("=", 1)[1])[1::2]
+        self.assertFalse(any(value in {".=CARGO_HOME", ".=RUSTUP_HOME"} for value in remaps))
+        self.assertTrue(any(value.endswith(".cargo=CARGO_HOME") for value in remaps))
+        self.assertTrue(any(value.endswith(".rustup=RUSTUP_HOME") for value in remaps))
+
+    def test_worker_preserves_existing_target_rustflags_from_config(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            crate = Path(directory) / "crate"
+            config = crate / ".cargo" / "config.toml"
+            config.parent.mkdir(parents=True)
+            config.write_text(
+                f'[target.{package_plugin.TARGET}]\nrustflags = ["-C", "debug-assertions=off"]\n',
+                encoding="utf-8",
+            )
+            environment, options = package_plugin._cargo_build_environment(crate, {})
+        self.assertEqual(environment, {})
+        self.assertEqual(options[0], "--config")
+        combined = json.loads(options[1].split("=", 1)[1])
+        self.assertEqual(combined[:2], ["-C", "debug-assertions=off"])
+        self.assertIn("--remap-path-prefix", combined)
+
+    def test_worker_keeps_existing_cargo_build_rustflags(self) -> None:
+        environment, options = package_plugin._cargo_build_environment(
+            SCRIPT_DIR, {"CARGO_BUILD_RUSTFLAGS": "-C opt-level=2"}
+        )
+        self.assertEqual(options, [])
+        self.assertEqual(environment["CARGO_ENCODED_RUSTFLAGS"].split("\x1f")[:2], ["-C", "opt-level=2"])
+        self.assertNotIn("CARGO_BUILD_RUSTFLAGS", environment)
 
     def test_worker_remap_config_covers_windows_and_relative_separators(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

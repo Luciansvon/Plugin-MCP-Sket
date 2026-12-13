@@ -881,6 +881,7 @@
         mode: mode,
         paused: userPaused,
         spinning: !!raf,
+        reduced: reduced,
         yaw: yaw,
         pitch: pitch,
         boardDepthMm: boardDepthMm,

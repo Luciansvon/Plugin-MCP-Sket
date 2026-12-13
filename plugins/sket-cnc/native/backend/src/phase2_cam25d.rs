@@ -1,7 +1,7 @@
 use crate::geom2d::{bbox_2d, dist, ensure_ccw, fit_circle, offset_polygon, signed_area};
 use crate::model::{
-    MaterialPreset, Ops25dConfig, PlacedPart, SafetyCheck, SheetPlacement, ToolLibraryResult,
-    ToolSpec, ToolpathPass, ToolpathSegment,
+    MaterialPreset, Ops25dConfig, PlacedPart, PocketFeature, SafetyCheck, SheetPlacement,
+    ToolLibraryResult, ToolSpec, ToolpathPass, ToolpathSegment,
 };
 use std::f64::consts::TAU;
 
@@ -24,6 +24,7 @@ pub fn default_tools() -> Vec<ToolSpec> {
             flute_length_mm: 15.0,
             cut_direction: "upcut".to_string(),
             tip_radius_mm: 0.0,
+            upcut_length_mm: None,
         },
         ToolSpec {
             id: "endmill_6".to_string(),
@@ -42,6 +43,7 @@ pub fn default_tools() -> Vec<ToolSpec> {
             flute_length_mm: 22.0,
             cut_direction: "upcut".to_string(),
             tip_radius_mm: 0.0,
+            upcut_length_mm: None,
         },
         ToolSpec {
             id: "endmill_8".to_string(),
@@ -60,6 +62,7 @@ pub fn default_tools() -> Vec<ToolSpec> {
             flute_length_mm: 28.0,
             cut_direction: "upcut".to_string(),
             tip_radius_mm: 0.0,
+            upcut_length_mm: None,
         },
         ToolSpec {
             id: "comp_6".to_string(),
@@ -69,7 +72,7 @@ pub fn default_tools() -> Vec<ToolSpec> {
             diameter_mm: 6.0,
             flutes: 2,
             v_angle_deg: 0.0,
-            pass_depth_mm: 3.5,
+            pass_depth_mm: 6.0,
             stepover_pct: 45.0,
             feed_rate_mm_min: 1300.0,
             plunge_rate_mm_min: 400.0,
@@ -78,6 +81,7 @@ pub fn default_tools() -> Vec<ToolSpec> {
             flute_length_mm: 22.0,
             cut_direction: "compression".to_string(),
             tip_radius_mm: 0.0,
+            upcut_length_mm: Some(5.5),
         },
         ToolSpec {
             id: "comp_8".to_string(),
@@ -87,7 +91,7 @@ pub fn default_tools() -> Vec<ToolSpec> {
             diameter_mm: 8.0,
             flutes: 2,
             v_angle_deg: 0.0,
-            pass_depth_mm: 4.5,
+            pass_depth_mm: 8.0,
             stepover_pct: 45.0,
             feed_rate_mm_min: 1500.0,
             plunge_rate_mm_min: 450.0,
@@ -96,6 +100,7 @@ pub fn default_tools() -> Vec<ToolSpec> {
             flute_length_mm: 28.0,
             cut_direction: "compression".to_string(),
             tip_radius_mm: 0.0,
+            upcut_length_mm: Some(7.0),
         },
         ToolSpec {
             id: "downcut_6".to_string(),
@@ -114,6 +119,7 @@ pub fn default_tools() -> Vec<ToolSpec> {
             flute_length_mm: 22.0,
             cut_direction: "downcut".to_string(),
             tip_radius_mm: 0.0,
+            upcut_length_mm: None,
         },
         ToolSpec {
             id: "drill_5".to_string(),
@@ -132,6 +138,7 @@ pub fn default_tools() -> Vec<ToolSpec> {
             flute_length_mm: 30.0,
             cut_direction: "upcut".to_string(),
             tip_radius_mm: 0.0,
+            upcut_length_mm: None,
         },
         ToolSpec {
             id: "drill_8".to_string(),
@@ -150,6 +157,7 @@ pub fn default_tools() -> Vec<ToolSpec> {
             flute_length_mm: 35.0,
             cut_direction: "upcut".to_string(),
             tip_radius_mm: 0.0,
+            upcut_length_mm: None,
         },
         ToolSpec {
             id: "forstner_15".to_string(),
@@ -168,6 +176,7 @@ pub fn default_tools() -> Vec<ToolSpec> {
             flute_length_mm: 18.0,
             cut_direction: "straight".to_string(),
             tip_radius_mm: 0.0,
+            upcut_length_mm: None,
         },
         ToolSpec {
             id: "forstner_35".to_string(),
@@ -186,6 +195,7 @@ pub fn default_tools() -> Vec<ToolSpec> {
             flute_length_mm: 16.0,
             cut_direction: "straight".to_string(),
             tip_radius_mm: 0.0,
+            upcut_length_mm: None,
         },
         ToolSpec {
             id: "ball_6".to_string(),
@@ -204,6 +214,7 @@ pub fn default_tools() -> Vec<ToolSpec> {
             flute_length_mm: 22.0,
             cut_direction: "upcut".to_string(),
             tip_radius_mm: 3.0,
+            upcut_length_mm: None,
         },
         ToolSpec {
             id: "taper_ball_r1".to_string(),
@@ -222,6 +233,7 @@ pub fn default_tools() -> Vec<ToolSpec> {
             flute_length_mm: 30.0,
             cut_direction: "upcut".to_string(),
             tip_radius_mm: 1.0,
+            upcut_length_mm: None,
         },
         ToolSpec {
             id: "vbit_90_12".to_string(),
@@ -240,6 +252,7 @@ pub fn default_tools() -> Vec<ToolSpec> {
             flute_length_mm: 12.0,
             cut_direction: "straight".to_string(),
             tip_radius_mm: 0.0,
+            upcut_length_mm: None,
         },
         ToolSpec {
             id: "vbit_60_12".to_string(),
@@ -258,6 +271,7 @@ pub fn default_tools() -> Vec<ToolSpec> {
             flute_length_mm: 14.0,
             cut_direction: "straight".to_string(),
             tip_radius_mm: 0.0,
+            upcut_length_mm: None,
         },
         ToolSpec {
             id: "surfacing_25".to_string(),
@@ -276,6 +290,7 @@ pub fn default_tools() -> Vec<ToolSpec> {
             flute_length_mm: 10.0,
             cut_direction: "straight".to_string(),
             tip_radius_mm: 0.0,
+            upcut_length_mm: None,
         },
         ToolSpec {
             id: "roundover_r3".to_string(),
@@ -294,6 +309,7 @@ pub fn default_tools() -> Vec<ToolSpec> {
             flute_length_mm: 12.0,
             cut_direction: "straight".to_string(),
             tip_radius_mm: 3.0,
+            upcut_length_mm: None,
         },
         ToolSpec {
             id: "keyhole_10".to_string(),
@@ -312,6 +328,7 @@ pub fn default_tools() -> Vec<ToolSpec> {
             flute_length_mm: 14.0,
             cut_direction: "straight".to_string(),
             tip_radius_mm: 0.0,
+            upcut_length_mm: None,
         },
     ]
 }
@@ -368,9 +385,43 @@ fn compression_hpl_entry(tool: &ToolSpec, material: &str) -> Option<f64> {
     if material != "plywood_hpl" || tool.tool_type != "compression" {
         return None;
     }
+    if let Some(upcut) = tool.upcut_length_mm {
+        if upcut.is_finite() && upcut > 0.0 {
+            return Some(upcut);
+        }
+    }
     match tool.id.as_str() {
-        "comp_6" => Some(6.0),
-        "comp_8" => Some(8.0),
+        "comp_4" => Some(4.0),
+        "comp_6" | "comp_6_lr" => Some(5.5),
+        "comp_8" => Some(7.0),
+        "comp_10" => Some(8.0),
+        "comp_12" => Some(9.0),
+        _ => None,
+    }
+}
+
+pub fn max_drill_forstner_rpm(tool_type: &str, diameter_mm: f64) -> Option<u32> {
+    if !diameter_mm.is_finite() || diameter_mm <= 0.0 {
+        return None;
+    }
+    match tool_type {
+        "drill" => {
+            // Keep cutting edge surface speed within <= 1.68 m/s and safe small-bit ceiling.
+            let vc_limit = (1.68 * 60_000.0) / (std::f64::consts::PI * diameter_mm);
+            let dia_limit = if diameter_mm >= 7.5 {
+                3800.0
+            } else if diameter_mm >= 4.5 {
+                4500.0
+            } else {
+                5500.0
+            };
+            Some(vc_limit.min(dia_limit).floor().clamp(1000.0, 5500.0) as u32)
+        }
+        "forstner" => {
+            // Forstner cutters burn or throw aggressively above Vc ~2.20 m/s.
+            let vc_limit = (2.20 * 60_000.0) / (std::f64::consts::PI * diameter_mm);
+            Some(vc_limit.floor().clamp(1000.0, 2400.0) as u32)
+        }
         _ => None,
     }
 }
@@ -445,14 +496,22 @@ pub fn effective_tool(tools: &[ToolSpec], tool_id: &str, material_id: &str) -> T
         .iter()
         .find(|m| m.id == material_id)
         .unwrap_or(&mats[0]);
-    let pass_depth_mm = base.pass_depth_mm * mat.pass_depth_multiplier;
-    // Existing SketchUp models can carry the old factory RPM values.
-    let ceiling = match (base.tool_type.as_str(), base.id.as_str()) {
-        ("drill", "drill_5") => 4500,
-        ("drill", "drill_8") => 3800,
-        ("forstner", "forstner_15") => 2400,
-        ("forstner", "forstner_35") => 1200,
-        _ => base.spindle_rpm,
+    let mut pass_depth_mm = base.pass_depth_mm * mat.pass_depth_multiplier;
+    if let Some(entry) = compression_hpl_entry(&base, material_id) {
+        // On HPL, keep the first pass deep enough to clear the up-cut zone,
+        // without ever exceeding the user's configured pass_depth_mm limit.
+        if base.pass_depth_mm + 1e-6 >= entry {
+            pass_depth_mm = pass_depth_mm.max(entry).min(base.pass_depth_mm);
+        }
+    }
+    // Enforce type + diameter RPM ceiling regardless of tool ID.
+    let ceiling = max_drill_forstner_rpm(&base.tool_type, base.diameter_mm).unwrap_or(base.spindle_rpm);
+    let spindle_rpm = if base.spindle_rpm == 0 {
+        0
+    } else {
+        ((base.spindle_rpm.min(ceiling) as f64) * mat.rpm_multiplier)
+            .round()
+            .max(1000.0) as u32
     };
     ToolSpec {
         pass_depth_mm,
@@ -460,9 +519,7 @@ pub fn effective_tool(tools: &[ToolSpec], tool_id: &str, material_id: &str) -> T
             .clamp(1.0, crate::model::MAX_CUT_FEED_MM_MIN),
         plunge_rate_mm_min: (base.plunge_rate_mm_min * mat.feed_multiplier)
             .clamp(1.0, crate::model::MAX_PLUNGE_FEED_MM_MIN),
-        spindle_rpm: ((base.spindle_rpm.min(ceiling) as f64) * mat.rpm_multiplier)
-            .round()
-            .max(0.0) as u32,
+        spindle_rpm,
         ..base
     }
 }
@@ -495,6 +552,80 @@ pub fn z_passes(total_depth: f64, pass_depth: f64) -> Vec<f64> {
         .collect()
 }
 
+fn ray_hits_other_edge(origin: [f64; 2], dir: [f64; 2], poly: &[[f64; 2]], skip_edge: usize) -> bool {
+    let n = poly.len();
+    for j in 0..n {
+        if j == skip_edge {
+            continue;
+        }
+        let a = poly[j];
+        let b = poly[(j + 1) % n];
+        let ex = b[0] - a[0];
+        let ey = b[1] - a[1];
+        let det = dir[0] * (-ey) - dir[1] * (-ex);
+        if det.abs() <= 1e-10 {
+            continue;
+        }
+        let rx = a[0] - origin[0];
+        let ry = a[1] - origin[1];
+        let t = (rx * (-ey) - ry * (-ex)) / det;
+        let u = (dir[0] * ry - dir[1] * rx) / det;
+        if t > 1e-4 && (-1e-6..=1.000001).contains(&u) {
+            return true;
+        }
+    }
+    false
+}
+
+fn tab_pocket_penalty(
+    l: [f64; 2],
+    h: [f64; 2],
+    tool_radius: f64,
+    stock_thickness_mm: f64,
+    tab_h: f64,
+    pockets: &[PocketFeature],
+) -> Option<u8> {
+    if pockets.is_empty() {
+        return Some(0);
+    }
+    let margin = tool_radius + 0.5;
+    let mut touches_any = false;
+    for k in 0..=4 {
+        let t = k as f64 / 4.0;
+        let pt = [l[0] + t * (h[0] - l[0]), l[1] + t * (h[1] - l[1])];
+        let mut top_removed = 0.0f64;
+        let mut bot_removed = 0.0f64;
+        for pk in pockets {
+            if pk.points.len() < 3 {
+                continue;
+            }
+            let near_pk = point_in_polygon(pt, &pk.points)
+                || (0..pk.points.len()).any(|idx| {
+                    point_segment_distance(
+                        pt,
+                        pk.points[idx],
+                        pk.points[(idx + 1) % pk.points.len()],
+                    ) <= margin
+                });
+            if near_pk {
+                touches_any = true;
+                if pk.side == "bottom" {
+                    bot_removed = bot_removed.max(pk.depth_mm);
+                } else {
+                    top_removed = top_removed.max(pk.depth_mm);
+                }
+            }
+        }
+        if bot_removed > 0.05 {
+            return None;
+        }
+        if stock_thickness_mm - top_removed < tab_h - 1e-6 {
+            return None;
+        }
+    }
+    Some(if touches_any { 1 } else { 0 })
+}
+
 pub fn build_profile_segments(
     closed_poly: &[[f64; 2]],
     total_depth: f64,
@@ -505,6 +636,35 @@ pub fn build_profile_segments(
     tab_width: f64,
     tab_height: f64,
     overcut_mm: f64,
+) -> Vec<ToolpathSegment> {
+    build_profile_segments_with_pockets(
+        closed_poly,
+        total_depth,
+        total_depth,
+        tool,
+        safe_z,
+        ramp_len,
+        tab_count,
+        tab_width,
+        tab_height,
+        overcut_mm,
+        &[],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_profile_segments_with_pockets(
+    closed_poly: &[[f64; 2]],
+    total_depth: f64,
+    stock_thickness_mm: f64,
+    tool: &ToolSpec,
+    safe_z: f64,
+    ramp_len: f64,
+    tab_count: usize,
+    tab_width: f64,
+    tab_height: f64,
+    overcut_mm: f64,
+    pockets: &[PocketFeature],
 ) -> Vec<ToolpathSegment> {
     if closed_poly.len() < 3
         || !valid_cutting_tool(tool)
@@ -586,6 +746,12 @@ pub fn build_profile_segments(
         // Keep the entire compensated bridge on one straight edge, away
         // from corners and previously reserved intervals.
         let guard = tool.diameter_mm * 0.5;
+        let opposite_guard = tool.diameter_mm + 0.5;
+        let area_sign = if signed_area(closed_poly) >= 0.0 {
+            1.0
+        } else {
+            -1.0
+        };
         let gentle = |i: usize| {
             let a = closed_poly[(i + n - 1) % n];
             let b = closed_poly[i];
@@ -599,7 +765,7 @@ pub fn build_profile_segments(
         }
         for k in 0..count {
             let target = (k as f64 + 0.5) * step;
-            let mut candidates = Vec::new();
+            let mut candidates: Vec<(u8, usize, f64)> = Vec::new();
             for (i, &length) in edge_lens.iter().enumerate() {
                 let lo = edge_start_s[i]
                     + (if length < gap + 2. * guard && gentle(i) {
@@ -618,21 +784,57 @@ pub fn build_profile_segments(
                 if hi < lo {
                     continue;
                 }
-                for c in [target.clamp(lo, hi), (lo + hi) * 0.5, lo, hi] {
-                    if raw
-                        .iter()
-                        .all(|(a, b)| c + gap * 0.5 + guard <= *a || c - gap * 0.5 - guard >= *b)
-                    {
-                        candidates.push((i, c));
-                    }
-                }
-            }
-            candidates.sort_by(|a, b| (a.1 - target).abs().total_cmp(&(b.1 - target).abs()));
-            let Some((_, c)) = candidates.into_iter().take(16).find(|&(i, c)| {
                 let a = closed_poly[i];
                 let b = closed_poly[(i + 1) % n];
+                let out_i = [
+                    (b[1] - a[1]) / length * area_sign,
+                    -(b[0] - a[0]) / length * area_sign,
+                ];
                 let along = |s: f64| {
-                    let t = (s - edge_start_s[i]) / edge_lens[i];
+                    let t = (s - edge_start_s[i]) / length;
+                    [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]
+                };
+                for c in [target.clamp(lo, hi), (lo + hi) * 0.5, lo, hi] {
+                    if !raw
+                        .iter()
+                        .all(|(ra, rb)| c + gap * 0.5 + guard <= *ra || c - gap * 0.5 - guard >= *rb)
+                    {
+                        continue;
+                    }
+                    let l = along(c - gap * 0.5);
+                    let h = along(c + gap * 0.5);
+                    let Some(pocket_pen) = tab_pocket_penalty(
+                        l,
+                        h,
+                        guard,
+                        stock_thickness_mm,
+                        tab_h,
+                        pockets,
+                    ) else {
+                        continue;
+                    };
+                    let mid = [(l[0] + h[0]) * 0.5, (l[1] + h[1]) * 0.5];
+                    let in_concavity = ray_hits_other_edge(mid, out_i, closed_poly, i)
+                        || ray_hits_other_edge(l, out_i, closed_poly, i)
+                        || ray_hits_other_edge(h, out_i, closed_poly, i);
+                    let penalty = pocket_pen + if in_concavity { 2 } else { 0 };
+                    candidates.push((penalty, i, c));
+                }
+            }
+            candidates.sort_by(|a, b| {
+                a.0.cmp(&b.0)
+                    .then_with(|| (a.2 - target).abs().total_cmp(&(b.2 - target).abs()))
+            });
+            let Some((_, _, c)) = candidates.into_iter().take(64).find(|&(_, i, c)| {
+                let a = closed_poly[i];
+                let b = closed_poly[(i + 1) % n];
+                let len_i = edge_lens[i];
+                let out_i = [
+                    (b[1] - a[1]) / len_i * area_sign,
+                    -(b[0] - a[0]) / len_i * area_sign,
+                ];
+                let along = |s: f64| {
+                    let t = (s - edge_start_s[i]) / len_i;
                     [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]
                 };
                 let l = along(c - gap * 0.5);
@@ -666,11 +868,14 @@ pub fn build_profile_segments(
                     }
                     let u = closed_poly[j];
                     let v = closed_poly[(j + 1) % n];
+                    let in_front = (u[0] - l[0]) * out_i[0] + (u[1] - l[1]) * out_i[1] > 1e-4
+                        || (v[0] - l[0]) * out_i[0] + (v[1] - l[1]) * out_i[1] > 1e-4;
+                    let req = if in_front { opposite_guard } else { guard };
                     point_segment_distance(u, l, h)
                         .min(point_segment_distance(v, l, h))
                         .min(point_segment_distance(l, u, v))
                         .min(point_segment_distance(h, u, v))
-                        >= guard - 1e-7
+                        >= req - 1e-7
                 })
             }) else {
                 return Vec::new();
@@ -1065,6 +1270,167 @@ fn pocket_raster_fallback(
     out
 }
 
+/// An open pocket shares one or more edges with the stock boundary. Move those
+/// edges outwards so the cutter finishes the corner radius instead of leaving
+/// a rounded sliver on the open side. Closed walls stay on the design contour.
+#[cfg(test)]
+fn extend_open_pocket_edges(poly: &[[f64; 2]], outline: &[[f64; 2]], margin: f64) -> Vec<[f64; 2]> {
+    let ccw = ensure_ccw(poly);
+    let n = ccw.len();
+    if n < 3 || !margin.is_finite() || margin <= 0.0 {
+        return ccw;
+    }
+    extend_open_pocket_edges_with_bounds(&ccw, outline, margin, None)
+}
+
+fn extend_open_pocket_edges_bounded(
+    poly: &[[f64; 2]],
+    outline: &[[f64; 2]],
+    desired_margin: f64,
+    tool_radius: f64,
+    sheet: &SheetPlacement,
+    piece_idx: usize,
+) -> Vec<[f64; 2]> {
+    let ccw = ensure_ccw(poly);
+    let n = ccw.len();
+    if n < 3 || !desired_margin.is_finite() || desired_margin <= 0.0 {
+        return ccw;
+    }
+    extend_open_pocket_edges_with_bounds(&ccw, outline, desired_margin, Some((sheet, piece_idx, tool_radius)))
+}
+
+fn extend_open_pocket_edges_with_bounds(
+    ccw: &[[f64; 2]],
+    outline: &[[f64; 2]],
+    desired_margin: f64,
+    bounds: Option<(&SheetPlacement, usize, f64)>,
+) -> Vec<[f64; 2]> {
+    let n = ccw.len();
+    let mut shifts = vec![[0.0, 0.0]; n];
+    for i in 0..n {
+        let a = ccw[i];
+        let b = ccw[(i + 1) % n];
+        let shared = outline.iter().zip(outline.iter().cycle().skip(1)).any(|(&u, &v)| {
+            point_segment_distance(a, u, v) <= 1e-6 && point_segment_distance(b, u, v) <= 1e-6
+        });
+        if !shared {
+            continue;
+        }
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        let len = dx.hypot(dy);
+        if len <= 1e-9 {
+            continue;
+        }
+        let out_n = [dy / len, -dx / len];
+        let t_dir = [dx / len, dy / len];
+        let mut edge_margin = desired_margin;
+        if let Some((sheet, piece_idx, tool_radius)) = bounds {
+            let mut sheet_clear = desired_margin;
+            for p in [a, b] {
+                if out_n[0] < -1e-6 {
+                    sheet_clear = sheet_clear.min((p[0] / -out_n[0]).max(0.0));
+                } else if out_n[0] > 1e-6 {
+                    sheet_clear = sheet_clear.min(((sheet.width_mm - p[0]) / out_n[0]).max(0.0));
+                }
+                if out_n[1] < -1e-6 {
+                    sheet_clear = sheet_clear.min((p[1] / -out_n[1]).max(0.0));
+                } else if out_n[1] > 1e-6 {
+                    sheet_clear = sheet_clear.min(((sheet.length_mm - p[1]) / out_n[1]).max(0.0));
+                }
+            }
+            let mut neighbor_clear = desired_margin;
+            for (oi, other) in sheet.pieces.iter().enumerate() {
+                if oi == piece_idx {
+                    continue;
+                }
+                let ox0 = other.x_mm;
+                let ox1 = other.x_mm + other.width_mm;
+                let oy0 = other.y_mm;
+                let oy1 = other.y_mm + other.height_mm;
+                let mut t_min = f64::INFINITY;
+                let mut t_max = f64::NEG_INFINITY;
+                let mut n_min = f64::INFINITY;
+                let mut n_max = f64::NEG_INFINITY;
+                for c in [[ox0, oy0], [ox1, oy0], [ox1, oy1], [ox0, oy1]] {
+                    let rx = c[0] - a[0];
+                    let ry = c[1] - a[1];
+                    let tp = rx * t_dir[0] + ry * t_dir[1];
+                    let np = rx * out_n[0] + ry * out_n[1];
+                    t_min = t_min.min(tp);
+                    t_max = t_max.max(tp);
+                    n_min = n_min.min(np);
+                    n_max = n_max.max(np);
+                }
+                if t_max >= -(tool_radius + 0.1)
+                    && t_min <= len + tool_radius + 0.1
+                    && n_max > 1e-6
+                {
+                    neighbor_clear = neighbor_clear.min((n_min - 0.1).max(0.0));
+                }
+            }
+            edge_margin = edge_margin.min(sheet_clear).min(neighbor_clear).max(0.0);
+        }
+        if edge_margin <= 1e-6 {
+            continue;
+        }
+        let out = [out_n[0] * edge_margin, out_n[1] * edge_margin];
+        shifts[i][0] += out[0];
+        shifts[i][1] += out[1];
+        let j = (i + 1) % n;
+        shifts[j][0] += out[0];
+        shifts[j][1] += out[1];
+    }
+    ccw.iter()
+        .zip(shifts)
+        .map(|(&p, s)| [p[0] + s[0], p[1] + s[1]])
+        .collect()
+}
+
+/// Sample cells that a cutter centre can actually occupy inside the pocket and
+/// verify each is swept. A pocket can be geometrically valid yet leave an
+/// unreachable island when the tool never traverses part of its interior.
+fn pocket_has_unreachable_interior(
+    poly: &[[f64; 2]],
+    tool: &ToolSpec,
+    segs: &[ToolpathSegment],
+) -> bool {
+    let radius = tool.diameter_mm * 0.5;
+    let step = tool.diameter_mm * (tool.stepover_pct / 100.0).min(0.9);
+    let reach = step + radius + 0.25;
+    let (lo, hi) = bbox_2d(poly);
+    let width = hi[0] - lo[0];
+    let height = hi[1] - lo[1];
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return false;
+    }
+    let nx = (((width / 2.0).ceil() as usize).clamp(2, 17)).max(2);
+    let ny = (((height / 2.0).ceil() as usize).clamp(2, 17)).max(2);
+    let inset = radius + 0.1;
+    let cut: Vec<[[f64; 2]; 2]> = segs
+        .iter()
+        .filter(|s| s.move_kind == "cut" && (s.from[2] - s.to[2]).abs() < 1e-9)
+        .map(|s| [[s.from[0], s.from[1]], [s.to[0], s.to[1]]])
+        .collect();
+    if cut.is_empty() {
+        return false;
+    }
+    for iy in 0..ny {
+        let y = lo[1] + height * iy as f64 / (ny - 1) as f64;
+        for ix in 0..nx {
+            let x = lo[0] + width * ix as f64 / (nx - 1) as f64;
+            let p = [x, y];
+            if !cutter_fits_at(p, inset * 2.0, poly) {
+                continue;
+            }
+            if !cut.iter().any(|[a, b]| point_segment_distance(p, *a, *b) <= reach) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub fn build_drill_segments(
     center: [f64; 2],
     hole_dia: f64,
@@ -1129,7 +1495,7 @@ pub fn build_drill_segments(
             feed_mm_min: 3000.0,
         });
     } else if mode == "helical"
-        && clearance > 0.025
+        && clearance >= 0.3 - 1e-6
         && matches!(
             tool.tool_type.as_str(),
             "end_mill" | "down_cut" | "compression"
@@ -1145,10 +1511,11 @@ pub fn build_drill_segments(
         if !step.is_finite() || step <= 0.0 {
             return Vec::new();
         }
-        let steps =
-            ((std::f64::consts::PI / (1.0 - 0.009 / clearance).clamp(-1., 1.).acos()).ceil()
-                as usize)
-                .max(32);
+        let min_steps = if clearance < 1.0 { 16 } else { 32 };
+        let steps = ((std::f64::consts::PI
+            / (1.0 - 0.009 / clearance).clamp(-1., 1.).acos())
+        .ceil() as usize)
+            .clamp(min_steps, 256);
         let turns = ((clearance - entry) / step).ceil() as usize;
         let pitch = (2.0
             * entry
@@ -1159,7 +1526,7 @@ pub fn build_drill_segments(
         let levels = z_passes(depth_mm, pitch);
         if levels.is_empty()
             || turns
-                .saturating_add(2)
+                .saturating_add(3)
                 .saturating_mul(steps)
                 .saturating_mul(levels.len())
                 > 240_000
@@ -1190,6 +1557,22 @@ pub fn build_drill_segments(
             let ramp_feed = tool
                 .feed_rate_mm_min
                 .min(tool.plunge_rate_mm_min * length.hypot(dz) / dz);
+            // A flat full turn at the entry radius leaves a level floor; the
+            // expanding spiral alone would leave a cone in the centre.
+            if turns >= 1 {
+                for i in 1..=steps {
+                    let angle = TAU * i as f64 / steps as f64;
+                    push(
+                        [
+                            center[0] + entry * angle.cos(),
+                            center[1] + entry * angle.sin(),
+                            target,
+                        ],
+                        "cut",
+                        tool.feed_rate_mm_min,
+                    );
+                }
+            }
             for i in 1..=(turns + 2) * steps {
                 let fraction =
                     (i as f64 / steps as f64 - 1.).clamp(0., turns as f64) / turns.max(1) as f64;
@@ -1325,7 +1708,7 @@ pub fn generate_25d_for_sheet(
     let mut inside_passes = Vec::new();
     let mut outside_passes = Vec::new();
 
-    for piece in &sheet.pieces {
+    for (piece_idx, piece) in sheet.pieces.iter().enumerate() {
         let cut_depth = piece.thickness_mm + ops.overcut_mm.max(0.0);
         if !piece.thickness_mm.is_finite()
             || piece.thickness_mm <= 0.0
@@ -1368,7 +1751,7 @@ pub fn generate_25d_for_sheet(
             }
             let (use_tool, drill_mode) = if let Some(exact) = &exact_drill {
                 (exact, "peck")
-            } else if tool.diameter_mm + 0.05 < dr.diameter_mm
+            } else if dr.diameter_mm + 1e-6 >= tool.diameter_mm + 0.6
                 && matches!(
                     tool.tool_type.as_str(),
                     "end_mill" | "down_cut" | "compression"
@@ -1467,13 +1850,52 @@ pub fn generate_25d_for_sheet(
                 });
                 continue;
             }
+            let pk_depth = pk.depth_mm.min(piece.thickness_mm);
+            if hpl_entry.is_some_and(|entry| pk_depth < entry) {
+                safety.push(SafetyCheck {
+                    level: "error".to_string(),
+                    code: "compression_entry_too_shallow".to_string(),
+                    message: format!(
+                        "Pilih mata pisau lain untuk kantong {} pada {}: kedalaman {:.1} mm lebih dangkal dari zona kompresi.",
+                        p_idx + 1,
+                        piece.name,
+                        pk_depth
+                    ),
+                });
+                continue;
+            }
+            let pk_points = if matches!(pk.kind.as_str(), "rabbet" | "open" | "slot") {
+                extend_open_pocket_edges_bounded(
+                    &pk.points,
+                    &piece.outline,
+                    tool.diameter_mm * 0.5 + 0.5,
+                    tool.diameter_mm * 0.5,
+                    sheet,
+                    piece_idx,
+                )
+            } else {
+                pk.points.clone()
+            };
             let segs = build_pocket_segments(
-                &pk.points,
-                pk.depth_mm.min(piece.thickness_mm),
+                &pk_points,
+                pk_depth,
                 &tool,
                 &ops.pocket_strategy,
                 ops.safe_z_mm,
             );
+            if !segs.is_empty() && pocket_has_unreachable_interior(&pk_points, &tool, &segs) {
+                safety.push(SafetyCheck {
+                    level: "error".into(),
+                    code: "pocket_partial_unreachable".into(),
+                    message: format!(
+                        "Kantong {} pada {} memiliki area dalam yang tidak dapat dijangkau pisau Ø{:.1} mm. Pisau lebih kecil diperlukan.",
+                        p_idx + 1,
+                        piece.name,
+                        tool.diameter_mm
+                    ),
+                });
+                continue;
+            }
             if !segs.is_empty() {
                 if segs.len() > remaining {
                     safety.push(SafetyCheck {
@@ -1515,7 +1937,7 @@ pub fn generate_25d_for_sheet(
                 let option = options.into_iter().take(5).find(|t| {
                     let test = effective_tool(tools, &t.id, material);
                     !build_pocket_segments(
-                        &pk.points,
+                        &pk_points,
                         pk.depth_mm,
                         &test,
                         &ops.pocket_strategy,
@@ -1552,6 +1974,17 @@ pub fn generate_25d_for_sheet(
         // Drill through-holes once, before flipping the intact sheet.
         if side == "top" {
             for (h_idx, hole) in piece.through_holes.iter().enumerate() {
+                if hpl_entry.is_some_and(|entry| cut_depth < entry) {
+                    safety.push(SafetyCheck {
+                        level: "error".to_string(),
+                        code: "compression_entry_too_shallow".to_string(),
+                        message: format!(
+                            "Pilih mata pisau lain untuk lubang tembus pada {}: papan terlalu tipis untuk zona kompresi.",
+                            piece.name
+                        ),
+                    });
+                    continue;
+                }
                 if let Some(c) = fit_circle(hole) {
                     if c.radius_mm * 2.0 < tool.diameter_mm {
                         review
@@ -1664,9 +2097,10 @@ pub fn generate_25d_for_sheet(
                     .copied()
                     .unwrap_or(ops.tab_count);
                 let profile = |tabs| {
-                    build_profile_segments(
+                    build_profile_segments_with_pockets(
                         &prof_poly,
                         cut_depth,
+                        piece.thickness_mm,
                         &tool,
                         ops.safe_z_mm,
                         ramp_length,
@@ -1674,6 +2108,7 @@ pub fn generate_25d_for_sheet(
                         ops.tab_width_mm,
                         ops.tab_height_mm,
                         ops.overcut_mm,
+                        &piece.pockets,
                     )
                 };
                 let segs = profile(count);
@@ -1790,10 +2225,45 @@ mod tool_library_tests {
 
     #[test]
     fn plywood_hpl_keeps_user_pass_limit_unchanged() {
-        let tools = default_tools();
+        let mut tools = default_tools();
         for (id, configured) in [("comp_6", 3.5), ("comp_8", 4.5)] {
+            tools
+                .iter_mut()
+                .find(|t| t.id == id)
+                .unwrap()
+                .pass_depth_mm = configured;
             let tool = super::effective_tool(&tools, id, "plywood_hpl");
             assert!((tool.pass_depth_mm - configured * 0.8).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn compression_defaults_and_catalog_succeed_on_plywood_hpl() {
+        let defaults = default_tools();
+        for (id, entry) in [("comp_6", 5.5), ("comp_8", 7.0)] {
+            let eff = super::effective_tool(&defaults, id, "plywood_hpl");
+            assert!(eff.pass_depth_mm + 1e-6 >= entry);
+            assert!(eff.pass_depth_mm <= defaults.iter().find(|t| t.id == id).unwrap().pass_depth_mm);
+        }
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../../../src/sket_cnc/tool_catalog.json")).unwrap();
+        let cat_tools: Vec<ToolSpec> = rows
+            .into_iter()
+            .filter(|r| r["tool_type"] == "compression")
+            .map(|mut r| {
+                if let Some(obj) = r.as_object_mut() {
+                    for meta in ["reference", "cam_supported", "number_is_proposal", "settings_status"] {
+                        obj.remove(meta);
+                    }
+                }
+                serde_json::from_value(r).unwrap()
+            })
+            .collect();
+        assert_eq!(cat_tools.len(), 6);
+        for t in &cat_tools {
+            let entry = super::compression_hpl_entry(t, "plywood_hpl").expect("entry known");
+            let eff = super::effective_tool(&cat_tools, &t.id, "plywood_hpl");
+            assert!(eff.pass_depth_mm + 1e-6 >= entry, "{} failed", t.id);
         }
     }
 
@@ -1879,6 +2349,30 @@ mod tool_library_tests {
         assert_eq!(p.feed_multiplier, 0.85);
         assert_eq!(p.pass_depth_multiplier, 0.8);
         assert_eq!(p.rpm_multiplier, 1.0);
+    }
+
+    #[test]
+    fn custom_forstner_and_acrylic_rpm_floor_stay_safe() {
+        let mut f26 = default_tools()
+            .into_iter()
+            .find(|t| t.id == "forstner_15")
+            .unwrap();
+        f26.id = "custom_forstner_26".into();
+        f26.number = 51;
+        f26.diameter_mm = 26.0;
+        f26.spindle_rpm = 18000;
+        assert!(crate::validation::validate_tools(&[f26.clone()]).is_err());
+
+        let eff26 = super::effective_tool(&[f26], "custom_forstner_26", "softwood");
+        assert!(eff26.spindle_rpm <= 1800, "custom forstner_26 RPM={}", eff26.spindle_rpm);
+
+        let tools = default_tools();
+        let eff35_acrylic = super::effective_tool(&tools, "forstner_35", "acrylic");
+        assert!(
+            eff35_acrylic.spindle_rpm >= 1000 && eff35_acrylic.spindle_rpm <= 1200,
+            "acrylic RPM floor violated: {}",
+            eff35_acrylic.spindle_rpm
+        );
     }
 }
 
@@ -2068,6 +2562,50 @@ mod tab_tests {
     }
 
     #[test]
+    fn open_pocket_edge_extends_past_stock_boundary() {
+        let outline = [[0., 0.], [100., 0.], [100., 60.], [0., 60.]];
+        let floor = [[20., 0.], [80., 0.], [80., 40.], [20., 40.]];
+        let extended = extend_open_pocket_edges(&floor, &outline, 3.5);
+        assert!(
+            extended.iter().filter(|p| (p[1] + 3.5).abs() < 1e-9).count() == 2,
+            "open edge was not extended: {extended:?}"
+        );
+        assert!(extended.iter().all(|p| p[1] <= 40.0 + 1e-9));
+    }
+
+    #[test]
+    fn pocket_reachability_accepts_full_c_pocket_and_flags_partial_coverage() {
+        let t = tool();
+        let c_pocket = vec![
+            [0., 0.],
+            [200., 0.],
+            [200., 30.],
+            [35., 30.],
+            [35., 170.],
+            [200., 170.],
+            [200., 200.],
+            [0., 200.],
+        ];
+        let segs = build_pocket_segments(&c_pocket, 6., &t, "offset", 5.);
+        assert!(!segs.is_empty());
+        assert!(
+            !pocket_has_unreachable_interior(&c_pocket, &t, &segs),
+            "valid 30 mm C-pocket must not raise a false error"
+        );
+
+        let square = [[0., 0.], [40., 0.], [40., 40.], [0., 40.]];
+        let full = build_pocket_segments(&square, 6., &t, "offset", 5.);
+        assert!(!pocket_has_unreachable_interior(&square, &t, &full));
+        let partial = vec![ToolpathSegment {
+            from: [3., 3., -6.],
+            to: [37., 3., -6.],
+            move_kind: "cut".into(),
+            feed_mm_min: t.feed_rate_mm_min,
+        }];
+        assert!(pocket_has_unreachable_interior(&square, &t, &partial));
+    }
+
+    #[test]
     fn exact_slot_and_c_pocket_keep_the_whole_cutter_inside() {
         let t = tool();
         for poly in [
@@ -2098,6 +2636,85 @@ mod tab_tests {
             }
         }
     }
+    #[test]
+    fn helical_bore_flattens_floor_before_the_spiral_expands() {
+        let t = tool();
+        let path = build_drill_segments([0., 0.], 120., 18., &t, "helical", 3., 5.);
+        assert!(!path.is_empty());
+        assert!(path.windows(2).all(|w| w[0].to == w[1].from));
+        let entry = (120.0 - t.diameter_mm) * 0.5;
+        let entry = entry.min(t.diameter_mm * 0.375);
+        let flat = path
+            .iter()
+            .filter(|s| {
+                s.move_kind == "cut"
+                    && (s.from[2] + 18.0).abs() < 1e-9
+                    && (s.to[2] + 18.0).abs() < 1e-9
+                    && [s.from, s.to].into_iter().all(|p| {
+                        (p[0].hypot(p[1]) - entry).abs() < 1e-6
+                    })
+            })
+            .count();
+        assert!(flat >= 32, "entry radius has no flat floor lap: {flat}");
+    }
+
+    #[test]
+    fn near_size_bore_is_rejected_and_small_clearance_limits_steps() {
+        let t = tool();
+        // Ø6.06 with a Ø6 endmill leaves only 0.03 mm radial clearance:
+        // it must fail closed, not explode into thousands of Z passes.
+        assert!(build_drill_segments([0., 0.], 6.06, 18., &t, "helical", 3., 5.).is_empty());
+        let sheet = SheetPlacement {
+            sheet_index: 0,
+            width_mm: 300.0,
+            length_mm: 300.0,
+            efficiency_pct: 1.0,
+            waste_pct: 99.0,
+            pieces: vec![PlacedPart {
+                part_id: "bore".into(),
+                instance_index: 0,
+                name: "bore".into(),
+                sheet_index: 0,
+                x_mm: 0.0,
+                y_mm: 0.0,
+                width_mm: 100.0,
+                height_mm: 100.0,
+                rotated: false,
+                thickness_mm: 18.0,
+                side: "top".into(),
+                outline: vec![[0., 0.], [100., 0.], [100., 100.], [0., 100.]],
+                through_holes: vec![],
+                pockets: vec![],
+                drills: vec![drill_feature([50., 50.], 6.06, 18.)],
+                v_carve_contours: vec![],
+                surface_triangles: vec![],
+                circle_outlines: vec![],
+            }],
+        };
+        let mut safety = Vec::new();
+        let mut review = crate::model::CamReview::default();
+        let passes = generate_25d_for_sheet(
+            &sheet, "top", &default_tools(), "softwood", &Ops25dConfig::default(), false,
+            &mut safety, &mut review,
+        );
+        assert!(!passes.iter().any(|p| p.operation == "drill"));
+        assert!(safety.iter().any(|c| c.code == "drill_tool_unavailable"));
+
+        // Clearance below 1 mm uses the 16-step floor rather than 32.
+        let path = build_drill_segments([0., 0.], 7.0, 18., &t, "helical", 3., 5.);
+        assert!(!path.is_empty());
+        assert!(path.len() < 10_000, "small clearance exploded: {}", path.len());
+    }
+
+    fn drill_feature(center: [f64; 2], diameter_mm: f64, depth_mm: f64) -> crate::model::DrillFeature {
+        crate::model::DrillFeature {
+            center,
+            diameter_mm,
+            depth_mm,
+            side: "top".into(),
+        }
+    }
+
     #[test]
     fn bore_is_continuous_and_sweeps_final_floor() {
         let t = tool();
@@ -2144,5 +2761,229 @@ mod tab_tests {
                 p.len()
             );
         }
+    }
+
+    #[test]
+    fn shallow_pocket_and_through_hole_block_compression_bits_on_plywood_hpl() {
+        let mut ops = Ops25dConfig::default();
+        ops.profile_tool_id = "comp_6".into();
+        let tools = default_tools();
+        let mk_sheet = |thickness: f64, through_holes: Vec<Vec<[f64; 2]>>, pockets: Vec<PocketFeature>| {
+            SheetPlacement {
+                sheet_index: 0,
+                width_mm: 1220.0,
+                length_mm: 2440.0,
+                efficiency_pct: 50.0,
+                waste_pct: 50.0,
+                pieces: vec![PlacedPart {
+                    part_id: "p_hpl".into(),
+                    instance_index: 0,
+                    name: "Panel HPL".into(),
+                    sheet_index: 0,
+                    x_mm: 20.0,
+                    y_mm: 20.0,
+                    width_mm: 400.0,
+                    height_mm: 300.0,
+                    rotated: false,
+                    thickness_mm: thickness,
+                    side: "top".into(),
+                    outline: vec![[20.0, 20.0], [420.0, 20.0], [420.0, 320.0], [20.0, 320.0]],
+                    through_holes,
+                    pockets,
+                    drills: vec![],
+                    v_carve_contours: vec![],
+                    surface_triangles: vec![],
+                    circle_outlines: vec![],
+                }],
+            }
+        };
+
+        // 1) Shallow pocket (3.0 mm < comp_6 entry 5.5 mm) on 18 mm HPL must fail closed.
+        let shallow_pk = PocketFeature {
+            points: vec![[60.0, 60.0], [180.0, 60.0], [180.0, 140.0], [60.0, 140.0]],
+            depth_mm: 3.0,
+            kind: "pocket".into(),
+            side: "top".into(),
+        };
+        let mut safety1 = Vec::new();
+        let mut review1 = crate::model::CamReview::default();
+        let passes1 = generate_25d_for_sheet(
+            &mk_sheet(18.0, vec![], vec![shallow_pk]),
+            "top",
+            &tools,
+            "plywood_hpl",
+            &ops,
+            false,
+            &mut safety1,
+            &mut review1,
+        );
+        assert!(
+            safety1.iter().any(|c| c.code == "compression_entry_too_shallow" && c.level == "error"),
+            "shallow pocket must trigger compression_entry_too_shallow: {safety1:?}"
+        );
+        assert!(!passes1.iter().any(|p| p.operation == "pocket"));
+
+        // 2) Thin 4.0 mm board through_hole (< comp_6 entry 5.5 mm) must fail closed.
+        let th = vec![[100.0, 100.0], [180.0, 100.0], [180.0, 180.0], [100.0, 180.0]];
+        let mut safety2 = Vec::new();
+        let mut review2 = crate::model::CamReview::default();
+        let passes2 = generate_25d_for_sheet(
+            &mk_sheet(4.0, vec![th], vec![]),
+            "top",
+            &tools,
+            "plywood_hpl",
+            &ops,
+            false,
+            &mut safety2,
+            &mut review2,
+        );
+        assert!(
+            safety2.iter().any(|c| c.code == "compression_entry_too_shallow" && c.level == "error"),
+            "thin through_hole must trigger compression_entry_too_shallow: {safety2:?}"
+        );
+        assert!(!passes2.iter().any(|p| p.operation == "profile_inside"));
+    }
+
+    #[test]
+    fn narrow_slot_and_full_rabbet_reject_unsafe_tabs() {
+        let t = tool();
+        // 1) Narrow 9.5 mm U-slot between x=55.25 and x=64.75: offset edges are only 3.5 mm apart (< D + 0.5).
+        let u_shape = vec![
+            [0.0, 0.0],
+            [120.0, 0.0],
+            [120.0, 140.0],
+            [64.75, 140.0],
+            [64.75, 50.0],
+            [55.25, 50.0],
+            [55.25, 140.0],
+            [0.0, 140.0],
+        ];
+        let poly = offset_polygon(&u_shape, t.diameter_mm * 0.5).unwrap();
+        let segs = build_profile_segments(&poly, 18.0, &t, 5.0, 0.0, 4, 8.0, 2.5, 0.0);
+        let tabs: Vec<_> = segs.iter().filter(|s| s.move_kind == "tab").collect();
+        assert!(!tabs.is_empty(), "tabs should relocate to safe outer edges");
+        assert!(
+            !tabs.iter().any(|s| {
+                let mid_x = 0.5 * (s.from[0] + s.to[0]);
+                let mid_y = 0.5 * (s.from[1] + s.to[1]);
+                mid_x > 56.0 && mid_x < 64.0 && mid_y >= 48.0
+            }),
+            "no tab may be placed inside narrow slot walls: {tabs:?}"
+        );
+
+        // 2) Full 18 mm deep rabbet along y = 0 edge of a 300x200 panel: reject tabs along y = 0.
+        let panel = vec![[0.0, 0.0], [300.0, 0.0], [300.0, 200.0], [0.0, 200.0]];
+        let prof_poly = offset_polygon(&panel, t.diameter_mm * 0.5).unwrap();
+        let rabbet = PocketFeature {
+            points: vec![[0.0, 0.0], [300.0, 0.0], [300.0, 18.0], [0.0, 18.0]],
+            depth_mm: 18.0,
+            kind: "rabbet".into(),
+            side: "top".into(),
+        };
+        let r_segs = build_profile_segments_with_pockets(
+            &prof_poly,
+            18.0,
+            18.0,
+            &t,
+            5.0,
+            0.0,
+            4,
+            8.0,
+            2.5,
+            0.0,
+            &[rabbet],
+        );
+        let r_tabs: Vec<_> = r_segs.iter().filter(|s| s.move_kind == "tab").collect();
+        assert!(!r_tabs.is_empty(), "tabs should move to the 3 non-rabbet edges");
+        assert!(
+            !r_tabs
+                .iter()
+                .any(|s| (s.from[1] + 3.0).abs() < 1.0 && (s.to[1] + 3.0).abs() < 1.0),
+            "no tab may be placed along full-depth rabbet edge y=0: {r_tabs:?}"
+        );
+    }
+
+    #[test]
+    fn open_pocket_extension_respects_sheet_edge_and_zero_gap_neighbors() {
+        let tools = default_tools();
+        let mut ops = Ops25dConfig::default();
+        ops.tab_count = 0;
+
+        // Left piece sits at x = 0..100 with an open rabbet at x = 0 (sheet edge)
+        // and x = 80..100 facing a zero-gap neighbor at x = 100..200.
+        let mk_piece = |id: &str, x0: f64, x1: f64, y0: f64, y1: f64, pk_x0: f64, pk_x1: f64| PlacedPart {
+            part_id: id.into(),
+            instance_index: 0,
+            name: id.into(),
+            sheet_index: 0,
+            x_mm: x0,
+            y_mm: y0,
+            width_mm: x1 - x0,
+            height_mm: y1 - y0,
+            rotated: false,
+            thickness_mm: 18.0,
+            side: "top".into(),
+            outline: vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
+            through_holes: vec![],
+            pockets: vec![PocketFeature {
+                points: vec![[pk_x0, y0], [pk_x1, y0], [pk_x1, y1], [pk_x0, y1]],
+                depth_mm: 6.0,
+                kind: "rabbet".into(),
+                side: "top".into(),
+            }],
+            drills: vec![],
+            v_carve_contours: vec![],
+            surface_triangles: vec![],
+            circle_outlines: vec![],
+        };
+
+        let sheet = SheetPlacement {
+            sheet_index: 0,
+            width_mm: 500.0,
+            length_mm: 500.0,
+            efficiency_pct: 50.0,
+            waste_pct: 50.0,
+            pieces: vec![
+                mk_piece("left", 0.0, 100.0, 50.0, 150.0, 80.0, 100.0),
+                mk_piece("right", 100.0, 200.0, 50.0, 150.0, 100.0, 120.0),
+                mk_piece("edge0", 0.0, 100.0, 220.0, 320.0, 0.0, 20.0),
+            ],
+        };
+        let mut safety = Vec::new();
+        let mut review = crate::model::CamReview::default();
+        let passes = generate_25d_for_sheet(
+            &sheet,
+            "top",
+            &tools,
+            "softwood",
+            &ops,
+            false,
+            &mut safety,
+            &mut review,
+        );
+        assert!(
+            !safety.iter().any(|c| c.level == "error"),
+            "unexpected safety errors: {safety:?}"
+        );
+        let r_tool = 3.0; // endmill_6 radius
+        let left_pk = passes.iter().find(|p| p.id.contains("left")).unwrap();
+        let right_pk = passes.iter().find(|p| p.id.contains("right")).unwrap();
+        let edge0_pk = passes.iter().find(|p| p.id.contains("edge0")).unwrap();
+
+        // Left piece pocket (x=80..100) must not invade right piece (x >= 100) with cutter envelope!
+        assert!(
+            left_pk.segments.iter().flat_map(|s| [s.from[0], s.to[0]]).all(|cx| cx + r_tool <= 100.01),
+            "left pocket invaded zero-gap right neighbor"
+        );
+        // Right piece pocket (x=100..120) must not invade left piece (x <= 100)!
+        assert!(
+            right_pk.segments.iter().flat_map(|s| [s.from[0], s.to[0]]).all(|cx| cx - r_tool >= 99.99),
+            "right pocket invaded zero-gap left neighbor"
+        );
+        // Edge0 piece pocket at x = 0 must not go negative out of sheet (cx - r_tool >= 0)!
+        assert!(
+            edge0_pk.segments.iter().flat_map(|s| [s.from[0], s.to[0]]).all(|cx| cx - r_tool >= -1e-6),
+            "sheet-edge open pocket crossed x < 0"
+        );
     }
 }

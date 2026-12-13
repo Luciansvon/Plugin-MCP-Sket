@@ -127,7 +127,7 @@ module BimaPlugin_sket_cnc
         raise ArgumentError, 'Permintaan panel sudah usang. Muat ulang panel lalu coba lagi.' if action != 'panel_ready' && previous && revision < previous
         revisions[key] = revision
       end
-      if %w[scan_parts nest_and_dxf generate_cam].include?(action)
+      if %w[nest_and_dxf generate_cam].include?(action)
         remember_cam(nil)
         remember_nest(nil)
       end
@@ -144,14 +144,18 @@ module BimaPlugin_sket_cnc
           'library' => lib
         }
       when 'scan_parts'
-        ModelScanner.scan(model, scope: data.fetch('scope', 'auto'))
+        result = ModelScanner.scan(model, scope: data.fetch('scope', 'auto'))
+        invalidate_results!
+        result
       when 'save_tools'
-        ToolLibrary.save(
+        result = ToolLibrary.save(
           model,
           tools: data.fetch('tools'),
           material: data.fetch('material', 'softwood'),
           manage_operation: true
         )
+        invalidate_results!
+        result
       when 'nest_and_dxf'
         cmd = {
           'operation' => 'nest_and_dxf',
@@ -352,6 +356,12 @@ module BimaPlugin_sket_cnc
 
     def last_cam
       @last_cam
+    end
+
+    # A new scan or tool list makes any cached nest/CAM result stale.
+    def invalidate_results!
+      remember_cam(nil)
+      remember_nest(nil)
     end
 
     def remember_nest(result, model: nil, revision: nil, source: 'mcp', job_id: nil)

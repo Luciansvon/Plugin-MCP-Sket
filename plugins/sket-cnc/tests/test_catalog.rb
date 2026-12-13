@@ -34,6 +34,37 @@ class ToolCatalogTest < Minitest::Test
     end
   end
 
+  class StrictOperationModel < Model
+    attr_reader :operation_calls
+
+    def initialize(values = {})
+      super
+      @operation_calls = []
+      @started = false
+    end
+
+    def start_operation(name, _disable_ui = true)
+      raise 'start duplikat' if @started
+
+      @operation_calls << name
+      @started = true
+    end
+
+    def commit_operation
+      raise 'commit tanpa start' unless @started
+
+      @operation_calls << :commit
+      @started = false
+    end
+
+    def abort_operation
+      raise 'abort tanpa start' unless @started
+
+      @operation_calls << :abort
+      @started = false
+    end
+  end
+
   def test_catalog_has_55_candidates_and_proposed_numbers_are_not_active_defaults
     catalog = ToolLibrary.catalog
     assert_equal 55, catalog.length
@@ -137,5 +168,83 @@ class ToolCatalogTest < Minitest::Test
 
     assert_equal 'softwood', result['material']
     assert result['tool_errors'].any? { |error| error['message'].include?('oak_legacy_v1') }
+  end
+
+  def test_validate_tools_index_offset_numbers_defaults_per_row
+    offset = ToolLibrary.validate_tools!([{}, {}], index_offset: 4)
+    assert_equal [5, 6], offset.map { |tool| tool.fetch('number') }
+    assert_equal %w[tool_5 tool_6], offset.map { |tool| tool.fetch('id') }
+    assert_equal ['Pisau 5', 'Pisau 6'], offset.map { |tool| tool.fetch('name') }
+
+    plain = ToolLibrary.validate_tools!([{}, {}])
+    assert_equal [1, 2], plain.map { |tool| tool.fetch('number') }
+    assert_equal %w[tool_1 tool_2], plain.map { |tool| tool.fetch('id') }
+  end
+
+  def test_validate_tools_treats_explicit_null_as_missing_field
+    nulled = ToolLibrary.fallback_tools.first.merge(
+      'diameter_mm' => nil, 'pass_depth_mm' => nil, 'feed_rate_mm_min' => nil,
+      'plunge_rate_mm_min' => nil, 'shank_diameter_mm' => nil, 'flute_length_mm' => nil,
+      'number' => nil, 'flutes' => nil, 'v_angle_deg' => nil, 'stepover_pct' => nil,
+      'spindle_rpm' => nil, 'tip_radius_mm' => nil, 'cut_direction' => nil,
+      'upcut_length_mm' => nil, 'name' => nil
+    )
+
+    tool = ToolLibrary.validate_tools!([nulled]).first
+    assert_in_delta 6.0, tool.fetch('diameter_mm'), 1e-9
+    assert_equal 1, tool.fetch('number')
+    assert_equal 2, tool.fetch('flutes')
+    assert_equal 'endmill_3', tool.fetch('id')
+    assert_equal 'Pisau 1', tool.fetch('name')
+    refute tool.key?('upcut_length_mm')
+
+    assert_raises(ArgumentError) { ToolLibrary.validate_tools!([nil]) }
+    model = Model.new([ToolLibrary::DICT, 'tools_json'] => '[null]')
+    assert ToolLibrary.load(model)['tool_errors'].any? { |error| error['index'] == 0 }
+  end
+
+  def test_save_aborts_operation_only_when_it_was_started
+    tools = ToolLibrary.fallback_tools
+
+    model = StrictOperationModel.new
+    ToolLibrary.save(model, tools: tools, manage_operation: true)
+    assert_equal ['Sket CNC: Simpan Pustaka Pisau', :commit], model.operation_calls
+
+    invalid = StrictOperationModel.new
+    assert_raises(ArgumentError) { ToolLibrary.save(invalid, tools: [nil], manage_operation: true) }
+    assert_empty invalid.operation_calls
+
+    failing = StrictOperationModel.new
+    failing.define_singleton_method(:set_attribute) { |*| raise IOError, 'disk' }
+    assert_raises(IOError) { ToolLibrary.save(failing, tools: tools, manage_operation: true) }
+    assert_equal ['Sket CNC: Simpan Pustaka Pisau', :abort], failing.operation_calls
+
+    unmanaged = StrictOperationModel.new
+    unmanaged.define_singleton_method(:set_attribute) { |*| raise IOError, 'disk' }
+    assert_raises(IOError) { ToolLibrary.save(unmanaged, tools: tools, manage_operation: false) }
+    assert_empty unmanaged.operation_calls
+  end
+
+  def test_compression_upcut_length_survives_validate_save_and_load
+    catalog_comps = ToolLibrary.catalog.select { |t| t['cut_direction'] == 'compression' }
+    assert_equal 6, catalog_comps.length
+    model = Model.new
+    saved = ToolLibrary.save(model, tools: catalog_comps, material: 'plywood_hpl', manage_operation: false)
+    reloaded = ToolLibrary.load(model)
+
+    expected = {
+      'comp_4' => 4.0,
+      'comp_6' => 5.5,
+      'comp_6_lr' => 5.5,
+      'comp_8' => 7.0,
+      'comp_10' => 8.0,
+      'comp_12' => 9.0
+    }
+    expected.each do |id, upcut|
+      found_saved = saved['tools'].find { |t| t['id'] == id }
+      found_reloaded = reloaded['tools'].find { |t| t['id'] == id }
+      assert_in_delta upcut, found_saved['upcut_length_mm'], 1e-6, "#{id} lost upcut_length_mm in save"
+      assert_in_delta upcut, found_reloaded['upcut_length_mm'], 1e-6, "#{id} lost upcut_length_mm in load"
+    end
   end
 end

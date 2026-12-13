@@ -133,7 +133,8 @@ class SketCncIoTest < Minitest::Test
     Dir.mktmpdir('sket-cnc-cleanup-') do |root|
       dir = File.join(root, 'job')
       Dir.mkdir(dir)
-      %w[worker.exe request.json response.json.abcdef0123456789.tmp unrelated.txt].each do |name|
+      %w[worker.exe request.json response.json.abcdef0123456789.tmp
+         response.json.abcdef0123456789.tmp.1234-99999.tmp unrelated.txt].each do |name|
         File.binwrite(File.join(dir, name), 'x')
       end
       refute Backend.cleanup(dir)
@@ -248,6 +249,57 @@ class SketCncIoTest < Minitest::Test
 
       assert_equal 'keep', File.binread(File.join(transaction, 'user-data.txt'))
       assert File.file?(File.join(dir, 'retry.dxf'))
+    end
+  end
+
+  def test_recovery_removes_journal_temp_but_preserves_unrelated_staging
+    Dir.mktmpdir('sket-cnc-temp-recovery-') do |dir|
+      owned = File.join(dir, "#{Exporter::TRANSACTION_PREFIX}#{'c' * 24}")
+      Dir.mkdir(owned)
+      entries = [
+        { 'target' => 'gone.nc', 'backup' => nil, 'stage' => 'stage-0',
+          'stage_sha256' => Digest::SHA256.hexdigest('payload'), 'backup_sha256' => nil }
+      ]
+      File.binwrite(File.join(owned, Exporter::JOURNAL_NAME),
+                    JSON.generate('version' => 2, 'state' => 'committed', 'entries' => entries))
+      File.binwrite(File.join(owned, "#{Exporter::JOURNAL_NAME}.tmp"), 'leftover')
+
+      unknown = File.join(dir, "#{Exporter::TRANSACTION_PREFIX}#{'d' * 24}")
+      Dir.mkdir(unknown)
+      File.binwrite(File.join(unknown, 'user-data.txt'), 'keep')
+
+      Exporter.export_dxf(path: File.join(dir, 'retry.dxf'), dxf_content: "0\nSECTION\n")
+
+      refute Dir.exist?(owned)
+      assert_equal 'keep', File.binread(File.join(unknown, 'user-data.txt'))
+      assert File.file?(File.join(dir, 'retry.dxf'))
+    end
+  end
+
+  def test_recovery_preserves_export_when_crash_happened_after_committed_temp_fsync
+    Dir.mktmpdir('sket-cnc-committed-temp-') do |dir|
+      target = File.join(dir, 'cabinet_lembar1_sisi_atas.nc')
+      new_bytes = "G21\nG0 Z5.000\nM30\n"
+      old_bytes = "G21\nM30\n"
+      File.binwrite(target, new_bytes)
+
+      tx = File.join(dir, "#{Exporter::TRANSACTION_PREFIX}#{'e' * 24}")
+      Dir.mkdir(tx)
+      File.binwrite(File.join(tx, 'backup-0'), old_bytes)
+      entries = [
+        { 'target' => 'cabinet_lembar1_sisi_atas.nc', 'backup' => 'backup-0', 'stage' => 'stage-0',
+          'stage_sha256' => Digest::SHA256.hexdigest(new_bytes),
+          'backup_sha256' => Digest::SHA256.hexdigest(old_bytes) }
+      ]
+      File.binwrite(File.join(tx, Exporter::JOURNAL_NAME),
+                    JSON.generate('version' => 2, 'state' => 'committing', 'entries' => entries))
+      File.binwrite(File.join(tx, "#{Exporter::JOURNAL_NAME}.tmp"),
+                    JSON.generate('version' => 2, 'state' => 'committed', 'entries' => entries))
+
+      Exporter.export_dxf(path: File.join(dir, 'retry.dxf'), dxf_content: "0\nSECTION\n")
+
+      assert_equal new_bytes, File.binread(target)
+      refute Dir.exist?(tx)
     end
   end
 

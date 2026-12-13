@@ -392,6 +392,7 @@
     "shank_diameter_mm": 4.0,
     "flute_length_mm": 22.0,
     "cut_direction": "compression",
+    "upcut_length_mm": 4.0,
     "tip_radius_mm": 0.0,
     "reference": {
       "brand_examples": "Amana 46180-K (1/8 in equiv); CMT 190 series; Huhao/Dreanique 2F Compression 4x22",
@@ -419,6 +420,7 @@
     "shank_diameter_mm": 6.0,
     "flute_length_mm": 22.0,
     "cut_direction": "compression",
+    "upcut_length_mm": 5.5,
     "tip_radius_mm": 0.0,
     "reference": {
       "brand_examples": "Amana 46175-K (6x25) / 46170-K (1/4 in); Whiteside UD2102; CMT 190 6mm; Huhao/Dreanique 6x22",
@@ -446,6 +448,7 @@
     "shank_diameter_mm": 6.0,
     "flute_length_mm": 28.0,
     "cut_direction": "compression",
+    "upcut_length_mm": 5.5,
     "tip_radius_mm": 0.0,
     "reference": {
       "brand_examples": "Amana 46175-K (FL25); CMT 190 6mm Long; Dreanique Compression 6x28-32",
@@ -473,6 +476,7 @@
     "shank_diameter_mm": 8.0,
     "flute_length_mm": 28.0,
     "cut_direction": "compression",
+    "upcut_length_mm": 7.0,
     "tip_radius_mm": 0.0,
     "reference": {
       "brand_examples": "CMT 190 8mm; Dreanique Compression 8x28",
@@ -500,6 +504,7 @@
     "shank_diameter_mm": 10.0,
     "flute_length_mm": 32.0,
     "cut_direction": "compression",
+    "upcut_length_mm": 8.0,
     "tip_radius_mm": 0.0,
     "reference": {
       "brand_examples": "Amana 46172-K (3/8 in equiv); CMT 190 10mm; Dreanique Compression 10x32",
@@ -527,6 +532,7 @@
     "shank_diameter_mm": 12.0,
     "flute_length_mm": 42.0,
     "cut_direction": "compression",
+    "upcut_length_mm": 9.0,
     "tip_radius_mm": 0.0,
     "reference": {
       "brand_examples": "Amana 46188-K (1/2 in); CMT 190 12mm",

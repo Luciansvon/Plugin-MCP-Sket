@@ -45,7 +45,7 @@
       <span id="partial-summary" role="status"></span>
       <button type="button" id="restore-parts" class="mini">Sertakan kembali semua papan</button>
     </div>
-    <section id="cam-review" class="cam-review" aria-labelledby="review-title" hidden>
+    <section id="cam-review" class="cam-review" role="dialog" aria-modal="true" aria-labelledby="review-title" hidden>
       <div class="card-head">
         <h2 id="review-title" tabindex="-1">Periksa sebelum ekspor</h2>
         <button id="review-hide" class="mini" type="button">Tutup</button>
@@ -188,6 +188,7 @@
             <div id="beg-tool-empty" class="beg-callout warn" role="status" hidden></div>
             <div id="beg-tool-cards" class="beg-tool-grid" role="radiogroup" aria-label="Pilihan mata pisau utama dan cadangan"></div>
             <div id="beg-active-mismatch-note" class="beg-callout info" role="status" hidden></div>
+            <div id="beg-drill-warning" class="beg-callout warn" role="status" hidden></div>
 
             <div id="beg-relief-sync-box" class="beg-callout warn" hidden>
               <label class="check-row"><input id="beg-relief-sync" type="checkbox"> <span id="beg-relief-sync-text">Samakan ukuran coakan sudut dalam dengan pisau ini</span></label>
@@ -228,7 +229,7 @@
               </div>
             </div>
             <div class="canvas-box beg-preview-stage">
-              <canvas id="beg-tool-preview-canvas" class="tool-canvas-el" width="460" height="320" tabindex="0" aria-label="Pratinjau 3D mata pisau CNC. Seret dengan tetikus atau gunakan tombol panah untuk memutar."></canvas>
+              <div class="tool-preview-stage"><canvas id="beg-tool-preview-canvas" class="tool-canvas-el" width="460" height="320" tabindex="0" aria-label="Pratinjau 3D mata pisau CNC. Seret dengan tetikus atau gunakan tombol panah untuk memutar."></canvas></div>
               <div class="beg-preview-caption">
                 <span id="beg-preview-hint">Seret atau pakai tombol panah untuk memutar</span>
                 <span id="beg-preview-type-chip" class="beg-preview-type-tag">-</span>

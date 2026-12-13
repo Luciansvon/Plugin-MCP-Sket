@@ -190,7 +190,8 @@ tbody tr.clickable-row:hover { background: var(--panel-elev); }
 }
 canvas { display: block; width: 100%; height: auto; }
 .tool-preview-host { position: relative; }
-.tool-preview-overlay { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 6; }
+.tool-preview-stage { position: relative; }
+.tool-preview-overlay { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 6; pointer-events: none; }
 .sim-canvas-el, .tool-canvas-el { cursor: grab; touch-action: none; }
 .sim-canvas-el:active, .tool-canvas-el:active { cursor: grabbing; }
 
@@ -281,6 +282,8 @@ canvas { display: block; width: 100%; height: auto; }
   button, select, input[type="text"], input[type="number"] { min-height: 44px; }
   button.mini { min-height: 44px; }
   .segments button { min-height: 44px; }
+  .state-select { min-height: 44px; }
+  .code-preview summary, .beg-optional summary, .review-editor summary, .review-tech summary { min-height: 44px; padding: 12px 0; }
   .hud-bar { font-size: 11.5px; }
 }
 @media (prefers-reduced-motion: reduce) {

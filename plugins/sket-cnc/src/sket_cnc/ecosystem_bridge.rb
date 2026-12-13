@@ -27,7 +27,9 @@ module BimaPlugin_sket_cnc
           tool('backend_status', 'Baca kesiapan mesin hitung CNC.') { |_model, _args| Backend.capabilities },
           tool('scan_parts', 'Pindai komponen SketchUp menjadi daftar papan 2D/3D siap CNC.',
                scope: 'auto, selection, atau model.') do |model, args|
-            ModelScanner.scan(model, scope: args.fetch('scope', 'auto'))
+            result = ModelScanner.scan(model, scope: args.fetch('scope', 'auto'))
+            DialogController.invalidate_results!
+            result
           end,
           tool('list_tools', 'Baca pustaka mata pisau dan bahan CNC yang aktif.') do |model, _args|
             ToolLibrary.load(model)
@@ -36,12 +38,14 @@ module BimaPlugin_sket_cnc
                writes_model: true,
                tools: 'Array definisi mata pisau.',
                material: 'softwood, hardwood, mdf, acrylic, atau plywood_hpl.') do |model, args|
-            ToolLibrary.save(
+            result = ToolLibrary.save(
               model,
               tools: args.fetch('tools'),
               material: args.fetch('material', 'softwood'),
               manage_operation: false
             )
+            DialogController.invalidate_results!
+            result
           end,
           tool('nest_and_dxf', 'Tata papan ke lembaran utuh dan hasilkan DXF 2.5D berlapis.',
                parts: 'Daftar part hasil scan_parts (opsional; otomatis memindai jika kosong).',

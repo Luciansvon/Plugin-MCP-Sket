@@ -36,10 +36,100 @@ class ScannerRegressionTest < Minitest::Test
     assert_in_delta 1200.0, part.fetch('width_mm'), 0.1
     assert_in_delta 800.0, part.fetch('height_mm'), 0.1
     assert_equal 'y', part.fetch('grain')
+    assert part.key?('width_mm')
+    assert part.key?('height_mm')
+    assert part.key?('has_3d_surface')
     assert_equal 1, part.fetch('drills').length
     assert_in_delta 16.0, part.fetch('drills').first.fetch('diameter_mm'), 0.2
+    assert_in_delta 600.0, part.fetch('drills').first.fetch('center').first, 0.1
+    assert_in_delta 400.0, part.fetch('drills').first.fetch('center').last, 0.1
     assert_equal 1, part.fetch('pockets').length
+    assert_equal [[1100.0, 100.0], [900.0, 100.0], [900.0, 240.0], [1100.0, 240.0]],
+                 part.fetch('pockets').first.fetch('points')
     assert_operator part.fetch('surface_triangles').length, :>=, 2
+    assert_empty result.fetch('diagnostics')
+  end
+
+  def test_scanner_uses_obb_when_panel_is_tilted_inside_its_local_frame
+    s = Math.sqrt(0.5)
+    u = [1.0, 0.0, 0.0]
+    v = [0.0, s, -s]
+    w = [0.0, s, s]
+    point = lambda do |x, y, z|
+      [u[0] * x + v[0] * y + w[0] * z,
+       u[1] * x + v[1] * y + w[1] * z,
+       u[2] * x + v[2] * y + w[2] * z]
+    end
+    quad = lambda do |corners|
+      corners.map { |x, y, z| point.call(x / 25.4, y / 25.4, z / 25.4) }
+    end
+    width = 200.0
+    height = 100.0
+    thick = 18.0
+
+    model = Sketchup::Model.new
+    group = model.entities.add_group
+    group.name = 'Panel_Miring45'
+    faces = [
+      [w, [[0, 0, thick], [width, 0, thick], [width, height, thick], [0, height, thick]]],
+      [w.map { |n| -n }, [[0, 0, 0], [width, 0, 0], [width, height, 0], [0, height, 0]]],
+      [v.map { |n| -n }, [[0, 0, 0], [width, 0, 0], [width, 0, thick], [0, 0, thick]]],
+      [v, [[0, height, 0], [width, height, 0], [width, height, thick], [0, height, thick]]],
+      [u.map { |n| -n }, [[0, 0, 0], [0, height, 0], [0, height, thick], [0, 0, thick]]],
+      [u, [[width, 0, 0], [width, height, 0], [width, height, thick], [width, 0, thick]]]
+    ]
+    faces.each { |normal, corners| group.entities.add(Sketchup::Face.new(normal: normal, outer_pts: quad.call(corners))) }
+    model.selection = Sketchup::Selection.new([group])
+
+    part = BimaPlugin_sket_cnc::ModelScanner.scan(model, scope: 'selection').fetch('parts').fetch(0)
+
+    assert_in_delta 200.0, part.fetch('width_mm'), 0.1
+    assert_in_delta 100.0, part.fetch('height_mm'), 0.1
+    assert_in_delta 18.0, part.fetch('thickness_mm'), 0.1
+    assert_operator BimaPlugin_sket_cnc::ModelScanner.polygon_area(part.fetch('outline')), :>, 0.0
+    refute part.fetch('has_3d_surface')
+  end
+
+  def test_scanner_scans_container_faces_and_child_component_separately
+    model = Sketchup::Model.new
+    container = model.entities.add_group
+    container.name = 'Rak_Induk'
+    parent_width = 100.0 / 25.4
+    parent_height = 80.0 / 25.4
+    parent_thick = 18.0 / 25.4
+    container.entities.add(Sketchup::Face.new(
+      normal: [0, 0, 1],
+      outer_pts: [[0, 0, parent_thick], [parent_width, 0, parent_thick],
+                  [parent_width, parent_height, parent_thick], [0, parent_height, parent_thick]]
+    ))
+    container.entities.add(Sketchup::Face.new(
+      normal: [0, 0, -1],
+      outer_pts: [[0, 0, 0], [parent_width, 0, 0], [parent_width, parent_height, 0], [0, parent_height, 0]]
+    ))
+
+    child = container.entities.add_group
+    child.name = 'Papan_Anak'
+    child_width = 60.0 / 25.4
+    child_height = 40.0 / 25.4
+    child_thick = 12.0 / 25.4
+    child.entities.add(Sketchup::Face.new(
+      normal: [0, 0, 1],
+      outer_pts: [[0, 0, child_thick], [child_width, 0, child_thick],
+                  [child_width, child_height, child_thick], [0, child_height, child_thick]]
+    ))
+    child.entities.add(Sketchup::Face.new(
+      normal: [0, 0, -1],
+      outer_pts: [[0, 0, 0], [child_width, 0, 0], [child_width, child_height, 0], [0, child_height, 0]]
+    ))
+    model.selection = Sketchup::Selection.new([container])
+
+    result = BimaPlugin_sket_cnc::ModelScanner.scan(model, scope: 'selection')
+    parts = result.fetch('parts')
+
+    assert_equal 2, result.fetch('part_count')
+    assert_equal %w[Rak_Induk Papan_Anak], parts.map { |part| part.fetch('name') }
+    assert_in_delta 100.0, parts.first.fetch('width_mm'), 0.1
+    assert_in_delta 60.0, parts.last.fetch('width_mm'), 0.1
     assert_empty result.fetch('diagnostics')
   end
 

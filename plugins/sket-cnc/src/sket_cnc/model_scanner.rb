@@ -95,8 +95,12 @@ module BimaPlugin_sket_cnc
       has_faces = ents.any? { |e| e.is_a?(Sketchup::Face) }
       return [] if has_faces && children.empty?
 
-      world_tr = compose(parent_tr, transformation_of(container))
+      # A container with its own faces AND sub-components is two candidates:
+      # the parent faces stay a separate part and every child is still visited.
       leaves = []
+      leaves << [container, parent_tr] if has_faces
+
+      world_tr = compose(parent_tr, transformation_of(container))
       children.each do |child|
         next if child.respond_to?(:name) && child.name == PREVIEW_GROUP_NAME
 
@@ -278,31 +282,6 @@ module BimaPlugin_sket_cnc
       raise ArgumentError, 'Papan tidak memiliki vertex yang dapat dibaca.' if local_pts.empty?
       raise ArgumentError, 'Vertex papan harus bernilai finite.' unless local_pts.flatten.all?(&:finite?)
 
-      mins_local = 3.times.map { |ax| local_pts.map { |pt| pt[ax] }.min }
-      maxs_local = 3.times.map { |ax| local_pts.map { |pt| pt[ax] }.max }
-      dims = 3.times.map { |ax| (maxs_local[ax] - mins_local[ax]) * axis_scale[ax] * MM_PER_INCH }
-      return nil if dims.any? { |d| d <= 0.1 }
-
-      # Board coordinates stay in its definition frame; world rotation must not
-      # turn an 18 mm panel into a much thicker world-axis bounding box.
-      thick_axis = (0..2).min_by { |ax| dims[ax] }
-      u_axis, v_axis = ([0, 1, 2] - [thick_axis])
-      thickness_mm = dims[thick_axis].round(3)
-      width_mm = dims[u_axis].round(2)
-      height_mm = dims[v_axis].round(2)
-      proj2 = lambda do |pt3|
-        p = pt3.first(3).map { |n| Float(n) }
-        [(p[u_axis] - mins_local[u_axis]) * axis_scale[u_axis] * MM_PER_INCH,
-         (p[v_axis] - mins_local[v_axis]) * axis_scale[v_axis] * MM_PER_INCH].map { |n| n.round(4) }
-      end
-      top_val = (maxs_local[thick_axis] - mins_local[thick_axis]) * axis_scale[thick_axis] * MM_PER_INCH
-      bot_val = 0.0
-      # Preserve local dimensions while orienting the stock normal consistently.
-      direction = basis[thick_axis].max_by(&:abs).negative? ? -1 : 1
-      height_at = lambda do |point|
-        z = (Float(point[thick_axis]) - mins_local[thick_axis]) * axis_scale[thick_axis] * MM_PER_INCH
-        direction.negative? ? top_val - z : z
-      end
       local_normals = faces.to_h do |face|
         normal = face.normal.to_a.first(3).map { |n| Float(n) }
         magnitude = Math.sqrt(normal.sum { |n| n * n })
@@ -311,11 +290,92 @@ module BimaPlugin_sket_cnc
         [face.object_id, normal.map { |n| n / magnitude }]
       end
 
+      # The largest flat face drives the board frame. When its normal is not
+      # parallel to a local axis the panel is tilted inside its own definition
+      # frame, so an OBB basis (u, v, w) replaces the local axis bounding box.
+      largest_face = faces.max_by do |face|
+        normal = local_normals.fetch(face.object_id)
+        plane_axis = (0..2).max_by { |ax| normal[ax].abs }
+        others = [0, 1, 2] - [plane_axis]
+        outer = face.outer_loop.vertices.map { |v| v.position.to_a.first(3).map { |n| Float(n) } }
+        polygon_area(outer.map { |p| [p[others[0]], p[others[1]]] }).abs
+      end
+      largest_normal = local_normals.fetch(largest_face.object_id)
+      tilted = largest_normal.none? { |component| component.abs >= 0.92 }
+
+      axes = if tilted
+               w_axis = orient_axis(largest_normal)
+               outer = largest_face.outer_loop.vertices.map { |v| v.position.to_a.first(3).map { |n| Float(n) } }
+               edges = outer.each_with_index.map do |point, i|
+                 outer[(i + 1) % outer.length].zip(point).map { |a, b| a - b }
+               end
+               longest = edges.max_by { |edge| Math.sqrt(edge.sum { |value| value * value }) }
+               depth = dot(longest, w_axis)
+               projected = longest.zip(w_axis).map { |value, w| value - depth * w }
+               u_axis = orient_axis(projected)
+               v_axis = normalize_vector(cross_product(w_axis, u_axis))
+               [u_axis, v_axis, w_axis]
+             else
+               axis_dims = 3.times.map do |ax|
+                 values = local_pts.map { |pt| pt[ax] }
+                 values.max - values.min
+               end
+               thick = (0..2).min_by { |ax| axis_dims[ax] }
+               u, v = [0, 1, 2] - [thick]
+               [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].values_at(u, v, thick)
+             end
+
+      frame_mins = axes.map { |axis| local_pts.map { |pt| dot(axis, pt) }.min }
+      frame_maxs = axes.map { |axis| local_pts.map { |pt| dot(axis, pt) }.max }
+      # Length of a unit board-axis vector after the parent world transform.
+      frame_scales = axes.map do |axis|
+        Math.sqrt(axis.each_with_index.sum { |value, i| (value * axis_scale[i])**2 })
+      end
+      dims = 3.times.map { |ax| (frame_maxs[ax] - frame_mins[ax]) * frame_scales[ax] * MM_PER_INCH }
+      return nil if dims.any? { |d| d <= 0.1 }
+
+      # Board coordinates stay in its definition frame; world rotation must not
+      # turn an 18 mm panel into a much thicker world-axis bounding box.
+      u_axis = 0
+      v_axis = 1
+      thick_axis = 2
+      thickness_mm = dims[thick_axis].round(3)
+      width_mm = dims[u_axis].round(2)
+      height_mm = dims[v_axis].round(2)
+
+      # A reflection reverses one projection axis; keep its sign instead of
+      # collapsing the world basis to magnitudes.
+      determinant = matrix_determinant(matrix)
+      world_dirs = axes.map do |axis|
+        3.times.map { |world_ax| axis.each_with_index.sum { |value, i| value * basis[i][world_ax] } }
+      end
+      mirror_axis = if determinant < 0
+                      [u_axis, v_axis].find { |ax| world_dirs[ax].max_by(&:abs).negative? } || u_axis
+                    end
+      span = ->(ax) { (frame_maxs[ax] - frame_mins[ax]) * frame_scales[ax] * MM_PER_INCH }
+      proj_value = lambda do |point, ax|
+        value = (dot(axes[ax], point.first(3).map { |n| Float(n) }) - frame_mins[ax]) * frame_scales[ax] * MM_PER_INCH
+        ax == mirror_axis ? span.call(ax) - value : value
+      end
+      proj2 = lambda do |pt3|
+        [proj_value.call(pt3, u_axis), proj_value.call(pt3, v_axis)].map { |n| n.round(4) }
+      end
+      top_val = span.call(thick_axis)
+      bot_val = 0.0
+      # Preserve local dimensions while orienting the stock normal consistently.
+      direction = world_dirs[thick_axis].max_by(&:abs).negative? ? -1 : 1
+      height_at = lambda do |point|
+        z = (dot(axes[thick_axis], point.first(3).map { |n| Float(n) }) - frame_mins[thick_axis]) *
+            frame_scales[thick_axis] * MM_PER_INCH
+        direction.negative? ? top_val - z : z
+      end
+      frame_normals = local_normals.transform_values { |normal| axes.map { |axis| dot(axis, normal) } }
+
       # Dinding vertikal (|nz| <= 0.05) bukan flat dan bukan bidang 3D.
       flat_faces = []
       sloped_faces = []
       faces.each do |face|
-        nz = local_normals.fetch(face.object_id)[thick_axis].abs
+        nz = frame_normals.fetch(face.object_id)[thick_axis].abs
         if nz >= 0.92
           flat_faces << face
         elsif nz > 0.05
@@ -334,7 +394,7 @@ module BimaPlugin_sket_cnc
         ring = face.outer_loop.vertices.map { |v| proj2.call(v.position.to_a) }
         next if polygon_area(ring).abs < 2.0
 
-        side = local_normals.fetch(face.object_id)[thick_axis] * direction >= 0 ? 'top' : 'bottom'
+        side = frame_normals.fetch(face.object_id)[thick_axis] * direction >= 0 ? 'top' : 'bottom'
         depth = side == 'top' ? depth_from_top : depth_from_bottom
         intermediate << { ring: ring, side: side, depth: depth.round(3) }
       end
@@ -359,7 +419,7 @@ module BimaPlugin_sket_cnc
           (z - top_val).abs < 0.25
         end
         primary_faces = top_faces.empty? ? boundary_faces : top_faces
-        primary_side = local_normals.fetch(primary_faces.first.object_id)[thick_axis] * direction >= 0 ? 'top' : 'bottom'
+        primary_side = frame_normals.fetch(primary_faces.first.object_id)[thick_axis] * direction >= 0 ? 'top' : 'bottom'
         outline_rings = primary_faces.map { |face| face.outer_loop.vertices.map { |v| proj2.call(v.position.to_a) } }
         outline = joined_boundary(outline_rings)
         # A rebate can remove both ends from the top face. Use the actual
@@ -410,6 +470,7 @@ module BimaPlugin_sket_cnc
       end
 
       outline ||= [[0.0, 0.0], [width_mm, 0.0], [width_mm, height_mm], [0.0, height_mm]]
+      outline = ccw_ring(outline)
 
       intermediate.each do |floor|
         if (circ = circle_fit(floor[:ring])) && circ[:radius] * 2.0 <= 25.0
@@ -440,8 +501,8 @@ module BimaPlugin_sket_cnc
 
             tri = poly[0, 3].map do |pt_idx|
               pt = pm.point_at(pt_idx.abs).to_a.first(3).map { |n| Float(n) }
-              [((pt[u_axis] - mins_local[u_axis]) * axis_scale[u_axis] * MM_PER_INCH).round(3),
-               ((pt[v_axis] - mins_local[v_axis]) * axis_scale[v_axis] * MM_PER_INCH).round(3),
+              [proj_value.call(pt, u_axis).round(3),
+               proj_value.call(pt, v_axis).round(3),
                (height_at.call(pt) - top_val).round(3)]
             end
             surface_triangles << tri
@@ -540,6 +601,40 @@ module BimaPlugin_sket_cnc
       bounds = ring_bounds(ring)
       other = ring_bounds(floor_ring)
       bounds.each_with_index.all? { |value, i| (value - other[i]).abs <= tolerance }
+    end
+
+    def dot(a, b)
+      a.each_with_index.sum { |value, i| value * b[i] }
+    end
+
+    def normalize_vector(vec)
+      magnitude = Math.sqrt(vec.sum { |value| value * value })
+      raise ArgumentError, 'Basis papan tidak valid.' unless magnitude.finite? && magnitude > 1e-12
+
+      vec.map { |value| value / magnitude }
+    end
+
+    def cross_product(a, b)
+      [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    end
+
+    # Deterministik: komponen dominan selalu positif agar sumbu tidak berubah
+    # arah hanya karena tanda normal yang sewenang-wenang.
+    def orient_axis(vec)
+      unit = normalize_vector(vec)
+      dominant = unit.each_with_index.max_by { |value, _| value.abs }[0]
+      dominant.negative? ? unit.map { |value| -value } : unit
+    end
+
+    def matrix_determinant(matrix)
+      a, b, c = matrix[0], matrix[4], matrix[8]
+      d, e, f = matrix[1], matrix[5], matrix[9]
+      g, h, i = matrix[2], matrix[6], matrix[10]
+      a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
+    end
+
+    def ccw_ring(ring)
+      polygon_area(ring).negative? ? ring.reverse : ring
     end
 
     def polygon_area(pts)

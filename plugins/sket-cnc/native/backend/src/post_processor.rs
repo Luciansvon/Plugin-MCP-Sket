@@ -183,6 +183,8 @@ pub fn prepare_toolpaths(
             pass.sheet_index,
             pass.side == "bottom",
             operation_rank(&pass.operation),
+            pass.tool_number,
+            pass.tool_id.clone(),
         )
     });
     let mut last_position: BTreeMap<(usize, String), [f64; 3]> = BTreeMap::new();
@@ -287,6 +289,20 @@ pub fn prepare_toolpaths(
     checks
 }
 
+/// Windows DOS device names are still reserved even with an extension, so a
+/// generated filename such as `CON.nc` would be unusable on those hosts.
+fn is_reserved_dos_name(name: &str) -> bool {
+    let stem = name.trim().split('.').next().unwrap_or("").trim_end_matches(|c| c == '-' || c == '_');
+    let stem = stem.to_ascii_lowercase();
+    if matches!(stem.as_str(), "con" | "prn" | "aux" | "nul") {
+        return true;
+    }
+    let bytes = stem.as_bytes();
+    bytes.len() == 4
+        && (bytes.starts_with(b"com") || bytes.starts_with(b"lpt"))
+        && (b'1'..=b'9').contains(&bytes[3])
+}
+
 pub fn generate_gcode_outputs(
     machine: &str,
     project_name: &str,
@@ -327,6 +343,8 @@ pub fn generate_gcode_outputs(
     let clean_proj: String = clean_proj.chars().take(48).collect();
     let base_name = if clean_proj.is_empty() {
         "sket_cnc".to_string()
+    } else if is_reserved_dos_name(&clean_proj) {
+        format!("job_{clean_proj}")
     } else {
         clean_proj
     };
@@ -342,8 +360,15 @@ pub fn generate_gcode_outputs(
             if passes.is_empty() {
                 return None;
             }
-            // Stable operation ordering preserves dependencies inside an operation.
-            passes.sort_by_key(|p| operation_rank(&p.operation));
+            // Stable operation ordering preserves dependencies inside an operation
+            // while grouping passes by tool number to prevent tool thrashing.
+            passes.sort_by_key(|p| {
+                (
+                    operation_rank(&p.operation),
+                    p.tool_number,
+                    p.tool_id.clone(),
+                )
+            });
             let content = render_side(
                 machine,
                 &base_name,
@@ -572,6 +597,21 @@ mod tests {
             estimated_minutes: 1.0,
             min_z_mm: -9.0,
         }
+    }
+
+    #[test]
+    fn reserved_dos_project_names_are_prefixed_for_filename_hints() {
+        let pass = pass("p", "t", 1, 1000, [0.0, 0.0, 0.0], [1.0, 0.0, -1.0]);
+        for name in ["CON", "nul", "Com1", "LPT9"] {
+            let files = generate_gcode_outputs("grbl", name, &[pass.clone()], &summary(), false, 5.0);
+            assert!(
+                files[0].filename_hint.starts_with("job_"),
+                "{name} -> {}",
+                files[0].filename_hint
+            );
+        }
+        let files = generate_gcode_outputs("grbl", "converted", &[pass], &summary(), false, 5.0);
+        assert!(files[0].filename_hint.starts_with("converted."));
     }
 
     #[test]
@@ -821,5 +861,33 @@ mod tests {
         let bottom = out.iter().find(|o| o.side == "bottom").unwrap();
         assert!(strip_n(&top.content).contains("Side: cut 6.1mm"));
         assert!(strip_n(&bottom.content).contains("Side: cut 20.9mm"));
+    }
+
+    #[test]
+    fn passes_group_by_tool_number_within_same_operation_rank() {
+        let mut p1_t2 = pass("P1", "Tool 2", 2, 15000, [0.0, 0.0, 5.0], [10.0, 0.0, -2.0]);
+        p1_t2.operation = "pocket".into();
+        let mut p2_t1 = pass("P2", "Tool 1", 1, 15000, [20.0, 0.0, 5.0], [30.0, 0.0, -2.0]);
+        p2_t1.operation = "pocket".into();
+        let mut p3_t2 = pass("P3", "Tool 2", 2, 15000, [40.0, 0.0, 5.0], [50.0, 0.0, -2.0]);
+        p3_t2.operation = "pocket".into();
+        let mut prof_t1 = pass("Prof", "Tool 1", 1, 15000, [60.0, 0.0, 5.0], [70.0, 0.0, -18.0]);
+        prof_t1.operation = "profile_outside".into();
+
+        let mut passes = vec![prof_t1, p1_t2, p2_t1, p3_t2];
+        prepare_toolpaths(&mut passes, &[], "plywood", 5.0);
+        let order: Vec<(&str, u32, &str)> = passes
+            .iter()
+            .map(|p| (p.operation.as_str(), p.tool_number, p.label.as_str()))
+            .collect();
+        assert_eq!(
+            order,
+            vec![
+                ("pocket", 1, "P2"),
+                ("pocket", 2, "P1"),
+                ("pocket", 2, "P3"),
+                ("profile_outside", 1, "Prof"),
+            ]
+        );
     }
 }

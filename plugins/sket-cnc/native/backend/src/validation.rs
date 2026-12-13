@@ -25,7 +25,7 @@ fn valid_xy(point: &[f64; 2]) -> bool {
 
 // A disk must be inside the polygon, including at narrow concave notches.
 // Checking a few points on its circumference can miss an entire notch.
-fn contains_bore(outline: &[[f64; 2]], [x, y]: [f64; 2], radius: f64) -> bool {
+pub fn contains_bore(outline: &[[f64; 2]], [x, y]: [f64; 2], radius: f64) -> bool {
     let mut inside = false;
     for (a, b) in outline.iter().zip(outline.iter().cycle().skip(1)) {
         let dx = b[0] - a[0];
@@ -91,6 +91,46 @@ pub fn ring_inside(outline: &[[f64; 2]], ring: &[[f64; 2]]) -> bool {
     true
 }
 
+/// Reject a ring that touches, overlaps or crosses the outside boundary.
+/// A through-hole must be strictly enclosed; open pockets keep `ring_inside`.
+pub fn ring_strictly_inside(outline: &[[f64; 2]], ring: &[[f64; 2]]) -> bool {
+    if !ring_inside(outline, ring) {
+        return false;
+    }
+    let cross = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| {
+        (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    };
+    let point_seg = |p: [f64; 2], a: [f64; 2], b: [f64; 2]| {
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        let len2 = dx * dx + dy * dy;
+        if len2 <= 1e-18 {
+            return ((p[0] - a[0]).powi(2) + (p[1] - a[1]).powi(2)).sqrt();
+        }
+        let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0.0, 1.0);
+        (p[0] - a[0] - t * dx).hypot(p[1] - a[1] - t * dy)
+    };
+    for (&a, &b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+        for (&u, &v) in outline.iter().zip(outline.iter().cycle().skip(1)) {
+            let o1 = cross(a, b, u);
+            let o2 = cross(a, b, v);
+            let o3 = cross(u, v, a);
+            let o4 = cross(u, v, b);
+            if ((o1 > 0.0) != (o2 > 0.0)) && ((o3 > 0.0) != (o4 > 0.0)) {
+                return false;
+            }
+            let gap = point_seg(a, u, v)
+                .min(point_seg(b, u, v))
+                .min(point_seg(u, a, b))
+                .min(point_seg(v, a, b));
+            if gap <= 1e-4 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn validate_part_geometry(part: &PartSpec) -> Result<(), JobError> {
     if !matches!(part.side.as_str(), "top" | "bottom")
         || !matches!(part.grain.as_str(), "none" | "x" | "y")
@@ -105,7 +145,12 @@ fn validate_part_geometry(part: &PartSpec) -> Result<(), JobError> {
             && crate::geom2d::is_simple_polygon(points)
             && ring_inside(&part.outline, points)
     };
-    if !part.through_holes.iter().all(valid_ring)
+    let valid_hole = |points: &Vec<[f64; 2]>| {
+        points.iter().all(valid_xy)
+            && crate::geom2d::is_simple_polygon(points)
+            && ring_strictly_inside(&part.outline, points)
+    };
+    if !part.through_holes.iter().all(valid_hole)
         || !part.v_carve_contours.iter().all(valid_ring)
         || part.pockets.iter().any(|p| {
             !valid_ring(&p.points)
@@ -318,6 +363,8 @@ pub fn validate_tools(tools: &[ToolSpec]) -> Result<(), JobError> {
                 "Setiap pisau memerlukan ID unik dan nomor unik dari 1 sampai 99.",
             ));
         }
+        let max_rpm = crate::phase2_cam25d::max_drill_forstner_rpm(&tool.tool_type, tool.diameter_mm)
+            .unwrap_or(30_000);
         if !matches!(
             tool.tool_type.as_str(),
             "end_mill"
@@ -344,11 +391,20 @@ pub fn validate_tools(tools: &[ToolSpec]) -> Result<(), JobError> {
             || !(RESOLUTION_MM..=MAX_TOOL_DIAMETER_MM).contains(&tool.shank_diameter_mm)
             || !(RESOLUTION_MM..=MAX_COORD_MM).contains(&tool.flute_length_mm)
             || !(5.0..=100.0).contains(&tool.stepover_pct)
-            || !(1000..=30_000).contains(&tool.spindle_rpm)
+            || !(1000..=max_rpm).contains(&tool.spindle_rpm)
         {
             return Err(invalid(
                 "Periksa jenis, geometri, stepover, dan RPM mata pisau.",
             ));
+        }
+        if tool
+            .upcut_length_mm
+            .is_some_and(|u| !u.is_finite() || u <= 0.0 || u > tool.flute_length_mm)
+        {
+            return Err(JobError {
+                code: "unsafe_tool_cut_parameters",
+                message: "Panjang up-cut kompresi tidak valid atau melebihi panjang flute.",
+            });
         }
         if (tool.tool_type == "v_bit" && !(15.0..=150.0).contains(&tool.v_angle_deg))
             || (tool.tool_type == "tapered_ball"
@@ -516,6 +572,17 @@ mod tests {
     }
 
     #[test]
+    fn through_hole_must_be_strictly_inside_while_open_pocket_may_share_edges() {
+        let outline = [[0., 0.], [100., 0.], [100., 100.], [0., 100.]];
+        let inner = [[20., 20.], [80., 20.], [80., 80.], [20., 80.]];
+        let touching = [[0., 20.], [20., 20.], [20., 40.], [0., 40.]];
+        assert!(ring_strictly_inside(&outline, &inner));
+        assert!(!ring_strictly_inside(&outline, &touching));
+        // An open pocket uses the permissive test by design.
+        assert!(ring_inside(&outline, &touching));
+    }
+
+    #[test]
     fn catalog_tools_match_material_contract() {
         let rows: Vec<serde_json::Value> =
             serde_json::from_str(include_str!("../../../src/sket_cnc/tool_catalog.json")).unwrap();
@@ -523,7 +590,19 @@ mod tests {
         let tools: Vec<ToolSpec> = rows
             .into_iter()
             .filter(|r| r["cam_supported"] == true)
-            .map(|r| serde_json::from_value(r).unwrap())
+            .map(|mut r| {
+                if let Some(obj) = r.as_object_mut() {
+                    for meta in [
+                        "reference",
+                        "cam_supported",
+                        "number_is_proposal",
+                        "settings_status",
+                    ] {
+                        obj.remove(meta);
+                    }
+                }
+                serde_json::from_value(r).unwrap()
+            })
             .collect();
         assert_eq!(tools.len(), 49);
         validate_tools(&tools).unwrap();

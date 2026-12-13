@@ -935,6 +935,41 @@ class SketCncTest < Minitest::Test
     end
   end
 
+  def test_save_tools_and_scan_parts_invalidate_cached_results
+    controller = BimaPlugin_sket_cnc::DialogController
+    model = Sketchup::Model.new(title: 'Cache Uji')
+    tools = BimaPlugin_sket_cnc::ToolLibrary.fallback_tools
+    cached_cam = { 'gcode_files' => [] }
+    cached_nest = { 'dxf_content' => "0\nNEST\n" }
+
+    controller.remember_cam(cached_cam)
+    controller.remember_nest(cached_nest)
+    controller.dispatch(model, 'save_tools', { 'tools' => tools })
+    assert_nil controller.last_cam
+    assert_nil controller.last_nest
+
+    controller.remember_cam(cached_cam)
+    controller.remember_nest(cached_nest)
+    controller.dispatch(model, 'scan_parts', {})
+    assert_nil controller.last_cam
+    assert_nil controller.last_nest
+
+    BimaPlugin_sket_cnc::EcosystemBridge.register!
+    spec = $BIMA_SKETCHUP_MCP_REGISTRY_QUEUE.find { |item| item[:id] == 'sket_cnc' }
+    %w[save_tools scan_parts].each do |name|
+      handler = spec[:tools].find { |tool| tool[:name] == name }[:handler]
+      controller.remember_cam(cached_cam)
+      controller.remember_nest(cached_nest)
+      args = name == 'save_tools' ? { 'tools' => tools } : {}
+      handler.call(model, args)
+      assert_nil controller.last_cam, name
+      assert_nil controller.last_nest, name
+    end
+  ensure
+    controller&.remember_cam(nil)
+    controller&.remember_nest(nil)
+  end
+
   def test_scanner_blind_pocket_is_not_through_cut_and_walls_are_flat
     model = build_box_model(inner_ring: true, floor_z: 10.0, floor_normal: [0, 0, 1])
     part = BimaPlugin_sket_cnc::ModelScanner.scan(model, scope: 'auto').fetch('parts').first

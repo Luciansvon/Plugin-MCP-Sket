@@ -1,7 +1,7 @@
 use crate::geom2d::{bbox_2d, ensure_ccw, fit_circle, offset_polygon, signed_area};
 use crate::model::{
-    ChamferConfig, DoubleSidedConfig, RegistrationPin, SafetyCheck, SheetPlacement, ToolSpec,
-    ToolpathPass, ToolpathSegment, VCarveConfig,
+    ChamferConfig, DoubleSidedConfig, Ops25dConfig, RegistrationPin, SafetyCheck, SheetPlacement,
+    Surface3dConfig, ToolSpec, ToolpathPass, ToolpathSegment, VCarveConfig,
 };
 use crate::phase2_cam25d::{build_drill_segments, effective_tool, z_passes};
 use std::f64::consts::PI;
@@ -109,7 +109,10 @@ fn vcarve_parity_passes(
         }
         let depth = cfg.flat_depth_mm;
         let radius = depth * tan_half + 0.002;
-        let spacing = (depth * tan_half).min(2.0);
+        // Keep the flat-bottom scallop (cusp height) at or below 0.08 mm.
+        let spacing = (2.0 * 0.08 * tan_half)
+            .clamp(0.08, 0.5)
+            .min((depth * tan_half).max(0.08));
         let span = hi[1] - lo[1] - 2.0 * radius;
         let rows = (span / spacing).ceil() as usize;
         let edges = contours.iter().map(Vec::len).sum::<usize>();
@@ -498,6 +501,7 @@ fn generate_chamfer_for_sheet_unchecked(
 }
 
 /// Checked chamfer generation. This implementation chamfers the outer perimeter only.
+#[cfg(test)]
 pub fn generate_chamfer_checked(
     sheet: &SheetPlacement,
     side: &str,
@@ -507,6 +511,26 @@ pub fn generate_chamfer_checked(
     safe_z: f64,
     safety: &mut Vec<SafetyCheck>,
 ) -> Vec<ToolpathPass> {
+    let no_tabs = Ops25dConfig {
+        tab_count: 0,
+        safe_z_mm: safe_z,
+        ..Default::default()
+    };
+    generate_chamfer_checked_with_ops(sheet, side, tools, material, cfg, &no_tabs, false, safety)
+}
+
+/// Checked chamfer generation that also prevents active holding tabs from being severed.
+pub fn generate_chamfer_checked_with_ops(
+    sheet: &SheetPlacement,
+    side: &str,
+    tools: &[ToolSpec],
+    material: &str,
+    cfg: &ChamferConfig,
+    ops: &Ops25dConfig,
+    cut_outside_profiles: bool,
+    safety: &mut Vec<SafetyCheck>,
+) -> Vec<ToolpathPass> {
+    let safe_z = ops.safe_z_mm;
     if !cfg.enabled {
         return Vec::new();
     }
@@ -548,6 +572,27 @@ pub fn generate_chamfer_checked(
                 format!(
                     "Outline atau ketebalan '{}' tidak valid untuk chamfer.",
                     p.name
+                ),
+            );
+            return Vec::new();
+        }
+        let effective_tabs = ops
+            .part_tab_counts
+            .get(&p.part_id)
+            .copied()
+            .unwrap_or(ops.tab_count);
+        if cut_outside_profiles
+            && ops.profile_cut_side == "outside"
+            && effective_tabs > 0
+            && ops.tab_height_mm > 0.05
+            && wanted_depth > p.thickness_mm - ops.tab_height_mm + 1e-6
+        {
+            phase3_error(
+                safety,
+                "chamfer_severs_tabs",
+                format!(
+                    "Chamfer {:.2} mm pada '{}' mencapai kedalaman {:.2} mm dan akan memutus holding tab setinggi {:.2} mm.",
+                    cfg.width_mm, p.name, wanted_depth, ops.tab_height_mm
                 ),
             );
             return Vec::new();
@@ -874,6 +919,108 @@ pub fn build_registration_pins_checked(
     ))
 }
 
+/// Interpolate the deepest 3D relief height at an XY sample. `None` means the
+/// mesh does not cover the point, so no air-cut claim can be made there.
+fn approx_surface_z(triangles: &[[[f64; 3]; 3]], point: [f64; 2]) -> Option<f64> {
+    let mut deepest = None;
+    for tri in triangles {
+        let (a, b, c) = (tri[0], tri[1], tri[2]);
+        let denom = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1]);
+        if denom.abs() <= 1e-12 {
+            continue;
+        }
+        let l1 = ((b[1] - c[1]) * (point[0] - c[0]) + (c[0] - b[0]) * (point[1] - c[1])) / denom;
+        let l2 = ((c[1] - a[1]) * (point[0] - c[0]) + (a[0] - c[0]) * (point[1] - c[1])) / denom;
+        let l3 = 1.0 - l1 - l2;
+        if l1 >= -1e-6 && l2 >= -1e-6 && l3 >= -1e-6 {
+            let z = l1 * a[2] + l2 * b[2] + l3 * c[2];
+            deepest = Some(deepest.map_or(z, |v: f64| v.min(z)));
+        }
+    }
+    deepest
+}
+
+/// Warn when a V-carve or chamfer cut would land above, or barely below, a 3D
+/// relief that is machined on the same side first. The old checked entry points
+/// keep their signatures; callers add this diagnostic explicitly.
+pub fn check_surface_3d_cuts(
+    sheet: &SheetPlacement,
+    side: &str,
+    surface: Option<&Surface3dConfig>,
+    v_carve: Option<&VCarveConfig>,
+    chamfer: Option<&ChamferConfig>,
+    tools: &[ToolSpec],
+    material: &str,
+    checks: &mut Vec<SafetyCheck>,
+) {
+    if !surface.is_some_and(|c| c.enabled) {
+        return;
+    }
+    let chamfer_depth = chamfer.filter(|c| c.enabled).map(|c| {
+        let tool = effective_tool(tools, &c.tool_id, material);
+        let tan = ((tool.v_angle_deg.clamp(15.0, 150.0) * 0.5) * PI / 180.0)
+            .tan()
+            .max(0.1);
+        ((c.width_mm + c.width_mm * 0.5) / tan).min((tool.diameter_mm * 0.5) / tan)
+    });
+    let sample_ring_pts = |ring: &[[f64; 2]]| -> Vec<[f64; 2]> {
+        let mut pts = Vec::with_capacity(ring.len() * 2 + 1);
+        let mut min_x = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for (i, &a) in ring.iter().enumerate() {
+            let b = ring[(i + 1) % ring.len()];
+            pts.push(a);
+            pts.push([(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5]);
+            min_x = min_x.min(a[0]);
+            max_x = max_x.max(a[0]);
+            min_y = min_y.min(a[1]);
+            max_y = max_y.max(a[1]);
+        }
+        if ring.len() >= 3 {
+            let center = [(min_x + max_x) * 0.5, (min_y + max_y) * 0.5];
+            if point_in_polygon(center, ring) {
+                pts.push(center);
+            }
+        }
+        pts
+    };
+    for piece in sheet.pieces.iter().filter(|p| p.side == side) {
+        if piece.surface_triangles.is_empty() {
+            continue;
+        }
+        let mut air = false;
+        if let Some(cfg) = v_carve.filter(|c| c.enabled) {
+            let cut_z = -cfg.flat_depth_mm;
+            air = piece.v_carve_contours.iter().any(|ring| {
+                sample_ring_pts(ring).into_iter().any(|pt| {
+                    approx_surface_z(&piece.surface_triangles, pt)
+                        .is_some_and(|z| cut_z > z - 0.05)
+                })
+            });
+        }
+        if !air {
+            if let Some(depth) = chamfer_depth {
+                air = sample_ring_pts(&piece.outline).into_iter().any(|pt| {
+                    approx_surface_z(&piece.surface_triangles, pt)
+                        .is_some_and(|z| -depth > z - 0.05)
+                });
+            }
+        }
+        if air {
+            checks.push(SafetyCheck {
+                level: "warning".into(),
+                code: "air_cut_below_surface_3d".into(),
+                message: format!(
+                    "Ukiran V / chamfer pada '{}' berada di atas atau terlalu dangkal terhadap relief 3D yang sudah dipapas. Sesuaikan kedalaman agar pisau benar-benar memotong permukaan.",
+                    piece.name
+                ),
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1015,6 +1162,96 @@ mod tests {
             .fold(0.0f64, f64::min);
         let cone_h = 6.0 / (30.0_f64.to_radians().tan());
         assert!(min_z >= -cone_h - 1e-6, "V-bit menembus bodi");
+    }
+
+    #[test]
+    fn vcarve_flat_bottom_cusp_stays_below_008_mm() {
+        let mut p = part();
+        p.v_carve_contours.push(vec![
+            [100.0, 100.0],
+            [150.0, 100.0],
+            [150.0, 150.0],
+            [100.0, 150.0],
+        ]);
+        let sh = test_sheet(vec![p]);
+        let cfg = VCarveConfig {
+            enabled: true,
+            tool_id: "vbit_90_12".into(),
+            flat_depth_mm: 1.0,
+        };
+        let passes = generate_vcarve_for_sheet(&sh, "top", &tools_with_drill_6(), "mdf", &cfg, 5.0);
+        assert!(!passes.is_empty(), "V-carve gagal menghasilkan lintasan");
+        let mut rows: Vec<f64> = passes[0]
+            .segments
+            .iter()
+            .filter(|s| s.move_kind == "cut")
+            .map(|s| s.from[1])
+            .collect();
+        rows.sort_by(f64::total_cmp);
+        rows.dedup_by(|a, b| (*a - *b).abs() <= 1e-9);
+        let max_gap = rows.windows(2).map(|w| w[1] - w[0]).fold(0.0_f64, f64::max);
+        // 90-degree bit: cusp = (spacing / 2) / tan(45) = spacing / 2.
+        assert!(max_gap / 2.0 <= 0.08 + 1e-6, "cusp {}", max_gap / 2.0);
+    }
+
+    #[test]
+    fn vcarve_above_a_machined_3d_surface_is_warned() {
+        let mut p = part();
+        p.v_carve_contours.push(vec![
+            [100.0, 100.0],
+            [200.0, 100.0],
+            [200.0, 200.0],
+            [100.0, 200.0],
+        ]);
+        p.surface_triangles = vec![
+            [[100.0, 100.0, -4.0], [200.0, 100.0, -4.0], [200.0, 200.0, -4.0]],
+            [[100.0, 100.0, -4.0], [200.0, 200.0, -4.0], [100.0, 200.0, -4.0]],
+        ];
+        let sh = test_sheet(vec![p]);
+        let surface = Surface3dConfig {
+            enabled: true,
+            roughing_tool_id: "endmill_6".into(),
+            finishing_tool_id: "ball_6".into(),
+            stock_to_leave_mm: 0.5,
+            finishing_stepover_pct: 15.0,
+            raster_angle_deg: 0.0,
+        };
+        let shallow = VCarveConfig {
+            enabled: true,
+            tool_id: "vbit_90_12".into(),
+            flat_depth_mm: 1.0,
+        };
+        let mut checks = Vec::new();
+        check_surface_3d_cuts(
+            &sh,
+            "top",
+            Some(&surface),
+            Some(&shallow),
+            None,
+            &default_tools(),
+            "mdf",
+            &mut checks,
+        );
+        assert!(checks.iter().any(|c| {
+            c.code == "air_cut_below_surface_3d" && c.level == "warning"
+        }));
+
+        checks.clear();
+        let deep = VCarveConfig {
+            flat_depth_mm: 6.0,
+            ..shallow
+        };
+        check_surface_3d_cuts(
+            &sh,
+            "top",
+            Some(&surface),
+            Some(&deep),
+            None,
+            &default_tools(),
+            "mdf",
+            &mut checks,
+        );
+        assert!(checks.is_empty(), "deep cut should engage the relief");
     }
 
     #[test]
@@ -1278,6 +1515,89 @@ mod tests {
             checks
                 .iter()
                 .any(|c| c.code == "vcarve_unreachable_geometry")
+        );
+    }
+
+    #[test]
+    fn chamfer_that_severs_tabs_on_thin_panel_is_blocked() {
+        let mut thin = part();
+        thin.thickness_mm = 6.0;
+        let sh = test_sheet(vec![thin]);
+        let mut tools = default_tools();
+        tools
+            .iter_mut()
+            .find(|t| t.id == "vbit_90_12")
+            .unwrap()
+            .flute_length_mm = 12.0;
+        let cfg = ChamferConfig {
+            enabled: true,
+            tool_id: "vbit_90_12".into(),
+            width_mm: 3.5,
+        };
+        let mut ops = Ops25dConfig::default();
+        ops.tab_count = 4;
+        ops.tab_height_mm = 2.5;
+        ops.profile_cut_side = "outside".into();
+        let mut safety = Vec::new();
+        let passes = generate_chamfer_checked_with_ops(
+            &sh,
+            "top",
+            &tools,
+            "mdf",
+            &cfg,
+            &ops,
+            true,
+            &mut safety,
+        );
+        assert!(passes.is_empty());
+        assert!(
+            safety
+                .iter()
+                .any(|c| c.code == "chamfer_severs_tabs" && c.level == "error"),
+            "expected chamfer_severs_tabs, got: {safety:?}"
+        );
+    }
+
+    #[test]
+    fn surface_3d_center_pit_warns_for_shallower_vcarve_contour() {
+        let mut p = part();
+        p.width_mm = 100.0;
+        p.height_mm = 100.0;
+        p.outline = vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]];
+        p.v_carve_contours = vec![vec![[20.0, 20.0], [80.0, 20.0], [80.0, 80.0], [20.0, 80.0]]];
+        // Four corners are at Z=0, while the center (50, 50) drops to Z=-6 mm.
+        p.surface_triangles = vec![
+            [[40.0, 40.0, -6.0], [60.0, 40.0, -6.0], [60.0, 60.0, -6.0]],
+            [[40.0, 40.0, -6.0], [60.0, 60.0, -6.0], [40.0, 60.0, -6.0]],
+        ];
+        let sh = test_sheet(vec![p]);
+        let s3d = Surface3dConfig {
+            enabled: true,
+            roughing_tool_id: "endmill_6".into(),
+            finishing_tool_id: "ball_6".into(),
+            stock_to_leave_mm: 0.8,
+            finishing_stepover_pct: 15.0,
+            raster_angle_deg: 0.0,
+        };
+        let vc = VCarveConfig {
+            enabled: true,
+            tool_id: "vbit_90_12".into(),
+            flat_depth_mm: 2.0,
+        };
+        let mut checks = Vec::new();
+        check_surface_3d_cuts(
+            &sh,
+            "top",
+            Some(&s3d),
+            Some(&vc),
+            None,
+            &default_tools(),
+            "mdf",
+            &mut checks,
+        );
+        assert!(
+            checks.iter().any(|c| c.code == "air_cut_below_surface_3d"),
+            "center 3D pit under flat v-carve rectangle must warn: {checks:?}"
         );
     }
 }

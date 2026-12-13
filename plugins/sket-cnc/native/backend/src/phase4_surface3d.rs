@@ -192,6 +192,17 @@ fn footprint_segment_inside(
     })
 }
 
+/// A tapered ball only cuts with its tip radius at the surface, so stepover must
+/// follow that radius instead of the full shank diameter (which leaves ridges).
+fn rough_stepover_mm(tool: &ToolSpec) -> f64 {
+    if tool.tool_type == "tapered_ball" && tool.tip_radius_mm > 0.0 {
+        (2.0 * tool.tip_radius_mm * (tool.stepover_pct / 100.0))
+            .clamp(0.1, 2.0 * tool.tip_radius_mm)
+    } else {
+        (tool.diameter_mm * (tool.stepover_pct / 100.0).clamp(0.01, 1.0)).min(tool.diameter_mm)
+    }
+}
+
 /// Generate 3D roughing (Z-level clearing) and finishing (ball-nose raster) passes for parts with surface triangles.
 #[cfg(test)]
 pub fn generate_3d_surface_passes(
@@ -262,6 +273,8 @@ pub fn generate_3d_checked(
     for (name, tool) in [("roughing", &rough_tool), ("finishing", &finish_tool)] {
         if !tool.diameter_mm.is_finite()
             || tool.diameter_mm <= 0.0
+            || !tool.flute_length_mm.is_finite()
+            || tool.flute_length_mm <= 0.0
             || !tool.pass_depth_mm.is_finite()
             || tool.pass_depth_mm <= 0.0
             || !tool.feed_rate_mm_min.is_finite()
@@ -274,7 +287,7 @@ pub fn generate_3d_checked(
                 safety,
                 "S3D_INVALID_TOOL",
                 format!(
-                    "{name} tool has unusable diameter, pass depth, feed, plunge rate, or tip geometry"
+                    "{name} tool has unusable diameter, flute length, pass depth, feed, plunge rate, or tip geometry"
                 ),
             );
             return Vec::new();
@@ -533,9 +546,7 @@ pub fn generate_3d_checked(
             // not degenerate to a plunge at an isolated mesh sample.
             let max_depth = (-min_rough_z - cfg.stock_to_leave_mm - 0.05).max(0.0);
             let levels = (max_depth / step_z).ceil() as usize;
-            let rough_stepover = (rough_tool.diameter_mm
-                * (rough_tool.stepover_pct / 100.0).clamp(0.01, 1.0))
-            .min(rough_tool.diameter_mm);
+            let rough_stepover = rough_stepover_mm(&rough_tool);
             let stride = ((rough_stepover / dy.max(1e-9)).floor() as usize).max(1);
 
             for lvl in 1..=levels {
@@ -642,6 +653,22 @@ pub fn generate_3d_checked(
                 }
             }
             if !rough_segs.is_empty() {
+                let min_cut_z = rough_segs
+                    .iter()
+                    .filter(|s| s.move_kind != "rapid")
+                    .map(|s| s.from[2].min(s.to[2]))
+                    .fold(0.0f64, f64::min);
+                if -min_cut_z > rough_tool.flute_length_mm + 1e-6 {
+                    fail(
+                        safety,
+                        "S3D_FLUTE_REACH_INSUFFICIENT",
+                        format!(
+                            "Kikis kasar 3D {} sedalam {:.2} mm melebihi panjang flute pisau {} ({:.2} mm).",
+                            piece.name, -min_cut_z, rough_tool.name, rough_tool.flute_length_mm
+                        ),
+                    );
+                    return Vec::new();
+                }
                 result.push(ToolpathPass {
                     id: format!(
                         "3d_rough_s{}_{side}_{}_{}",
@@ -779,6 +806,22 @@ pub fn generate_3d_checked(
             return Vec::new();
         }
         if !fin_segs.is_empty() {
+            let min_cut_z = fin_segs
+                .iter()
+                .filter(|s| s.move_kind != "rapid")
+                .map(|s| s.from[2].min(s.to[2]))
+                .fold(0.0f64, f64::min);
+            if -min_cut_z > finish_tool.flute_length_mm + 1e-6 {
+                fail(
+                    safety,
+                    "S3D_FLUTE_REACH_INSUFFICIENT",
+                    format!(
+                        "Perapian akhir 3D {} sedalam {:.2} mm melebihi panjang flute pisau {} ({:.2} mm).",
+                        piece.name, -min_cut_z, finish_tool.name, finish_tool.flute_length_mm
+                    ),
+                );
+                return Vec::new();
+            }
             result.push(ToolpathPass {
                 id: format!(
                     "3d_finish_s{}_{side}_{}_{}",
@@ -854,6 +897,20 @@ mod tests {
             finishing_stepover_pct: 15.0,
             raster_angle_deg: 0.0,
         }
+    }
+
+    #[test]
+    fn tapered_ball_rough_stepover_follows_tip_radius_not_shank() {
+        let tools = default_tools();
+        let taper = tools.iter().find(|t| t.id == "taper_ball_r1").unwrap();
+        let step = rough_stepover_mm(taper);
+        assert!(
+            (step - 2.0 * taper.tip_radius_mm * taper.stepover_pct / 100.0).abs() < 1e-9,
+            "stepover {step} tidak memakai tip radius"
+        );
+        assert!(step <= 2.0 * taper.tip_radius_mm);
+        let endmill = tools.iter().find(|t| t.id == "endmill_6").unwrap();
+        assert!((rough_stepover_mm(endmill) - endmill.diameter_mm * 0.45).abs() < 1e-9);
     }
 
     #[test]
@@ -1002,6 +1059,40 @@ mod tests {
             ridge_contact >= -0.05,
             "ridge cutter envelope fell below ridge by {:.3} mm",
             -ridge_contact
+        );
+    }
+
+    #[test]
+    fn deep_relief_exceeding_flute_length_fails_closed() {
+        let sheet = fixture(
+            40.0,
+            30.0,
+            vec![
+                [[0.0, 0.0, -25.0], [40.0, 0.0, -25.0], [40.0, 30.0, -25.0]],
+                [[0.0, 0.0, -25.0], [40.0, 30.0, -25.0], [0.0, 30.0, -25.0]],
+            ],
+        );
+        let mut tools = default_tools();
+        for id in ["endmill_6", "ball_6"] {
+            let t = tools.iter_mut().find(|t| t.id == id).unwrap();
+            t.flute_length_mm = 12.0;
+        }
+        let mut checks = Vec::new();
+        let passes = generate_3d_checked(
+            &sheet,
+            "top",
+            &tools,
+            "softwood",
+            &config(),
+            5.0,
+            &mut checks,
+        );
+        assert!(passes.is_empty());
+        assert!(
+            checks
+                .iter()
+                .any(|c| c.code == "S3D_FLUTE_REACH_INSUFFICIENT" && c.level == "error"),
+            "expected S3D_FLUTE_REACH_INSUFFICIENT, got: {checks:?}"
         );
     }
 }

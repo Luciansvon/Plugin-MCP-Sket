@@ -1,6 +1,6 @@
 use crate::geom2d::{
-    bbox_2d, clean_polygon, ensure_ccw, fit_circle, is_simple_polygon, rotate_poly_90_cw_shifted,
-    signed_area, translate_poly,
+    bbox_2d, clean_polygon, dist, ensure_ccw, fit_circle, is_simple_polygon,
+    rotate_poly_90_cw_shifted, signed_area, translate_poly,
 };
 use crate::model::{
     CircleFit, CornerReliefConfig, DrillFeature, JobError, NestAndDxfResult, PartSpec, PlacedPart,
@@ -54,51 +54,134 @@ fn on_boundary(p: [f64; 2], outline: &[[f64; 2]]) -> bool {
         })
 }
 
-// An end rebate can share several edges with the perimeter. An exterior
-// relief removes part of its floor. Intersect the relieved outline with
-// the original convex floor, never adding material outside that floor.
-// Disconnected or otherwise invalid intersections fail validation below.
+fn point_in_or_on(point: [f64; 2], poly: &[[f64; 2]]) -> bool {
+    let mut inside = false;
+    let mut on = false;
+    for (a, b) in poly.iter().zip(poly.iter().cycle().skip(1)) {
+        if on_boundary(point, &[*a, *b]) {
+            on = true;
+        }
+        if (a[1] > point[1]) != (b[1] > point[1])
+            && point[0] < a[0] + (point[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1])
+        {
+            inside = !inside;
+        }
+    }
+    inside || on
+}
+
+fn param_on_segment(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let len2 = dx * dx + dy * dy;
+    if len2 <= 1e-18 {
+        return 0.0;
+    }
+    (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0.0, 1.0)
+}
+
+// An end rebate can share several edges with the perimeter. An exterior relief
+// removes part of its floor. Intersect the relieved outline with the relieved
+// floor using even-odd clipping so an L-shaped (concave) floor is handled as
+// well as a rectangle. Never add material outside that floor.
 fn clip_open_floor(outline: &[[f64; 2]], floor: &[[f64; 2]]) -> Vec<[f64; 2]> {
-    let mut clipped = outline.to_vec();
-    for (a, b) in floor.iter().zip(floor.iter().cycle().skip(1)) {
-        let side = |p: [f64; 2]| (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
-        if floor.iter().any(|&p| side(p) < -1e-8) {
-            return Vec::new();
-        }
-        let input = std::mem::take(&mut clipped);
-        for (&u, &v) in input.iter().zip(input.iter().cycle().skip(1)) {
-            let (du, dv) = (side(u), side(v));
-            if (du >= 0.) != (dv >= 0.) {
-                let t = du / (du - dv);
-                clipped.push([u[0] + t * (v[0] - u[0]), u[1] + t * (v[1] - u[1])]);
-            }
-            if dv >= 0. {
-                clipped.push(v);
+    let a = ensure_ccw(outline);
+    let b = ensure_ccw(floor);
+    if a.len() < 3 || b.len() < 3 {
+        return Vec::new();
+    }
+    let mut cuts_a: Vec<Vec<f64>> = vec![Vec::new(); a.len()];
+    let mut cuts_b: Vec<Vec<f64>> = vec![Vec::new(); b.len()];
+    for i in 0..a.len() {
+        let (p, q) = (a[i], a[(i + 1) % a.len()]);
+        let r = [q[0] - p[0], q[1] - p[1]];
+        for j in 0..b.len() {
+            let (u, v) = (b[j], b[(j + 1) % b.len()]);
+            let s = [v[0] - u[0], v[1] - u[1]];
+            let det = r[0] * s[1] - r[1] * s[0];
+            if det.abs() > 1e-12 {
+                let t = ((u[0] - p[0]) * s[1] - (u[1] - p[1]) * s[0]) / det;
+                let k = ((u[0] - p[0]) * r[1] - (u[1] - p[1]) * r[0]) / det;
+                if (-1e-9..=1.0 + 1e-9).contains(&t) && (-1e-9..=1.0 + 1e-9).contains(&k) {
+                    cuts_a[i].push(t.clamp(0.0, 1.0));
+                    cuts_b[j].push(k.clamp(0.0, 1.0));
+                }
+            } else {
+                // Collinear overlap: split both edges at the other's endpoints.
+                for &x in &[p, q] {
+                    if on_boundary(x, &[u, v]) {
+                        cuts_b[j].push(param_on_segment(x, u, v));
+                    }
+                }
+                for &x in &[u, v] {
+                    if on_boundary(x, &[p, q]) {
+                        cuts_a[i].push(param_on_segment(x, p, q));
+                    }
+                }
             }
         }
     }
-    // Clipping an exterior step exactly on a half-plane can leave a
-    // zero-area reversal along that plane. Collapse only runs on the same
-    // clipping line, never a bend on the original outline.
-    for (a, b) in floor.iter().zip(floor.iter().cycle().skip(1)) {
-        let dx = b[0] - a[0];
-        let dy = b[1] - a[1];
-        let on_line =
-            |p: [f64; 2]| (dx * (p[1] - a[1]) - dy * (p[0] - a[0])).abs() <= 1e-9 * dx.hypot(dy);
-        let n = clipped.len();
-        if n < 3 {
-            return Vec::new();
+    let mut pieces: Vec<[[f64; 2]; 2]> = Vec::new();
+    let collect = |poly: &[[f64; 2]], cuts: &[Vec<f64>], other: &[[f64; 2]], pieces: &mut Vec<[[f64; 2]; 2]>| {
+        for i in 0..poly.len() {
+            let (p, q) = (poly[i], poly[(i + 1) % poly.len()]);
+            let mut ts = vec![0.0, 1.0];
+            ts.extend(cuts[i].iter().copied());
+            ts.sort_by(f64::total_cmp);
+            ts.dedup_by(|x, y| (*x - *y).abs() <= 1e-9);
+            for w in ts.windows(2) {
+                let (t0, t1) = (w[0], w[1]);
+                if t1 - t0 <= 1e-9 {
+                    continue;
+                }
+                let a0 = [p[0] + (q[0] - p[0]) * t0, p[1] + (q[1] - p[1]) * t0];
+                let a1 = [p[0] + (q[0] - p[0]) * t1, p[1] + (q[1] - p[1]) * t1];
+                let mid = [(a0[0] + a1[0]) * 0.5, (a0[1] + a1[1]) * 0.5];
+                if !point_in_or_on(mid, other) {
+                    continue;
+                }
+                if pieces
+                    .iter()
+                    .any(|&[s, e]| (dist(s, a0) <= 1e-7 && dist(e, a1) <= 1e-7)
+                        || (dist(s, a1) <= 1e-7 && dist(e, a0) <= 1e-7))
+                {
+                    continue;
+                }
+                pieces.push([a0, a1]);
+            }
         }
-        clipped = (0..n)
-            .filter(|&i| {
-                ![clipped[(i + n - 1) % n], clipped[i], clipped[(i + 1) % n]]
-                    .into_iter()
-                    .all(on_line)
-            })
-            .map(|i| clipped[i])
-            .collect();
+    };
+    collect(&a, &cuts_a, &b, &mut pieces);
+    collect(&b, &cuts_b, &a, &mut pieces);
+
+    let mut rings = Vec::new();
+    while let Some(first) = pieces.pop() {
+        let mut ring = vec![first[0], first[1]];
+        for _ in 0..=pieces.len() {
+            let last = *ring.last().unwrap();
+            if dist(last, ring[0]) <= 1e-6 {
+                break;
+            }
+            let Some(idx) = pieces.iter().position(|&[s, _]| dist(s, last) <= 1e-6) else {
+                break;
+            };
+            ring.push(pieces.remove(idx)[1]);
+        }
+        if ring.len() >= 4 && dist(*ring.last().unwrap(), ring[0]) <= 1e-6 {
+            ring.pop();
+            let cleaned = clean_polygon(&ring);
+            if cleaned.len() >= 3
+                && is_simple_polygon(&cleaned)
+                && signed_area(&cleaned).abs() > 1e-6
+            {
+                rings.push(cleaned);
+            }
+        }
     }
-    clean_polygon(&clipped)
+    rings
+        .into_iter()
+        .max_by(|x, y| signed_area(x).total_cmp(&signed_area(y)))
+        .unwrap_or_default()
 }
 
 fn relieve_corners(
@@ -308,7 +391,7 @@ fn shift_instance_to_origin(
         })
         .collect();
 
-    let drills = part
+    let drills: Vec<DrillFeature> = part
         .drills
         .iter()
         .map(|d| DrillFeature {
@@ -319,7 +402,7 @@ fn shift_instance_to_origin(
         })
         .collect();
 
-    let v_carve_contours = part
+    let v_carve_contours: Vec<Vec<[f64; 2]>> = part
         .v_carve_contours
         .iter()
         .map(|c| translate_poly(&ensure_ccw(c), final_dx, final_dy))
@@ -338,12 +421,22 @@ fn shift_instance_to_origin(
         .collect();
 
     if relief.mode != "none"
-        && through_holes
+        && (through_holes
             .iter()
             .chain(pockets.iter().map(|p| &p.points))
             .any(|ring| {
                 !is_simple_polygon(ring) || !crate::validation::ring_inside(&final_outline, ring)
             })
+            || v_carve_contours.iter().any(|ring| {
+                !is_simple_polygon(ring) || !crate::validation::ring_inside(&final_outline, ring)
+            })
+            || drills.iter().any(|d| {
+                !crate::validation::contains_bore(
+                    &final_outline,
+                    d.center,
+                    d.diameter_mm * 0.5,
+                )
+            }))
     {
         return Err(JobError {
             code: "invalid_geometry",
@@ -1209,6 +1302,74 @@ mod audit_tests {
     }
 
     #[test]
+    fn obtuse_concave_corners_still_receive_dogbone_relief() {
+        // Notch openings of 100 and 110 degrees (turn -80 / -70 degrees).
+        for depth in [8.0, 7.27] {
+            let poly = vec![
+                [0.0, 0.0],
+                [100.0, 0.0],
+                [100.0, 100.0],
+                [60.0, 100.0],
+                [50.0, 100.0 - depth],
+                [40.0, 100.0],
+                [0.0, 100.0],
+            ];
+            let (out, added) = apply_corner_reliefs(&poly, "dogbone", 6.0, false);
+            assert_eq!(added, 1, "relief pada takik {depth} hilang");
+            assert!(is_simple_polygon(&out), "relief merusak kontur {depth}");
+            assert!(out.len() > poly.len());
+        }
+    }
+
+    #[test]
+    fn relief_revalidates_drills_and_carve_contours_against_new_outline() {
+        let mut p: PartSpec = serde_json::from_str(
+            r#"{"id":"notch","name":"n","thickness_mm":18,
+            "outline":[[0,0],[60,0],[60,60],[10,60],[10,10],[0,10]],
+            "drills":[{"center":[13,13],"diameter_mm":6,"depth_mm":8}]}"#,
+        )
+        .unwrap();
+        let cfg = CornerReliefConfig {
+            mode: "dogbone".into(),
+            tool_diameter_mm: 6.0,
+        };
+        // The dogbone at the concave corner eats into the Ø6 drill disc.
+        assert!(matches!(
+            shift_instance_to_origin(&p, &cfg, 1),
+            Err(JobError {
+                code: "invalid_geometry",
+                ..
+            })
+        ));
+        p.drills.clear();
+        p.v_carve_contours = vec![vec![[10., 13.], [25., 13.], [25., 25.], [10., 25.]]];
+        assert!(matches!(
+            shift_instance_to_origin(&p, &cfg, 1),
+            Err(JobError {
+                code: "invalid_geometry",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn open_l_shaped_rebate_floor_is_clipped_without_collapse() {
+        let p: PartSpec = serde_json::from_str(
+            r#"{"id":"lrebate","name":"l","thickness_mm":18,
+            "outline":[[0,0],[100,0],[100,100],[60,100],[60,40],[40,40],[40,100],[0,100]],
+            "pockets":[{"points":[[0,0],[100,0],[100,40],[40,40],[40,100],[0,100]],"depth_mm":9,"kind":"open"}]}"#,
+        )
+        .unwrap();
+        let cfg = CornerReliefConfig {
+            mode: "dogbone".into(),
+            tool_diameter_mm: 6.0,
+        };
+        let inst = shift_instance_to_origin(&p, &cfg, 1).expect("L rebate harus tetap valid");
+        assert!(inst.pockets[0].points.len() >= 3);
+        assert!(crate::validation::ring_inside(&inst.outline, &inst.pockets[0].points));
+    }
+
+    #[test]
     fn dxf_writer_skips_degenerate_entities() {
         let mut out = String::new();
         write_lwpolyline(&mut out, "X", &[[0.0, 0.0]], 1);
@@ -1225,6 +1386,8 @@ mod audit_tests {
             name: "L 2mm".into(),
             qty: 1,
             thickness_mm: 18.0,
+            width_mm: None,
+            height_mm: None,
             grain: "x".into(),
             side: "top".into(),
             outline: vec![
@@ -1245,6 +1408,7 @@ mod audit_tests {
             through_holes: vec![],
             v_carve_contours: vec![],
             surface_triangles: vec![[[75.0, 10.0, 0.0], [90.0, 10.0, -1.0], [75.0, 25.0, -2.0]]],
+            has_3d_surface: None,
         };
         let relief = CornerReliefConfig {
             mode: "t_bone".into(),
@@ -1277,6 +1441,8 @@ mod audit_tests {
             name: id.into(),
             qty: 1,
             thickness_mm,
+            width_mm: None,
+            height_mm: None,
             grain: grain.into(),
             side: "top".into(),
             outline: vec![[0.0, 0.0], [50.0, 0.0], [50.0, 30.0], [0.0, 30.0]],
@@ -1285,6 +1451,7 @@ mod audit_tests {
             through_holes: vec![],
             v_carve_contours: vec![],
             surface_triangles: vec![],
+            has_3d_surface: None,
         };
         let sheet = SheetConfig {
             width_mm: 300.0,

@@ -251,6 +251,14 @@ module BimaPlugin_sket_cnc
                safe_transaction_contents?(transaction, entries)
           raise IOError, "Jurnal pemulihan tidak valid: #{transaction}"
         end
+        temp = File.join(transaction, "#{JOURNAL_NAME}.tmp")
+        if temp_committed_state?(transaction, dir, entries, temp)
+          FileUtils.remove_entry(transaction)
+          next
+        end
+        # A stale or partial temp file must not block recovery once the journal
+        # and directory ownership have been verified.
+        discard_journal_temp!(transaction)
         if data['state'] == 'committing'
           rollback_transaction!(transaction, dir, entries)
         else
@@ -285,7 +293,9 @@ module BimaPlugin_sket_cnc
 
     def safe_transaction_contents?(transaction, entries)
       required = [JOURNAL_NAME] + entries.map { |entry| entry['backup'] }.compact
-      optional = entries.map { |entry| entry['stage'] }
+      # Only this exact temp name is ours; a broad *.tmp pattern would let an
+      # unrelated file inside the directory block or survive recovery.
+      optional = entries.map { |entry| entry['stage'] } + ["#{JOURNAL_NAME}.tmp"]
       restore_files = Dir.children(transaction).grep(/\Arestore-[a-f0-9]{12}\z/)
       allowed = required + optional + restore_files
       present = Dir.children(transaction)
@@ -299,6 +309,29 @@ module BimaPlugin_sket_cnc
       restore_files.all? { |name| restore_hashes.include?(Digest::SHA256.file(File.join(transaction, name)).hexdigest) }
     rescue SystemCallError
       false
+    end
+
+    def temp_committed_state?(transaction, dir, entries, temp)
+      return false unless File.file?(temp) && !File.symlink?(temp)
+
+      temp_data = JSON.parse(File.binread(temp, 1024 * 1024))
+      return false unless temp_data.is_a?(Hash) && temp_data['version'] == 2 &&
+                          temp_data['state'] == 'committed' && temp_data['entries'] == entries
+
+      entries.all? do |entry|
+        target = File.join(dir, entry['target'])
+        File.file?(target) && !File.symlink?(target) &&
+          Digest::SHA256.file(target).hexdigest == entry['stage_sha256']
+      end
+    rescue JSON::ParserError, SystemCallError
+      false
+    end
+
+    def discard_journal_temp!(transaction)
+      temp = File.join(transaction, "#{JOURNAL_NAME}.tmp")
+      File.unlink(temp) if File.file?(temp) && !File.symlink?(temp)
+    rescue SystemCallError
+      nil
     end
 
     def rollback_transaction!(transaction, dir, entries)

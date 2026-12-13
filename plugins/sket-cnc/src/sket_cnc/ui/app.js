@@ -39,6 +39,8 @@
     nestJobId: null,
     camJobId: null,
     panelReady: false,
+    boundOnce: false,
+    reviewTrigger: null,
     catalog: [],
     nestModelKey: '',
     camModelKey: '',
@@ -54,6 +56,8 @@
     dirtyAfterChange: false,
     reliefPrevBeforeSync: null
   };
+
+  const reducedMotionQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
 
   const TOOL_TYPES = {
     end_mill: 'Rata', compression: 'Compression', down_cut: 'Down-cut', drill: 'Bor',
@@ -744,10 +748,17 @@
       const st = preview && typeof preview.getState === 'function' ? preview.getState() : null;
       const spinning = !!(st && st.spinning);
       const is2d = !!(st && st.mode === '2d');
-      btn.textContent = spinning ? 'Jeda' : 'Putar';
-      btn.setAttribute('aria-pressed', spinning ? 'true' : 'false');
-      btn.classList.toggle('active-toggle', spinning);
-      btn.disabled = is2d;
+      const reduced = !!(st && st.reduced) || !!(reducedMotionQuery && reducedMotionQuery.matches);
+      if (reduced) {
+        btn.textContent = 'Putar dimatikan';
+        btn.title = 'Putaran otomatis dinonaktifkan karena preferensi gerakan minimal sistem. Putar manual dengan seret atau tombol panah.';
+      } else {
+        btn.textContent = spinning ? 'Jeda' : 'Putar';
+        btn.removeAttribute('title');
+      }
+      btn.setAttribute('aria-pressed', spinning && !reduced ? 'true' : 'false');
+      btn.classList.toggle('active-toggle', spinning && !reduced);
+      btn.disabled = is2d || reduced;
     };
     syncBtn('beg-preview-spin-btn', state.begToolPreview);
     syncBtn('tool-preview-spin-btn', state.toolPreview);
@@ -894,6 +905,7 @@
       spindle_rpm: parseNum('tool-rpm', 15000, 1)
     };
     if (existing && existing.flutes !== undefined) tool.flutes = existing.flutes;
+    if (existing && existing.upcut_length_mm !== undefined) tool.upcut_length_mm = existing.upcut_length_mm;
     return tool;
   }
 
@@ -2278,7 +2290,37 @@
         state.simPlayer.resize();
       }
     });
+    function trapFocusInContainer(e, container) {
+      if (!container) return;
+      const focusables = Array.prototype.slice.call(
+        container.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])')
+      ).filter((node) => node.offsetParent !== null && !node.closest('[hidden]'));
+      if (!focusables.length) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (!container.contains(document.activeElement)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      } else if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
     document.addEventListener('keydown', (e) => {
+      if (!el('cam-review').hidden) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          closeCamReview();
+          return;
+        }
+        if (e.key === 'Tab') {
+          trapFocusInContainer(e, el('cam-review'));
+          return;
+        }
+      }
       if (!state.simFullscreen) return;
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -2286,24 +2328,7 @@
         return;
       }
       if (e.key === 'Tab') {
-        const shell = el('sim-stage-shell');
-        if (!shell) return;
-        const focusables = Array.prototype.slice.call(
-          shell.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])')
-        ).filter((node) => node.offsetParent !== null && !node.closest('[hidden]'));
-        if (!focusables.length) return;
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        if (!shell.contains(document.activeElement)) {
-          e.preventDefault();
-          (e.shiftKey ? last : first).focus();
-        } else if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first.focus();
-        }
+        trapFocusInContainer(e, el('sim-stage-shell'));
       }
     });
     window.addEventListener('resize', () => {
@@ -2314,6 +2339,9 @@
   }
 
   function bindPreviewEvents() {
+    if (reducedMotionQuery && reducedMotionQuery.addEventListener) {
+      reducedMotionQuery.addEventListener('change', syncPreviewSpinButtons);
+    }
     el('tool-preview-3d-btn').addEventListener('click', () => setToolPreviewMode('3d'));
     el('tool-preview-2d-btn').addEventListener('click', () => setToolPreviewMode('2d'));
     if (el('tool-preview-spin-btn')) {
@@ -2521,6 +2549,12 @@
     });
     const analysis = rec.analysis;
 
+    const drillWarning = el('beg-drill-warning');
+    if (drillWarning) {
+      drillWarning.hidden = !rec.drillWarning;
+      drillWarning.textContent = rec.drillWarning || '';
+    }
+
     el('beg-parts-empty').hidden = state.parts.length > 0;
     el('beg-board-summary').hidden = state.parts.length === 0;
 
@@ -2694,7 +2728,8 @@
     const syncChecked = Boolean(el('beg-relief-sync') && el('beg-relief-sync').checked && state.reliefPrevBeforeSync !== null);
     el('beg-relief-sync-box').hidden = !(differs || syncChecked);
     if (!el('beg-relief-sync-box').hidden && curTool) {
-      el('beg-relief-sync-text').textContent = `Samakan diameter coakan sudut (${reliefDia} mm → ${curTool.diameter_mm} mm) dengan pisau ini`;
+      const fromDia = syncChecked ? Number(state.reliefPrevBeforeSync) : reliefDia;
+      el('beg-relief-sync-text').textContent = `Samakan diameter coakan sudut (${fromDia} mm → ${curTool.diameter_mm} mm) dengan pisau ini`;
     }
 
     el('beg-save-tools-bar').hidden = state.unsavedCatalogIds.length === 0;
@@ -2742,6 +2777,7 @@
       flipAxis: el('ds-flip-axis').value,
       pinDiaMm: parseNum('ds-pin-dia', 6, 0.5),
       pinDrills: rec.pinDrills,
+      drillWarning: rec.drillWarning,
       camEligible: camOk,
       nestEligible: eligibleNest(),
       dxfEligible: dxfOk,
@@ -2778,12 +2814,41 @@
     }
   }
 
+  function openCamReview(trigger) {
+    state.reviewTrigger = trigger || document.activeElement || null;
+    if (window.SketCamReview && typeof window.SketCamReview.open === 'function') window.SketCamReview.open();
+    else el('cam-review').hidden = false;
+    const title = el('review-title');
+    if (title) {
+      try { title.focus({ preventScroll: true }); } catch (err) { title.focus(); }
+    }
+  }
+
+  function closeCamReview() {
+    el('cam-review').hidden = true;
+    const trigger = state.reviewTrigger;
+    state.reviewTrigger = null;
+    if (trigger && typeof trigger.focus === 'function' && !trigger.closest('[hidden]')) {
+      try { trigger.focus({ preventScroll: true }); } catch (err) { trigger.focus(); }
+    }
+  }
+
+  function applyBeginnerSheetIndex(nest, idx) {
+    const select = el('beg-sheet-select');
+    if (!select || !nest || !Array.isArray(nest.sheets) || !nest.sheets[idx]) return;
+    const value = String(idx);
+    if (!Array.prototype.some.call(select.options, (option) => option.value === value)) return;
+    select.value = value;
+    updateNestSheetInfoTo(el('beg-sheet-info'), nest, idx);
+    renderSheetCanvasTo(el('beg-sheet-canvas'), nest.sheets[idx]);
+  }
+
   function bindEvents() {
     bindTabs();
     el('restore-parts').addEventListener('click', () => {
       if (!state.busy) restoreParts();
     });
-    el('review-hide').addEventListener('click', () => { el('cam-review').hidden = true; });
+    el('review-hide').addEventListener('click', closeCamReview);
     el('review-undo').addEventListener('click', () => {
       if (state.reviewUndo) applyReview(state.reviewUndo, null, '');
     });
@@ -2811,7 +2876,7 @@
     el('scan-model-btn').addEventListener('click', () => runGuarded(() => scanParts('model'), 'Memindai model dari SketchUp…'));
     el('primary-action').addEventListener('click', () => {
       const step = el('primary-action').dataset.step;
-      if (step === 'review') window.SketCamReview.open();
+      if (step === 'review') openCamReview(el('primary-action'));
       else if (step === 'scan') runGuarded(() => scanParts('auto'), 'Memindai papan dari SketchUp…');
       else if (step === 'nest') runGuarded(runNest, 'Menata lembaran papan dan membuat DXF…');
       else if (step === 'cam') runGuarded(runGenerateCam, 'Menghitung jalur potong CNC dan kode mesin…');
@@ -2824,6 +2889,7 @@
       const idx = Math.max(0, Math.min(state.sheetPreview.sheets.length - 1, Number(el('nest-sheet-select').value) || 0));
       updateNestSheetInfo(state.sheetPreview, idx);
       renderSheetCanvas(state.sheetPreview.sheets[idx]);
+      applyBeginnerSheetIndex(state.sheetPreview, idx);
     });
     el('scan-use-valid-btn').addEventListener('click', () => {
       if (!state.busy) acceptPendingScan();
@@ -3071,11 +3137,14 @@
     });
   }
 
-  async function init() {
+  async function initializePanel() {
     applyTheme(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-    bindEvents();
-    bindPreviewEvents();
-    bindSimEvents();
+    if (!state.boundOnce) {
+      bindEvents();
+      bindPreviewEvents();
+      bindSimEvents();
+      state.boundOnce = true;
+    }
     el('save-tools-btn').disabled = true;
     [
       'primary-action', 'scan-selection-btn', 'scan-model-btn', 'nest-btn', 'calc-25d-btn', 'calc-all-btn',
@@ -3087,36 +3156,44 @@
     resetToolForm();
     el('sim-state-box').hidden = false;
     el('sim-state-box').textContent = 'Pindai papan, lalu hitung jalur potong untuk memulai simulasi 3D.';
+    const ready = await callHost('panel_ready', {});
+    state.modelKey = ready.model_key || '';
+    state.panelReady = true;
+    el('save-tools-btn').disabled = false;
+    if (ready.model_title) {
+      el('model-label').textContent = ready.model_title;
+      el('model-label').hidden = false;
+    }
+    if (ready.library) {
+      state.tools = ready.library.tools || [];
+      state.materials = ready.library.materials || [];
+      state.material = ready.library.material || 'softwood';
+      state.catalog = (ready.library.catalog || []).filter((tool) => tool && !state.tools.some((active) => active.id === tool.id));
+      if (Array.prototype.some.call(el('material-select').options, (o) => o.value === state.material)) {
+        el('material-select').value = state.material;
+      }
+      renderTools();
+      renderToolCatalog();
+      if (ready.library.tool_errors?.length) {
+        setNotice(ready.library.tool_errors.map((entry) => entry.message).join(' '), true);
+      }
+      if (state.tools.length) fillToolForm(state.tools[0]);
+    }
+    ['scan-selection-btn', 'scan-model-btn', 'beg-scan-sel-btn', 'beg-scan-model-btn'].forEach((id) => { el(id).disabled = false; });
+    syncUiMode();
+    updatePrimaryAction();
+  }
+
+  async function init() {
     try {
-      const ready = await callHost('panel_ready', {});
-      state.modelKey = ready.model_key || '';
-      state.panelReady = true;
-      el('save-tools-btn').disabled = false;
-      if (ready.model_title) {
-        el('model-label').textContent = ready.model_title;
-        el('model-label').hidden = false;
-      }
-      if (ready.library) {
-        state.tools = ready.library.tools || [];
-        state.materials = ready.library.materials || [];
-        state.material = ready.library.material || 'softwood';
-        state.catalog = (ready.library.catalog || []).filter((tool) => tool && !state.tools.some((active) => active.id === tool.id));
-        if (Array.prototype.some.call(el('material-select').options, (o) => o.value === state.material)) {
-          el('material-select').value = state.material;
-        }
-        renderTools();
-        renderToolCatalog();
-        if (ready.library.tool_errors?.length) {
-          setNotice(ready.library.tool_errors.map((entry) => entry.message).join(' '), true);
-        }
-        if (state.tools.length) fillToolForm(state.tools[0]);
-      }
-      ['scan-selection-btn', 'scan-model-btn', 'beg-scan-sel-btn', 'beg-scan-model-btn'].forEach((id) => { el(id).disabled = false; });
-      syncUiMode();
-      updatePrimaryAction();
+      await initializePanel();
+      state.lastFailed = null;
+      el('retry-btn').hidden = true;
     } catch (err) {
       state.panelReady = false;
-      setNotice(err.message, true);
+      state.lastFailed = initializePanel;
+      setNotice(err && err.message ? err.message : String(err), true);
+      el('retry-btn').hidden = false;
     }
   }
 

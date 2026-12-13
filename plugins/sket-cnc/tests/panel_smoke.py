@@ -19,6 +19,14 @@ window.sketchup = {
 };
 """
 
+FORCE_TOOL_OVERLAY = """
+const originalGetContext = HTMLCanvasElement.prototype.getContext;
+HTMLCanvasElement.prototype.getContext = function (type, attrs) {
+  if ((type === 'webgl' || type === 'experimental-webgl') && this.classList && this.classList.contains('tool-canvas-el')) return null;
+  return originalGetContext.call(this, type, attrs);
+};
+"""
+
 FIXTURE_TOOLS = [
     {"id": "endmill_6", "number": 2, "name": "Pisau Rata 6 mm", "tool_type": "end_mill", "diameter_mm": 6.0, "flutes": 2, "v_angle_deg": 0.0, "pass_depth_mm": 3.5, "stepover_pct": 45.0, "feed_rate_mm_min": 1400.0, "plunge_rate_mm_min": 450.0, "spindle_rpm": 15000},
     {"id": "ball_6", "number": 4, "name": "Pisau Bulat 6 mm", "tool_type": "ball_nose", "diameter_mm": 6.0, "flutes": 2, "v_angle_deg": 0.0, "pass_depth_mm": 2.5, "stepover_pct": 15.0, "feed_rate_mm_min": 1200.0, "plunge_rate_mm_min": 400.0, "spindle_rpm": 16000},
@@ -1461,6 +1469,228 @@ def exercise_step2_maximized_and_dark(browser, output: Path) -> None:
     print("STEP2_MAX_AND_DARK_OK", round(danger_ratio, 2))
 
 
+def exercise_frontend_ui_fixes(browser, output: Path) -> None:
+    """Verify Frontend UI findings S5000-26, 27, 37, 48, 49, 50, 51 and 52."""
+    # S5000-26, 37, 49, 50, 52: beginner flow with forced tool-preview overlay.
+    page = browser.new_page(viewport={"width": 1040, "height": 720}, reduced_motion="reduce")
+    errors = []
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    page.add_init_script(HOST_SCRIPT)
+    page.add_init_script(FORCE_TOOL_OVERLAY)
+    page.goto(PANEL.as_uri())
+    page.wait_for_function("() => window.cncRequests.some((r) => r.action === 'panel_ready')")
+    ui_tools = [{**FIXTURE_TOOLS[0], "id": "endmill_8", "number": 3, "name": "Pisau Rata 8 mm", "diameter_mm": 8.0}]
+    reply(page, result={"model_title": "UI Fix", "model_key": "model:ui", "library": {"tools": ui_tools, "catalog": [], "materials": [], "material": "softwood"}})
+
+    drill_parts = [{**FIXTURE_PARTS[0], "name": "Papan Lubang", "thickness_mm": 18.0, "drills": [
+        {"center": [100, 100], "diameter_mm": 5.0, "depth_mm": 30.0, "side": "top"},
+        {"center": [200, 200], "diameter_mm": 16.0, "depth_mm": 40.0, "side": "bottom"},
+    ]}]
+    page.locator("#beg-scan-sel-btn").click()
+    reply(page, result={"model_title": "UI Fix", "part_count": 1, "parts": drill_parts})
+    multi_sheet = copy.deepcopy(FIXTURE_NEST)
+    multi_sheet["sheets"].append({
+        "sheet_index": 1, "width_mm": 1220.0, "length_mm": 2440.0,
+        "efficiency_pct": 12.0, "waste_pct": 88.0,
+        "pieces": [{"name": "Keping kedua", "thickness_mm": 18.0, "x_mm": 10.0, "y_mm": 10.0,
+                    "width_mm": 200.0, "height_mm": 150.0, "outline": [[10, 10], [210, 10], [210, 160], [10, 160]]}],
+    })
+    page.locator("#beg-nest-btn").click()
+    reply(page, result=multi_sheet)
+    expect(page.locator("#beg-sheet-select option")).to_have_count(2)
+
+    # S5000-52: sheet switches are mirrored in both directions.
+    switch_to_expert_mode(page)
+    page.locator("#tab-parts").click()
+    expect(page.locator("#nest-sheet-bar")).to_be_visible()
+    page.locator("#nest-sheet-select").select_option("1")
+    assert page.evaluate("document.getElementById('beg-sheet-select').value") == "1"
+    page.locator("#nest-sheet-select").select_option("0")
+    assert page.evaluate("document.getElementById('beg-sheet-select').value") == "0"
+    page.locator("#ui-mode-toggle-btn").click()
+    expect(page.locator("#beg-step-1")).to_be_visible()
+    page.locator("#beg-sheet-select").select_option("1")
+    expect(page.locator("#nest-sheet-select")).to_have_value("1")
+    page.locator("#beg-sheet-select").select_option("0")
+    expect(page.locator("#nest-sheet-select")).to_have_value("0")
+    page.locator("#beg-next-step2-btn").click()
+    expect(page.locator("#beg-step-2")).to_be_visible()
+
+    # S5000-26: overlay lives on a canvas-only wrapper and does not cover the caption.
+    page.wait_for_function("() => !!document.querySelector('#beg-tool-preview-card .tool-preview-overlay')")
+    page.locator("#beg-tool-preview-card .beg-preview-caption").scroll_into_view_if_needed()
+    overlay_info = page.evaluate("""() => {
+      const canvas = document.getElementById('beg-tool-preview-canvas');
+      const overlay = document.querySelector('#beg-tool-preview-card .tool-preview-overlay');
+      const caption = document.querySelector('#beg-tool-preview-card .beg-preview-caption');
+      const rect = caption.getBoundingClientRect();
+      const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      return {
+        wrapped: !!canvas.closest('.tool-preview-stage'),
+        overlayParent: overlay ? overlay.parentElement.className : null,
+        captionParent: caption.parentElement.className,
+        pointerEvents: overlay ? getComputedStyle(overlay).pointerEvents : null,
+        hitInCaption: !!(hit && caption.contains(hit))
+      };
+    }""")
+    assert overlay_info["wrapped"], overlay_info
+    assert "tool-preview-stage" in overlay_info["overlayParent"], overlay_info
+    assert "tool-preview-host" in overlay_info["overlayParent"], overlay_info
+    assert "beg-preview-caption" not in overlay_info["overlayParent"], overlay_info
+    assert overlay_info["pointerEvents"] == "none", overlay_info
+    assert overlay_info["hitInCaption"], overlay_info
+
+    # S5000-49: reduced motion disables the preview spin button with an explanation.
+    spin = page.locator("#beg-preview-spin-btn")
+    expect(spin).to_be_disabled()
+    expect(spin).to_have_attribute("aria-pressed", "false")
+    expect(spin).to_have_text("Putar dimatikan")
+    assert "gerakan minimal" in (spin.get_attribute("title") or "")
+
+    # S5000-50: sync text shows the original relief diameter, not the synced one.
+    expect(page.locator("#beg-relief-sync-box")).to_be_visible()
+    page.locator("#beg-relief-sync").check()
+    expect(page.locator("#relief-dia")).to_have_value("8")
+    sync_text = page.locator("#beg-relief-sync-text").inner_text()
+    assert "6 mm → 8 mm" in sync_text and "8 mm → 8 mm" not in sync_text, sync_text
+    page.locator("#beg-relief-sync").uncheck()
+    expect(page.locator("#relief-dia")).to_have_value("6")
+
+    # S5000-37: drill needs are collected from both sides and surfaced to the user.
+    expect(page.locator("#beg-drill-warning")).to_be_visible()
+    warning_text = page.locator("#beg-drill-warning").inner_text()
+    assert "Ø5" in warning_text and "Ø16" in warning_text, warning_text
+    drill_report = page.evaluate("""() => {
+      const parts = [{id: 'p', name: 'Papan', qty: 1, thickness_mm: 18, pockets: [], through_holes: [], drills: [
+        {diameter_mm: 5, depth_mm: 30, side: 'top'},
+        {diameter_mm: 5, depth_mm: 22, side: 'bottom'},
+        {diameter_mm: 16, depth_mm: 40, side: 'bottom'}
+      ]}];
+      const endmill = {id: 'em8', number: 1, name: 'Endmill 8', tool_type: 'end_mill', diameter_mm: 8, flute_length_mm: 28, pass_depth_mm: 3, feed_rate_mm_min: 1000, plunge_rate_mm_min: 300, spindle_rpm: 15000};
+      const none = window.SketBeginner.recommendTools({parts, material: 'softwood', tools: [endmill], catalog: []});
+      const solved = window.SketBeginner.recommendTools({
+        parts, material: 'softwood',
+        tools: [endmill, {id: 'drill5', number: 2, name: 'Bor 5', tool_type: 'drill', diameter_mm: 5.02, flute_length_mm: 35, pass_depth_mm: 2, feed_rate_mm_min: 600, plunge_rate_mm_min: 250, spindle_rpm: 5000}],
+        catalog: [{id: 'forst16', number: 3, name: 'Forstner 16', tool_type: 'forstner', diameter_mm: 16, flute_length_mm: 50, pass_depth_mm: 2, feed_rate_mm_min: 600, plunge_rate_mm_min: 250, spindle_rpm: 5000, catalog_only: true}]
+      });
+      const helix = window.SketBeginner.recommendTools({
+        parts: [{...parts[0], drills: [{diameter_mm: 12, depth_mm: 20, side: 'top'}]}],
+        material: 'softwood',
+        tools: [{...endmill, id: 'em11', name: 'Endmill 11', diameter_mm: 11, flute_length_mm: 25}],
+        catalog: []
+      });
+      const summary = window.SketBeginner.buildOperatorSummary({parts, options: none.options, drillWarning: none.drillWarning});
+      return {
+        needs: none.drillNeeds,
+        unsupported: none.unsupportedDrills,
+        warning: none.drillWarning,
+        solvedCount: solved.unsupportedDrills.length,
+        helixCount: helix.unsupportedDrills.length,
+        summaryHasWarning: summary.includes('Kebutuhan mata bor:') && summary.includes('Ø5')
+      };
+    }""")
+    assert [(n["diameterMm"], n["depthMm"], n["sides"]) for n in drill_report["needs"]] == [
+        (5, 30, ["bottom", "top"]), (16, 40, ["bottom"])
+    ], drill_report["needs"]
+    assert len(drill_report["unsupported"]) == 2, drill_report["unsupported"]
+    assert "toleransi 0,05 mm" in drill_report["warning"], drill_report["warning"]
+    assert "\u2014" not in drill_report["warning"], drill_report["warning"]
+    assert drill_report["solvedCount"] == 0 and drill_report["helixCount"] == 0, drill_report
+    assert drill_report["summaryHasWarning"], drill_report
+
+    assert not errors, errors
+    page.close()
+    print("FRONTEND_UI_26_37_49_50_52_OK")
+
+    # S5000-49 control: no-preference keeps the spin button usable.
+    normal = browser.new_page(viewport={"width": 1040, "height": 720}, reduced_motion="no-preference")
+    normal.add_init_script(HOST_SCRIPT)
+    normal.goto(PANEL.as_uri())
+    normal.wait_for_function("() => window.cncRequests.some((r) => r.action === 'panel_ready')")
+    reply(normal, result={"model_key": "model:normal", "library": {"tools": FIXTURE_TOOLS, "catalog": [], "materials": [], "material": "softwood"}})
+    normal.locator("#beg-scan-sel-btn").click()
+    reply(normal, result={"parts": FIXTURE_PARTS})
+    normal.locator("#beg-nest-btn").click()
+    reply(normal, result=FIXTURE_NEST)
+    normal.locator("#beg-next-step2-btn").click()
+    expect(normal.locator("#beg-preview-spin-btn")).to_be_enabled()
+    expect(normal.locator("#beg-preview-spin-btn")).to_have_text("Putar")
+    normal.close()
+
+    # S5000-27: a failed panel_ready shows retry; retry reruns init without duplicate listeners.
+    retry = browser.new_page(viewport={"width": 1040, "height": 720}, reduced_motion="reduce")
+    retry_errors = []
+    retry.on("pageerror", lambda err: retry_errors.append(str(err)))
+    retry.add_init_script(HOST_SCRIPT)
+    retry.goto(PANEL.as_uri())
+    retry.wait_for_function("() => window.cncRequests.some((r) => r.action === 'panel_ready')")
+    reply(retry, error="Penghubung belum siap.")
+    expect(retry.locator("#retry-btn")).to_be_visible()
+    expect(retry.locator("#notice")).to_contain_text("Penghubung belum siap.")
+    expect(retry.locator("#save-tools-btn")).to_be_disabled()
+    retry.locator("#retry-btn").click()
+    retry.wait_for_function("() => window.cncRequests.filter((r) => r.action === 'panel_ready').length === 2")
+    reply(retry, result={"model_title": "UI Fix", "model_key": "model:retry", "library": {"tools": FIXTURE_TOOLS, "catalog": [], "materials": [], "material": "softwood"}})
+    expect(retry.locator("#retry-btn")).to_be_hidden()
+    expect(retry.locator("#save-tools-btn")).to_be_enabled()
+    scan_before = retry.evaluate("window.cncRequests.filter((r) => r.action === 'scan_parts').length")
+    retry.locator("#scan-selection-btn").click()
+    retry.wait_for_function("() => window.cncRequests.some((r) => r.action === 'scan_parts')")
+    scan_after = retry.evaluate("window.cncRequests.filter((r) => r.action === 'scan_parts').length")
+    assert scan_after == scan_before + 1, (scan_before, scan_after)
+    assert not retry_errors, retry_errors
+    retry.close()
+    print("PANEL_READY_RETRY_OK")
+
+    # S5000-48: review dialog role, focus on open, and Escape returns focus.
+    review = browser.new_page(viewport={"width": 1040, "height": 720}, reduced_motion="reduce")
+    review_errors = []
+    review.on("pageerror", lambda err: review_errors.append(str(err)))
+    review.add_init_script(HOST_SCRIPT)
+    review.goto(PANEL.as_uri())
+    review.wait_for_function("() => window.cncRequests.some((r) => r.action === 'panel_ready')")
+    reply(review, result={"model_key": "model:review", "library": {"tools": FIXTURE_TOOLS, "catalog": [], "materials": [], "material": "softwood"}})
+    switch_to_expert_mode(review)
+    expect(review.locator("#cam-review")).to_have_attribute("role", "dialog")
+    expect(review.locator("#cam-review")).to_have_attribute("aria-modal", "true")
+    expect(review.locator("#cam-review")).to_have_attribute("aria-labelledby", "review-title")
+    review.locator("#scan-selection-btn").click()
+    reply(review, result={"parts": FIXTURE_PARTS})
+    review.locator("#tab-ops25d").click()
+    review.locator("#calc-25d-btn").click()
+    blocked_cam = {**FIXTURE_CAM, "safety_checks": [{"level": "error", "code": "no_tabs", "message": "Uji dialog."}]}
+    reply(review, result=blocked_cam)
+    expect(review.locator("#primary-action")).to_have_text("Periksa masalah")
+    review.locator("#primary-action").click()
+    expect(review.locator("#cam-review")).to_be_visible()
+    assert review.evaluate("document.activeElement && document.activeElement.id") == "review-title"
+    review.keyboard.press("Escape")
+    expect(review.locator("#cam-review")).to_be_hidden()
+    assert review.evaluate("document.activeElement && document.activeElement.id") == "primary-action"
+    assert not review_errors, review_errors
+    review.close()
+    print("REVIEW_DIALOG_ESCAPE_OK")
+
+    # S5000-51: touch targets reach 44px at minimum dialog width.
+    touch = browser.new_page(viewport={"width": 420, "height": 520}, reduced_motion="reduce")
+    touch.add_init_script(HOST_SCRIPT)
+    touch.goto(PANEL.as_uri())
+    sizes = touch.evaluate("""() => {
+      const minHeight = (selector) => {
+        const node = document.querySelector(selector);
+        return node ? Math.round(parseFloat(getComputedStyle(node).minHeight)) : -1;
+      };
+      return {
+        stateSelect: minHeight('#nest-sheet-select'),
+        codeSummary: minHeight('.code-preview summary'),
+        begSummary: minHeight('.beg-optional summary')
+      };
+    }""")
+    assert sizes["stateSelect"] >= 44 and sizes["codeSummary"] >= 44 and sizes["begSummary"] >= 44, sizes
+    touch.close()
+    print("TOUCH_TARGETS_44PX_OK")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--browser", type=Path)
@@ -1480,6 +1710,7 @@ def main() -> None:
                 exercise_scan_and_sheet_switcher(browser, args.output, w, h)
                 exercise_fullscreen_and_scrap(browser, args.output, w, h)
             exercise_features(browser, args.output)
+            exercise_frontend_ui_fixes(browser, args.output)
             exercise_step2_maximized_and_dark(browser, args.output)
             exercise_sim_integration(browser, args.output)
             exercise_cache_invalidation(browser)

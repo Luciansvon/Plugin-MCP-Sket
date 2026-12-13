@@ -392,7 +392,7 @@ module BimaPlugin_sket_cnc
 
       names = JOB_FILES.dup
       begin
-        names.concat(Dir.children(directory).grep(/\Aresponse\.json\.[a-f0-9-]+\.tmp\z/i))
+        names.concat(Dir.children(directory).grep(/\Aresponse\.json\.[a-f0-9-]+\.tmp(?:\.\d+-\d+\.tmp)?\z/i))
       rescue SystemCallError
         return false
       end

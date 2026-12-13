@@ -78,14 +78,18 @@
   // Exact parity with phase2_cam25d.rs::compression_hpl_entry.
   function compressionHplEntry(tool, material) {
     if (material !== 'plywood_hpl' || !tool || tool.tool_type !== 'compression') return null;
-    if (tool.id === 'comp_6') return 6.0;
-    if (tool.id === 'comp_8') return 8.0;
-    return null;
+    const explicit = Number(tool.upcut_length_mm);
+    if (tool.upcut_length_mm !== undefined && tool.upcut_length_mm !== null && Number.isFinite(explicit) && explicit > 0) {
+      return explicit;
+    }
+    const byId = { comp_4: 4.0, comp_6: 5.5, comp_6_lr: 5.5, comp_8: 7.0, comp_10: 8.0, comp_12: 9.0 };
+    return Object.prototype.hasOwnProperty.call(byId, tool.id) ? byId[tool.id] : null;
   }
 
   function checkToolEligibility(tool, opts) {
     const material = (opts && opts.material) || 'softwood';
     const requiredDepthMm = Number((opts && opts.requiredDepthMm) || 0);
+    const minPocketDepthMm = opts && opts.minPocketDepthMm !== undefined ? opts.minPocketDepthMm : null;
     if (!isValidCuttingTool(tool)) {
       return { ok: false, reason: 'Jenis atau parameter pisau ini belum didukung CAM 2.5D.' };
     }
@@ -101,7 +105,8 @@
     if (typeof mult !== 'number') {
       return { ok: false, reason: 'Jenis bahan tidak dikenal.' };
     }
-    const effPass = Number(tool.pass_depth_mm) * mult;
+    const passD = Number(tool.pass_depth_mm);
+    let effPass = passD * mult;
     const maxPass = Math.min(dia * 1.5, flute);
     if (effPass > maxPass + 1e-6) {
       return { ok: false, reason: 'Kikisan per lapis melebihi batas aman 1,5 kali diameter pisau.' };
@@ -114,10 +119,19 @@
           reason: 'Syarat kedalaman masuk lapisan HPL untuk pisau kompresi ini belum terverifikasi.'
         };
       }
+      if (passD + 1e-6 >= entry) {
+        effPass = Math.min(passD, Math.max(effPass, entry));
+      }
       if (effPass + 1e-6 < entry) {
         return {
           ok: false,
           reason: `Kikisan efektif (${fmt(effPass, 1)} mm) di bawah syarat masuk HPL (${fmt(entry, 1)} mm).`
+        };
+      }
+      if (minPocketDepthMm !== null && minPocketDepthMm + 1e-6 < entry) {
+        return {
+          ok: false,
+          reason: `Ada kantong dangkal (${fmt(minPocketDepthMm, 1)} mm) di bawah zona masuk kompresi (${fmt(entry, 1)} mm).`
         };
       }
     }
@@ -150,6 +164,7 @@
   function analyzeBoards(parts) {
     const list = Array.isArray(parts) ? parts : [];
     const bucketMap = new Map();
+    const drillMap = new Map();
     const thickParts = [];
     const standardParts = [];
     const smallParts = [];
@@ -159,6 +174,7 @@
     let hasBottomFeatures = false;
     let has3dSurface = false;
     let minHoleSpanMm = null;
+    let minPocketDepthMm = null;
 
     list.forEach((p) => {
       if (!p) return;
@@ -200,11 +216,26 @@
       if (p.side === 'bottom') hasBottomFeatures = true;
       (Array.isArray(p.pockets) ? p.pockets : []).forEach((pk) => {
         if (pk && pk.side === 'bottom') hasBottomFeatures = true;
+        const d = Number(pk && pk.depth_mm);
+        if (Number.isFinite(d) && d > 0) {
+          const effD = th > 0 ? Math.min(d, th) : d;
+          if (minPocketDepthMm === null || effD < minPocketDepthMm) minPocketDepthMm = effD;
+        }
         const span = ringMinSpan(pk && pk.points);
         if (span !== null && (minHoleSpanMm === null || span < minHoleSpanMm)) minHoleSpanMm = span;
       });
       (Array.isArray(p.drills) ? p.drills : []).forEach((dr) => {
-        if (dr && dr.side === 'bottom') hasBottomFeatures = true;
+        if (!dr) return;
+        const side = dr.side === 'bottom' ? 'bottom' : 'top';
+        if (side === 'bottom') hasBottomFeatures = true;
+        const dia = Number(dr.diameter_mm);
+        if (!Number.isFinite(dia) || dia <= 0) return;
+        const key = dia.toFixed(3);
+        if (!drillMap.has(key)) drillMap.set(key, { diameterMm: dia, depthMm: 0, sides: new Set() });
+        const entry = drillMap.get(key);
+        const depth = Number(dr.depth_mm);
+        if (Number.isFinite(depth) && depth > entry.depthMm) entry.depthMm = depth;
+        entry.sides.add(side);
       });
       (Array.isArray(p.through_holes) ? p.through_holes : []).forEach((ring) => {
         const span = ringMinSpan(ring);
@@ -216,6 +247,9 @@
     });
 
     const buckets = Array.from(bucketMap.values()).sort((a, b) => b.thicknessMm - a.thicknessMm);
+    const drillNeeds = Array.from(drillMap.values())
+      .map((d) => ({ diameterMm: d.diameterMm, depthMm: d.depthMm, sides: Array.from(d.sides).sort() }))
+      .sort((a, b) => a.diameterMm - b.diameterMm);
     return {
       partCount: list.length,
       totalQty,
@@ -228,7 +262,9 @@
       hasMixedThick: thickParts.length > 0 && standardParts.length > 0,
       hasBottomFeatures,
       has3dSurface,
-      minHoleSpanMm
+      drillNeeds,
+      minHoleSpanMm,
+      minPocketDepthMm
     };
   }
 
@@ -366,6 +402,30 @@
     }
   }
 
+  const HELIX_TOOL_TYPES = ['end_mill', 'down_cut', 'compression'];
+
+  // A drill hole is solvable by a matching precision bit/Forstner or a smaller helical endmill with enough flute.
+  function hasDrillSolution(tool, need) {
+    if (!tool) return false;
+    const dia = Number(tool.diameter_mm);
+    if (!Number.isFinite(dia) || dia <= 0) return false;
+    const flute = effectiveFluteMm(tool);
+    if (!Number.isFinite(flute) || flute + 1e-6 < Number(need.depthMm || 0)) return false;
+    const precision = (tool.tool_type === 'drill' || tool.tool_type === 'forstner')
+      && Math.abs(dia - Number(need.diameterMm)) <= 0.05 + 1e-9;
+    const helical = HELIX_TOOL_TYPES.includes(tool.tool_type) && dia <= Number(need.diameterMm) - 0.6 + 1e-9;
+    return precision || helical;
+  }
+
+  function drillWarningText(needs) {
+    if (!needs.length) return '';
+    const details = needs.map((d) => {
+      const helixMax = Math.max(0.5, Number(d.diameterMm) - 0.6);
+      return `Ø${fmt(d.diameterMm, 2)} mm sedalam ${fmt(d.depthMm, 1)} mm (sisi ${d.sides.join(', ')}): tidak ada mata bor presisi/Forstner dalam toleransi 0,05 mm, dan tidak ada endmill heliks Ø${fmt(helixMax, 2)} mm atau lebih kecil yang cukup panjang`;
+    });
+    return 'Lubang bor berikut belum punya solusi: ' + details.join('; ') + '. Siapkan mata bor atau endmill yang sesuai di pustaka aktif atau katalog, lalu hitung ulang.';
+  }
+
   function recommendTools(opts) {
     const parts = (opts && opts.parts) || [];
     const material = (opts && opts.material) || 'softwood';
@@ -391,9 +451,19 @@
       merged.push({ tool: t, source: 'catalog' });
     });
 
+    const drillNeeds = Array.isArray(analysis.drillNeeds) ? analysis.drillNeeds : [];
+    const unsupportedDrills = drillNeeds
+      .filter((need) => !merged.some((entry) => hasDrillSolution(entry.tool, need)))
+      .map((need) => ({ diameterMm: need.diameterMm, depthMm: need.depthMm, sides: need.sides.slice() }));
+    const drillWarning = drillWarningText(unsupportedDrills);
+
     const eligible = [];
     merged.forEach((entry) => {
-      const check = checkToolEligibility(entry.tool, { material, requiredDepthMm });
+      const check = checkToolEligibility(entry.tool, {
+        material,
+        requiredDepthMm,
+        minPocketDepthMm: analysis.minPocketDepthMm
+      });
       if (!check.ok) return;
       eligible.push({
         entry,
@@ -436,7 +506,10 @@
       requiredDepthMm,
       materialNote: materialGuidance(material),
       options,
-      pinDrills
+      pinDrills,
+      drillNeeds,
+      unsupportedDrills,
+      drillWarning
     };
   }
 
@@ -597,6 +670,9 @@
 
     const reliefName = RELIEF_LABELS[ctx.reliefMode] || ctx.reliefMode || 'Dogbone';
     lines.push(`- Coakan sudut dalam: ${reliefName}${ctx.reliefMode === 'none' ? '' : ` (diameter ${fmt(ctx.reliefDiaMm, 1)} mm)`}`);
+    if (ctx.drillWarning) {
+      lines.push(`- Kebutuhan mata bor: ${ctx.drillWarning}`);
+    }
     lines.push('');
 
     lines.push('3. PENGERJAAN & MESIN PT');

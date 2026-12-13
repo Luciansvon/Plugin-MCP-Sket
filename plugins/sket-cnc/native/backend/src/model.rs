@@ -54,7 +54,7 @@ pub enum Command {
         double_sided: Option<DoubleSidedConfig>,
         #[serde(default)]
         surface_3d: Option<Surface3dConfig>,
-        #[serde(default = "default_machine")]
+        #[serde(default = "default_machine", deserialize_with = "normalized_enum")]
         machine: String,
         #[serde(default)]
         project_name: Option<String>,
@@ -70,12 +70,19 @@ fn default_machine() -> String {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct PartSpec {
     pub id: String,
     pub name: String,
     #[serde(default = "default_qty")]
     pub qty: usize,
     pub thickness_mm: f64,
+    #[allow(dead_code)]
+    #[serde(default, skip_serializing)]
+    pub width_mm: Option<f64>,
+    #[allow(dead_code)]
+    #[serde(default, skip_serializing)]
+    pub height_mm: Option<f64>,
     #[serde(default = "default_grain", deserialize_with = "normalized_enum")]
     pub grain: String,
     #[serde(default = "default_side", deserialize_with = "normalized_enum")]
@@ -91,6 +98,9 @@ pub struct PartSpec {
     pub v_carve_contours: Vec<Vec<[f64; 2]>>,
     #[serde(default)]
     pub surface_triangles: Vec<[[f64; 3]; 3]>,
+    #[allow(dead_code)]
+    #[serde(default, skip_serializing)]
+    pub has_3d_surface: Option<bool>,
 }
 
 fn default_qty() -> usize {
@@ -106,6 +116,7 @@ fn default_side() -> String {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct PocketFeature {
     pub points: Vec<[f64; 2]>,
     pub depth_mm: f64,
@@ -116,6 +127,7 @@ pub struct PocketFeature {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct DrillFeature {
     pub center: [f64; 2],
     pub diameter_mm: f64,
@@ -125,6 +137,7 @@ pub struct DrillFeature {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct SheetConfig {
     #[serde(default = "default_sheet_w")]
     pub width_mm: f64,
@@ -161,6 +174,7 @@ impl Default for SheetConfig {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct CornerReliefConfig {
     #[serde(default = "default_relief_mode", deserialize_with = "normalized_enum")]
     pub mode: String,
@@ -211,10 +225,13 @@ pub struct ToolSpec {
     pub cut_direction: String,
     #[serde(default)]
     pub tip_radius_mm: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upcut_length_mm: Option<f64>,
 }
 
 /// Legacy wire format: physical fields are optional so old saved tools still deserialize.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ToolSpecWire {
     id: String,
     number: u32,
@@ -239,6 +256,8 @@ struct ToolSpecWire {
     cut_direction: Option<String>,
     #[serde(default)]
     tip_radius_mm: Option<f64>,
+    #[serde(default)]
+    upcut_length_mm: Option<f64>,
 }
 
 impl From<ToolSpecWire> for ToolSpec {
@@ -268,6 +287,7 @@ impl From<ToolSpecWire> for ToolSpec {
             flute_length_mm: w.flute_length_mm.unwrap_or_else(|| default_flute_length(d)),
             cut_direction: w.cut_direction.unwrap_or_else(default_cut_direction),
             tip_radius_mm: w.tip_radius_mm.unwrap_or_else(default_tip_radius),
+            upcut_length_mm: w.upcut_length_mm,
         }
     }
 }
@@ -301,6 +321,7 @@ pub struct MaterialPreset {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Ops25dConfig {
     #[serde(default = "default_profile_tool")]
     pub profile_tool_id: String,
@@ -385,6 +406,7 @@ impl Default for Ops25dConfig {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct VCarveConfig {
     #[serde(default)]
     pub enabled: bool,
@@ -402,6 +424,7 @@ fn default_flat_depth() -> f64 {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct ChamferConfig {
     #[serde(default)]
     pub enabled: bool,
@@ -416,6 +439,7 @@ fn default_chamfer_w() -> f64 {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct DoubleSidedConfig {
     #[serde(default)]
     pub enabled: bool,
@@ -438,6 +462,7 @@ fn default_pin_depth() -> f64 {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Surface3dConfig {
     #[serde(default)]
     pub enabled: bool,

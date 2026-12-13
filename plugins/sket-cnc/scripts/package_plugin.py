@@ -8,6 +8,7 @@ import shlex
 import shutil
 import struct
 import subprocess
+import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -41,12 +42,18 @@ def validate_members(members: Mapping[str, bytes], *, allowed_roots: set[str] | 
         if any(part in {"", ".", ".."} for part in parts):
             raise ValueError(f"Path relatif tidak diizinkan: {raw_name!r}")
         for part in parts:
-            if any(ord(char) < 32 or char in _WINDOWS_INVALID for char in part) or part.endswith((" ", ".")):
+            if any(ord(char) < 32 or ord(char) == 0x7F or char in _WINDOWS_INVALID for char in part) or part.endswith((" ", ".")):
                 raise ValueError(f"Nama anggota tidak aman untuk Windows: {raw_name!r}")
-            if part.split(".", 1)[0].upper() in _WINDOWS_RESERVED:
+            stem = part.split(".", 1)[0].rstrip(" .").upper()
+            if stem in _WINDOWS_RESERVED:
                 raise ValueError(f"Nama perangkat Windows tidak diizinkan: {raw_name!r}")
         if allowed_roots is not None and parts[0] not in allowed_roots:
             raise ValueError(f"Path anggota berada di luar root yang diizinkan: {raw_name!r}")
+        if allowed_roots == {LOADER, PLUGIN_ID}:
+            if parts[0] == LOADER and len(parts) != 1:
+                raise ValueError(f"Loader tidak boleh memiliki turunan: {raw_name!r}")
+            if parts[0] == PLUGIN_ID and len(parts) < 2:
+                raise ValueError(f"Anggota plugin harus berada di dalam direktori {PLUGIN_ID}: {raw_name!r}")
         key = raw_name.casefold()
         if key in folded:
             raise ValueError(f"Nama anggota bentrok tanpa membedakan kapitalisasi: {folded[key]!r} dan {raw_name!r}")
@@ -83,8 +90,13 @@ def _cargo_build_environment(crate: Path, base_env: Mapping[str, str] | None = N
     add_prefix("./native/backend", ".")
     add_prefix(".\\native\\backend", ".")
     home = Path(environment.get("USERPROFILE") or environment.get("HOME", str(Path.home())))
-    add_prefix(Path(environment.get("CARGO_HOME", str(home / ".cargo"))), "CARGO_HOME")
-    add_prefix(Path(environment.get("RUSTUP_HOME", str(home / ".rustup"))), "RUSTUP_HOME")
+
+    def env_home(name: str, fallback: Path) -> Path:
+        value = environment.get(name)
+        return fallback if value is None or not value.strip() else Path(value)
+
+    add_prefix(env_home("CARGO_HOME", home / ".cargo"), "CARGO_HOME")
+    add_prefix(env_home("RUSTUP_HOME", home / ".rustup"), "RUSTUP_HOME")
     remap_args = [argument for prefix, replacement in prefixes.items() for argument in ("--remap-path-prefix", f"{prefix}={replacement}")]
 
     # The Windows linker otherwise embeds timestamps and a random PDB identifier.
@@ -99,7 +111,14 @@ def _cargo_build_environment(crate: Path, base_env: Mapping[str, str] | None = N
         lexer.whitespace_split = True
         flags = list(lexer)
     else:
-        config = f"target.{TARGET}.rustflags={json.dumps(remap_args)}"
+        # No environment override: keep rustflags already declared in the crate config.
+        config_path = absolute / ".cargo" / "config.toml"
+        configured: list[str] = []
+        if config_path.is_file():
+            with config_path.open("rb") as handle:
+                value = tomllib.load(handle).get("target", {}).get(TARGET, {}).get("rustflags", [])
+            configured = value.split() if isinstance(value, str) else [str(flag) for flag in value]
+        config = f"target.{TARGET}.rustflags={json.dumps([*configured, *remap_args])}"
         return environment, ["--config", config]
 
     flags.extend(remap_args)

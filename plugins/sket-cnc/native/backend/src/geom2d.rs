@@ -236,17 +236,56 @@ pub fn fit_circle(pts: &[[f64; 2]]) -> Option<CircleFit> {
     }
     let tol = (radius * 0.015).clamp(0.05, 0.35);
     let max_chord = 2.0 * radius * (2.5 * std::f64::consts::PI / n as f64).sin();
-    if cleaned.iter().enumerate().all(|(i, &p)| {
+    if !cleaned.iter().enumerate().all(|(i, &p)| {
         (dist([cx, cy], local(p)) - radius).abs() <= tol
             && dist(p, cleaned[(i + 1) % n]) <= max_chord + tol
     }) {
-        Some(CircleFit {
-            center: [cx + origin[0], cy + origin[1]],
-            radius_mm: radius,
-        })
-    } else {
-        None
+        return None;
     }
+    // Account for the expected chord sagitta sqrt(R^2 - (c/2)^2) so large
+    // valid inscribed polygons (e.g. 24-seg Ø100 mm) are not rejected while
+    // non-circular flat chords fail the angular-gap and chord checks.
+    for i in 0..n {
+        let a = local(cleaned[i]);
+        let b = local(cleaned[(i + 1) % n]);
+        let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+        let half_chord = (dist(a, b) * 0.5).min(radius);
+        let expected_mid_r = (radius * radius - half_chord * half_chord).max(0.0).sqrt();
+        if (dist([cx, cy], mid) - expected_mid_r).abs() > tol {
+            return None;
+        }
+    }
+    // Vertices must wrap the centre in small, evenly spaced angular steps.
+    // A flat closing edge leaves one huge gap and fails this test.
+    let angles: Vec<f64> = cleaned
+        .iter()
+        .map(|&p| {
+            let q = local(p);
+            (q[1] - cy).atan2(q[0] - cx)
+        })
+        .collect();
+    let mut gaps = Vec::with_capacity(n);
+    for i in 0..n {
+        let mut gap = angles[(i + 1) % n] - angles[i];
+        while gap <= 0.0 {
+            gap += std::f64::consts::TAU;
+        }
+        gaps.push(gap);
+    }
+    let angle_sum: f64 = gaps.iter().sum();
+    if (angle_sum - std::f64::consts::TAU).abs() > 1e-3
+        || gaps
+            .iter()
+            .copied()
+            .fold(0.0_f64, f64::max)
+            > std::f64::consts::FRAC_PI_4 + 0.05
+    {
+        return None;
+    }
+    Some(CircleFit {
+        center: [cx + origin[0], cy + origin[1]],
+        radius_mm: radius,
+    })
 }
 
 /// Offset a closed CCW polygon by `delta_mm` (>0 outward, <0 inward).
@@ -411,6 +450,46 @@ mod audit_tests {
         assert!(is_simple_polygon(&concave));
         assert!(!is_simple_polygon(&bow_tie));
         assert!(!is_simple_polygon(&hourglass));
+    }
+
+    #[test]
+    fn fit_circle_rejects_flat_chord_but_accepts_dense_ring() {
+        let dense: Vec<[f64; 2]> = (0..32)
+            .map(|i| {
+                let a = std::f64::consts::TAU * i as f64 / 32.0;
+                [10.0 * a.cos(), 10.0 * a.sin()]
+            })
+            .collect();
+        assert!(fit_circle(&dense).is_some(), "32-segmen lingkaran harus terdeteksi");
+
+        // Half circle closed by one long flat chord: vertices lie on a circle
+        // but neither the chord midpoint nor the angular gap test accepts it.
+        let d_shape: Vec<[f64; 2]> = (0..17)
+            .map(|i| {
+                let a = std::f64::consts::PI * i as f64 / 16.0;
+                [10.0 * a.cos(), 10.0 * a.sin()]
+            })
+            .collect();
+        assert!(fit_circle(&d_shape).is_none(), "D / setengah lingkaran tidak boleh jadi CIRCLE");
+
+        // Large 24-segment circle Ø100 mm (sagitta ~0.43 mm > 0.35 mm) must still fit,
+        // while a Ø100 mm D-shape must still be rejected.
+        let large_24: Vec<[f64; 2]> = (0..24)
+            .map(|i| {
+                let a = std::f64::consts::TAU * i as f64 / 24.0;
+                [50.0 * a.cos(), 50.0 * a.sin()]
+            })
+            .collect();
+        let fit = fit_circle(&large_24).expect("lingkaran 24-segmen Ø100 mm harus terdeteksi");
+        assert!((fit.radius_mm - 50.0).abs() < 0.05);
+
+        let large_d: Vec<[f64; 2]> = (0..13)
+            .map(|i| {
+                let a = std::f64::consts::PI * i as f64 / 12.0;
+                [50.0 * a.cos(), 50.0 * a.sin()]
+            })
+            .collect();
+        assert!(fit_circle(&large_d).is_none(), "bentuk D Ø100 mm tetap harus ditolak");
     }
 
     #[test]

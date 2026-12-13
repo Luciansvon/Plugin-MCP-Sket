@@ -406,15 +406,46 @@
     function jumpToNextCollision() {
       if (!kernel || !kernel.collisions) return null;
       var found = null;
-      var all = normalizeCollisions(kernel.collisions);
-      if (cam && Array.isArray(cam.sim_reports)) cam.sim_reports.forEach(function (report) {
-        var reports = report && Array.isArray(report.collisions) ? report.collisions : [];
-        reports.forEach(function (c) { all.push(c); });
+      var passes = Array.isArray(kernel.passes) ? kernel.passes : [];
+      var all = [];
+      var seen = Object.create(null);
+      function pushMapped(rawObj, gIdx, pId) {
+        if (!isFinite(gIdx) || gIdx < 0 || gIdx >= total) return;
+        var kKey = String(rawObj.kind || '') + '|' + String(pId || '') + '|' + gIdx;
+        if (seen[kKey]) return;
+        seen[kKey] = true;
+        var mapped = Object.assign({}, rawObj, { segIndex: gIdx, seg_index: gIdx });
+        all.push({ raw: mapped, segIndex: gIdx });
+      }
+      normalizeCollisions(kernel.collisions).forEach(function (c) {
+        var idx = finite(c.segIndex, finite(c.seg_index, finite(c.segment_index, NaN)));
+        pushMapped(c, idx, c.passId || c.pass_id || '');
       });
-      all = all.map(function (c) {
-        return { raw: c, segIndex: finite(c.segIndex, finite(c.seg_index, finite(c.segment_index, NaN))) };
-      }).filter(function (c) { return isFinite(c.segIndex) && c.segIndex >= 0 && c.segIndex < total; })
-        .sort(function (a, b) { return a.segIndex - b.segIndex; });
+      if (cam && Array.isArray(cam.sim_reports)) cam.sim_reports.forEach(function (report) {
+        if (report && report.sheet_index != null && Number(report.sheet_index) !== sheetIndex) return;
+        var reports = report && Array.isArray(report.collisions) ? report.collisions : [];
+        reports.forEach(function (c) {
+          if (!c || typeof c !== 'object') return;
+          var passId = String(c.pass_id || c.passId || '');
+          var cSide = String(c.side || (report && report.side) || 'top').toLowerCase().indexOf('bot') >= 0 ? 'bottom' : 'top';
+          var localIdx = finite(c.seg_index, finite(c.segIndex, finite(c.segment_index, NaN)));
+          var globalIdx = NaN;
+          if (passId && isFinite(localIdx) && localIdx >= 0) {
+            for (var pi = 0; pi < passes.length; pi++) {
+              var p = passes[pi];
+              if (p && p.passId === passId && p.side === cSide &&
+                  (p.sheetIndex == null || p.sheetIndex === sheetIndex)) {
+                var cand = p.startIndex + localIdx;
+                if (cand <= p.endIndex) { globalIdx = cand; break; }
+              }
+            }
+          } else if (!passId) {
+            globalIdx = localIdx;
+          }
+          pushMapped(c, globalIdx, passId);
+        });
+      });
+      all.sort(function (a, b) { return a.segIndex - b.segIndex; });
       all.some(function (c) {
         if (c.segIndex > index || (c.segIndex === index && frac < 1)) { found = c.raw; return true; }
         return false;
@@ -422,7 +453,7 @@
       if (!found) return null;
       pause();
       resetScrapState(false);
-      index = clamp(finite(found.segIndex, finite(found.seg_index, found.segment_index)), 0, Math.max(0, total - 1));
+      index = clamp(found.segIndex, 0, Math.max(0, total - 1));
       frac = 1;
       progress = total > 0 ? (index + frac) / total : 0;
       rebuild();
@@ -540,6 +571,10 @@
         }
       }
 
+      var rawOvercut = opt.overcut_mm !== undefined ? opt.overcut_mm
+        : (opt.overcutMm !== undefined ? opt.overcutMm
+        : (cam && cam.overcut_mm !== undefined ? cam.overcut_mm
+        : (cam && cam.overcutMm !== undefined ? cam.overcutMm : 0)));
       kernel = null;
       var K = global.SketSimKernel;
       if (K && typeof K.createKernel === 'function') {
@@ -551,7 +586,7 @@
           pieces: Array.isArray(sheet.pieces) ? sheet.pieces : [],
           toolpaths: selectedToolpaths, tools: tools,
           doubleSided: combined, focusPiece: focusPiece, flipAxis: flipAxis,
-          overcutMm: finite(opt.overcut_mm, finite(cam && cam.overcut_mm, 0)),
+          overcutMm: rawOvercut,
           simReports: cam && Array.isArray(cam.sim_reports) ? cam.sim_reports : []
         });
       }

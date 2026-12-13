@@ -170,11 +170,13 @@
     var type = normalizeToolType(o.tool_type || o.type || o.kind || '');
     var dia = finite(o.diameter_mm, finite(o.diameter, finite(o.dia, 6)));
     if (!(dia > 0)) dia = 6; // degenerate tool: safe substitute, no NaN
+    var explicitV = o.v_angle_deg !== undefined ? o.v_angle_deg : o.v_angle;
+    var defaultV = type === 'tapered_ball' ? 5.26 : (type === 'v_bit' ? 90 : 0);
     return {
       id: o.id == null ? '' : String(o.id),
       tool_type: type,
       diameter_mm: Math.min(200, dia),
-      v_angle_deg: finite(o.v_angle_deg, finite(o.v_angle, 90)),
+      v_angle_deg: finite(explicitV, defaultV),
       tip_radius_mm: Math.max(0, finite(o.tip_radius_mm, finite(o.tip_radius, 0))),
       flute_length_mm: Math.max(0, finite(o.flute_length_mm, 20)),
       shank_diameter_mm: Math.max(0, finite(o.shank_diameter_mm, dia))
@@ -261,6 +263,7 @@
       });
       passes.push({
         passId: passId,
+        sheetIndex: finite(pass.sheet_index, 0),
         startIndex: start,
         endIndex: segments.length - 1,
         side: side,
@@ -322,8 +325,10 @@
     var doubleSided = !!o.doubleSided;
     var disableKeyframes = !!o.disableKeyframes;
     var skipCollisions = !!o.skipCollisions;
-    var configuredOvercut = finite(o.overcut_mm, finite(o.overcutMm, 0));
-    var overcutInvalid = configuredOvercut < 0 || configuredOvercut > 1;
+    var rawOvercut = o.overcut_mm !== undefined ? o.overcut_mm : o.overcutMm;
+    var configuredOvercut = finite(rawOvercut, 0);
+    var overcutInvalid = (rawOvercut !== undefined && rawOvercut !== null && !isFinite(Number(rawOvercut))) ||
+      configuredOvercut < 0 || configuredOvercut > 1;
     var overcutMm = clamp(configuredOvercut, 0, 1);
     var sheetWidthMm = finite(o.sheetWidthMm, finite(o.widthMm, widthMm));
     var sheetLengthMm = finite(o.sheetLengthMm, finite(o.lengthMm, lengthMm));
@@ -532,6 +537,8 @@
     var baseCollisions = [];
     var initializing = true;
     var dirty = { minX: gridW, minY: gridH, maxX: -1, maxY: -1 };
+    var pendingDirty = { minX: gridW, minY: gridH, maxX: -1, maxY: -1 };
+    var pendingDirtyAll = true;
     var pos = total ? segments[0].from.slice() : [0, 0, 0];
     var activeSegment = total ? segments[0] : null;
     var workUsed = 0;
@@ -591,9 +598,26 @@
       if (gx > dirty.maxX) dirty.maxX = gx;
       if (gy < dirty.minY) dirty.minY = gy;
       if (gy > dirty.maxY) dirty.maxY = gy;
+      if (gx < pendingDirty.minX) pendingDirty.minX = gx;
+      if (gx > pendingDirty.maxX) pendingDirty.maxX = gx;
+      if (gy < pendingDirty.minY) pendingDirty.minY = gy;
+      if (gy > pendingDirty.maxY) pendingDirty.maxY = gy;
     }
     function dirtyCopy() {
       return { minX: dirty.minX, minY: dirty.minY, maxX: dirty.maxX, maxY: dirty.maxY };
+    }
+    function consumeDirty() {
+      var out = {
+        minX: pendingDirty.minX,
+        minY: pendingDirty.minY,
+        maxX: pendingDirty.maxX,
+        maxY: pendingDirty.maxY,
+        all: pendingDirtyAll
+      };
+      pendingDirty.minX = gridW; pendingDirty.minY = gridH;
+      pendingDirty.maxX = -1; pendingDirty.maxY = -1;
+      pendingDirtyAll = false;
+      return out;
     }
 
     function markDirtyVertex(vxIdx, vyIdx) {
@@ -756,72 +780,94 @@
       if (workUsed + steps > MAX_SEEK_STEPS) { budgetCollision(seg); return; }
       workUsed += steps;
       var arr = seg.side === 'bottom' && bottomDepths ? bottomDepths : topDepths;
-      var kind = null, severity = 'error', message = '', hit = null;
       var spoilLimit = thickness + (seg.operation === 'registration_pin' ? 2 : overcutMm) + 0.5;
       // A pure vertical retract is not a rapid through stock (AUD-04).
       var fullXY = Math.sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1]));
       var verticalRetract = b[2] > a[2] && fullXY < 1e-4;
+      var isRapid = seg.moveKind === 'rapid' || seg.moveKind === 'g0';
+      var cutting = !isRapid;
+      var toolRad = seg.tool.diameter_mm * 0.5;
+      var toolRadSq = toolRad * toolRad;
+      var sloped = isSlopedTool(seg.tool);
+      var spoilHit = null, oobHit = null, rapidHit = null, shankHit = null;
+
       for (var s = 0; s <= steps; s++) {
         var u = s / steps;
         var px = sx + dx * u, py = sy + dy * u, pz = sz + dz * u;
-        if (pz < -spoilLimit) {
-          kind = 'spoilboard_hit'; message = 'Spindle cut below spoilboard at Z' + pz.toFixed(2); hit = [px, py, pz]; break;
+        if (!spoilHit && pz < -spoilLimit) {
+          spoilHit = { kind: 'spoilboard_hit', message: 'Spindle cut below spoilboard at Z' + pz.toFixed(2), hit: [px, py, pz] };
         }
-        var cutting = seg.moveKind !== 'rapid' && seg.moveKind !== 'g0';
         var depth = Math.max(0, -pz);
-        var footprint = seg.tool.diameter_mm * 0.5;
-        if (cutting && depth > 0 && (px - footprint < 0 || py - footprint < 0 ||
-            px + footprint > sheetWidthMm || py + footprint > sheetLengthMm)) {
-          kind = 'sheet_oob'; message = 'Cutter footprint leaves the sheet'; hit = [px, py, pz]; break;
+        if (cutting && depth > 0 && !oobHit && (px - toolRad < -0.001 || py - toolRad < -0.001 ||
+            px + toolRad > sheetWidthMm + 0.001 || py + toolRad > sheetLengthMm + 0.001)) {
+          var footprint = sloped ? toolCutRadiusAtDepth(seg.tool, depth) : toolRad;
+          if (px - footprint < -0.001 || py - footprint < -0.001 ||
+              px + footprint > sheetWidthMm + 0.001 || py + footprint > sheetLengthMm + 0.001) {
+            oobHit = { kind: 'sheet_oob', message: 'Cutter footprint leaves the sheet', hit: [px, py, pz] };
+          }
         }
-        if ((seg.moveKind === 'rapid' || seg.moveKind === 'g0') && !verticalRetract) {
-          var gx = Math.floor((px - originX) / cellW), gy = Math.floor((py - originY) / cellH);
-          if (gx >= 0 && gy >= 0 && gx < gridW && gy < gridH) {
-            var surfaceZ = -arr[gy * gridW + gx] / DEPTH_SCALE;
-            // Compare the tool flank at this cell, not just its centre tip.
-            var cx = originX + (gx + 0.5) * cellW, cy = originY + (gy + 0.5) * cellH;
-            var dist = Math.sqrt((px - cx) * (px - cx) + (py - cy) * (py - cy));
-            var off = dist <= seg.tool.diameter_mm * 0.5 ? toolZOffset(seg.tool, dist) : 0;
-            if (pz + off < surfaceZ - 0.05) {
-              kind = 'rapid_collision'; message = 'Rapid moved through carved material at Z' + pz.toFixed(2);
-              hit = [px, py, pz]; break;
+        if (isRapid && !verticalRetract && !rapidHit && pz < 0) {
+          var rx0 = Math.max(0, Math.floor((px - toolRad - originX) / cellW));
+          var rx1 = Math.min(gridW - 1, Math.ceil((px + toolRad - originX) / cellW));
+          var ry0 = Math.max(0, Math.floor((py - toolRad - originY) / cellH));
+          var ry1 = Math.min(gridH - 1, Math.ceil((py + toolRad - originY) / cellH));
+          for (var gy = ry0; gy <= ry1 && !rapidHit; gy++) {
+            var cy = originY + (gy + 0.5) * cellH;
+            var dyc = py - cy;
+            for (var gx = rx0; gx <= rx1; gx++) {
+              var cx = originX + (gx + 0.5) * cellW;
+              var dxc = px - cx;
+              var dSq = dxc * dxc + dyc * dyc;
+              if (dSq > toolRadSq) continue;
+              var surfaceZ = -arr[gy * gridW + gx] / DEPTH_SCALE;
+              var off = toolZOffset(seg.tool, Math.sqrt(dSq));
+              if (pz + off < surfaceZ - 0.05) {
+                rapidHit = { kind: 'rapid_collision', message: 'Rapid moved through carved material at Z' + pz.toFixed(2), hit: [px, py, pz] };
+                break;
+              }
             }
           }
         }
-        if (!kind && cutting && seg.tool.flute_length_mm > 0 && pz < -seg.tool.flute_length_mm) {
-          var shankR = Math.max(seg.tool.shank_diameter_mm * 0.5, Math.min(footprint, 0.5));
+        if (!shankHit && cutting && seg.tool.flute_length_mm > 0 && pz < -seg.tool.flute_length_mm) {
+          var shankR = Math.max(seg.tool.shank_diameter_mm * 0.5, Math.min(toolRad, 0.5));
           var gx0 = Math.max(0, Math.floor((px - shankR - originX) / cellW));
           var gx1 = Math.min(gridW - 1, Math.ceil((px + shankR - originX) / cellW));
           var gy0 = Math.max(0, Math.floor((py - shankR - originY) / cellH));
           var gy1 = Math.min(gridH - 1, Math.ceil((py + shankR - originY) / cellH));
-          for (var gy2 = gy0; gy2 <= gy1 && !kind; gy2++) for (var gx2 = gx0; gx2 <= gx1; gx2++) {
+          for (var gy2 = gy0; gy2 <= gy1 && !shankHit; gy2++) for (var gx2 = gx0; gx2 <= gx1; gx2++) {
             var cx2 = originX + (gx2 + 0.5) * cellW, cy2 = originY + (gy2 + 0.5) * cellH;
             var radial2 = Math.sqrt((px - cx2) * (px - cx2) + (py - cy2) * (py - cy2));
             var stockZ = -(arr[gy2 * gridW + gx2] / DEPTH_SCALE);
             if (radial2 <= shankR && stockZ > pz + seg.tool.flute_length_mm + 0.05) {
-              kind = 'shank_gouge'; message = 'Shank intersects stock beyond flute length'; hit = [px, py, pz]; break;
+              shankHit = { kind: 'shank_gouge', message: 'Shank intersects stock beyond flute length', hit: [px, py, pz] };
+              break;
             }
           }
         }
       }
-      if (!kind && seg.tool.tool_type === 'v_bit') {
+      if (!shankHit && seg.tool.tool_type === 'v_bit') {
         var angle = clamp(finite(seg.tool.v_angle_deg, 90), 15, 150);
         var tan = Math.max(0.1, Math.tan(angle * 0.5 * Math.PI / 180));
         var cone = seg.tool.diameter_mm * 0.5 / tan;
-        var endZ = a[2] + dz;
+        var endZ = a[2] + (b[2] - a[2]) * tEnd;
         if (-endZ > cone + 0.05) {
-          kind = 'shank_gouge'; message = 'V-bit shank passed cone depth'; hit = [a[0] + dx, a[1] + dy, endZ];
+          shankHit = {
+            kind: 'shank_gouge',
+            message: 'V-bit shank passed cone depth',
+            hit: [a[0] + (b[0] - a[0]) * tEnd, a[1] + (b[1] - a[1]) * tEnd, endZ]
+          };
         }
       }
-      if (kind) {
+      [spoilHit, oobHit, rapidHit, shankHit].forEach(function (entry) {
+        if (!entry) return;
         addCollision({
-          kind: kind, severity: severity,
+          kind: entry.kind, severity: 'error',
           segIndex: seg.index, seg_index: seg.index,
           passId: seg.passId, side: seg.side,
-          position: hit, position_mm: hit,
-          message: message, fraction: tEnd
+          position: entry.hit, position_mm: entry.hit,
+          message: entry.message, fraction: tEnd
         });
-      }
+      });
     }
 
     // Replays the requested range from a keyframe, so seeking backwards always
@@ -869,6 +915,7 @@
           bottomSloped: bottomSloped ? bottomSloped.slice() : null,
           collisionCount: collisionCount,
           collisions: collisions.slice(),
+          budgetCollisionAdded: budgetCollisionAdded,
           pos: pos.slice()
         });
         if (keyframes.length > MAX_KEYFRAMES) keyframes.shift();
@@ -902,6 +949,7 @@
         if (gridChanged) geometryVersion++;
       } else {
         dirtyAll = true;
+        pendingDirtyAll = true;
         var start = 0, kf = null, k;
         for (k = keyframes.length - 1; k >= 0; k--) {
           if (keyframes[k].nextIndex <= target) { kf = keyframes[k]; break; }
@@ -919,6 +967,7 @@
           collisionCount = kf.collisionCount;
           collisions.length = 0;
           kf.collisions.forEach(function (hit) { collisions.push(hit); });
+          budgetCollisionAdded = !!kf.budgetCollisionAdded;
           start = kf.nextIndex;
           pos = kf.pos.slice();
         } else {
@@ -934,6 +983,7 @@
           collisions.length = 0;
           baseCollisions.forEach(function (collision) { collisions.push(collision); });
           collisionCount = baseCollisions.length;
+          budgetCollisionAdded = !!segmentBudgetExceeded;
           start = 0;
           pos = total ? segments[0].from.slice() : [0, 0, 0];
         }
@@ -1090,7 +1140,7 @@
       bottomSdf: bottomSdf, bottomVDepth: bottomVDepth, bottomSloped: bottomSloped,
       throughSdf: throughSdf, partMask: partMask, partSdf: partSdf,
       hasPiecePolygons: hasPiecePolygons, rawPieces: rawPieces,
-      dirtyRect: dirty, segments: segments, passes: built.passes,
+      dirtyRect: dirty, consumeDirty: consumeDirty, segments: segments, passes: built.passes,
       collisions: collisions, totalSegments: total,
       doubleSided: doubleSided, flipAxis: flipAxis, pieceFlipAxis: pieceFlipAxis,
       activeSide: activeSide, overcutMm: overcutMm,
