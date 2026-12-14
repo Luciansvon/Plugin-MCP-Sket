@@ -51,6 +51,7 @@ module BimaPlugin_sket_cnc
                parts: 'Daftar part hasil scan_parts (opsional; otomatis memindai jika kosong).',
                sheet: 'Setelan ukuran lembaran {width_mm, length_mm, gap_mm, border_margin_mm}.',
                corner_relief: 'Setelan coakan sudut {mode: none|dogbone|t_bone, tool_diameter_mm}.') do |model, args|
+            DialogController.cancel_panel_job
             DialogController.remember_cam(nil)
             DialogController.remember_nest(nil)
             parts = resolve_parts(model, args)
@@ -68,6 +69,7 @@ module BimaPlugin_sket_cnc
                parts: 'Daftar part (opsional; otomatis memindai jika kosong).',
                sheet: 'Setelan lembaran.',
                corner_relief: 'Setelan coakan sudut.',
+               tools: 'Daftar definisi mata pisau (opsional; memakai pustaka model jika dikosongkan).',
                material: 'softwood, hardwood, mdf, acrylic, atau plywood_hpl.',
                ops_25d: 'Setelan potong keliling, kantong, bor, tab, ramp.',
                v_carve: 'Opsi ukir V {enabled, tool_id, flat_depth_mm}.',
@@ -75,6 +77,10 @@ module BimaPlugin_sket_cnc
                double_sided: 'Opsi potong dua sisi {enabled, flip_axis, pin_diameter_mm, pin_depth_mm}.',
                surface_3d: 'Opsi ukir 3D {enabled, roughing_tool_id, finishing_tool_id, stock_to_leave_mm, finishing_stepover_pct, raster_angle_deg}.',
                machine: 'grbl, mach3, atau linuxcnc.') do |model, args|
+            if args.key?('tools') && !args['tools'].nil? && !args['tools'].is_a?(Array)
+              raise ArgumentError, 'Parameter tools harus berupa array definisi mata pisau.'
+            end
+            DialogController.cancel_panel_job
             DialogController.remember_cam(nil)
             DialogController.remember_nest(nil)
             parts = resolve_parts(model, args)
@@ -101,7 +107,9 @@ module BimaPlugin_sket_cnc
             result
           end,
           tool('export_files', 'Tulis hasil hitungan DXF atau kode mesin CNC ke disk yang dipilih pengguna.',
-                kind: 'dxf atau gcode.', result_id: 'ID hasil nest_and_dxf atau generate_cam.') do |model, args|
+                kind: 'dxf atau gcode.',
+                result_kind: 'Opsional: cam atau nest untuk ekspor DXF (otomatis mendeteksi jika dikosongkan).',
+                result_id: 'ID hasil nest_and_dxf atau generate_cam.') do |model, args|
             export_files(args, model: model)
           end,
           tool('toggle_preview', 'Tampilkan atau bersihkan pratinjau jalur pisau di jendela SketchUp.',
@@ -128,7 +136,14 @@ module BimaPlugin_sket_cnc
     def export_files(args, model: nil)
       case args['kind'].to_s
       when 'dxf'
-        kind = args['result_kind'].to_s == 'cam' ? :cam : :nest
+        raw_kind = args['result_kind'].to_s.strip
+        kind = if raw_kind.empty?
+                 DialogController.result_eligible?(:cam, model: model, revision: nil, source: 'mcp', result_id: args['result_id']) ? :cam : :nest
+               elsif %w[cam nest].include?(raw_kind)
+                 raw_kind.to_sym
+               else
+                 raise ArgumentError, 'Parameter result_kind harus cam atau nest.'
+               end
         unless DialogController.result_eligible?(kind, model: model, revision: nil, source: 'mcp', result_id: args['result_id'])
           raise ArgumentError, 'Hasil DXF tidak cocok dengan model atau ID hasil. Hitung ulang lalu kirim result_id.'
         end
@@ -201,7 +216,7 @@ module BimaPlugin_sket_cnc
           { 'ok' => true }.merge(block.call(model, arguments))
         rescue Backend::Error => error
           raise Luciansvon::SketchUpMcp::CommandError.new(error.code, error.message)
-        rescue ArgumentError => error
+        rescue ArgumentError, KeyError => error
           raise Luciansvon::SketchUpMcp::CommandError.new('invalid_arguments', error.message)
         end
       }

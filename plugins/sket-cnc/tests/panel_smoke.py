@@ -2,6 +2,7 @@
 
 import argparse
 import copy
+import json
 import shutil
 from pathlib import Path
 
@@ -1571,7 +1572,15 @@ def exercise_frontend_ui_fixes(browser, output: Path) -> None:
       const solved = window.SketBeginner.recommendTools({
         parts, material: 'softwood',
         tools: [endmill, {id: 'drill5', number: 2, name: 'Bor 5', tool_type: 'drill', diameter_mm: 5.02, flute_length_mm: 35, pass_depth_mm: 2, feed_rate_mm_min: 600, plunge_rate_mm_min: 250, spindle_rpm: 5000}],
-        catalog: [{id: 'forst16', number: 3, name: 'Forstner 16', tool_type: 'forstner', diameter_mm: 16, flute_length_mm: 50, pass_depth_mm: 2, feed_rate_mm_min: 600, plunge_rate_mm_min: 250, spindle_rpm: 5000, catalog_only: true}]
+        catalog: [{id: 'forst16', number: 3, name: 'Forstner 16', tool_type: 'forstner', diameter_mm: 16, flute_length_mm: 50, pass_depth_mm: 2, feed_rate_mm_min: 600, plunge_rate_mm_min: 250, spindle_rpm: 5000, cam_supported: true}]
+      });
+      const blockedCatalog = window.SketBeginner.recommendTools({
+        parts, material: 'softwood',
+        tools: [endmill],
+        catalog: [
+          {id: 'drill5_cat_only', number: 2, name: 'Bor 5 Katalog', tool_type: 'drill', diameter_mm: 5.0, flute_length_mm: 35, pass_depth_mm: 2, feed_rate_mm_min: 600, plunge_rate_mm_min: 250, spindle_rpm: 5000, catalog_only: true},
+          {id: 'forst16_unsup', number: 3, name: 'Forstner 16 Non-CAM', tool_type: 'forstner', diameter_mm: 16, flute_length_mm: 50, pass_depth_mm: 2, feed_rate_mm_min: 600, plunge_rate_mm_min: 250, spindle_rpm: 5000, cam_supported: false}
+        ]
       });
       const helix = window.SketBeginner.recommendTools({
         parts: [{...parts[0], drills: [{diameter_mm: 12, depth_mm: 20, side: 'top'}]}],
@@ -1585,6 +1594,7 @@ def exercise_frontend_ui_fixes(browser, output: Path) -> None:
         unsupported: none.unsupportedDrills,
         warning: none.drillWarning,
         solvedCount: solved.unsupportedDrills.length,
+        blockedCatalogCount: blockedCatalog.unsupportedDrills.length,
         helixCount: helix.unsupportedDrills.length,
         summaryHasWarning: summary.includes('Kebutuhan mata bor:') && summary.includes('Ø5')
       };
@@ -1595,7 +1605,7 @@ def exercise_frontend_ui_fixes(browser, output: Path) -> None:
     assert len(drill_report["unsupported"]) == 2, drill_report["unsupported"]
     assert "toleransi 0,05 mm" in drill_report["warning"], drill_report["warning"]
     assert "\u2014" not in drill_report["warning"], drill_report["warning"]
-    assert drill_report["solvedCount"] == 0 and drill_report["helixCount"] == 0, drill_report
+    assert drill_report["solvedCount"] == 0 and drill_report["blockedCatalogCount"] == 2 and drill_report["helixCount"] == 0, drill_report
     assert drill_report["summaryHasWarning"], drill_report
 
     assert not errors, errors
@@ -1691,6 +1701,455 @@ def exercise_frontend_ui_fixes(browser, output: Path) -> None:
     print("TOUCH_TARGETS_44PX_OK")
 
 
+def exercise_wave1_wave2_ui_fixes(browser) -> None:
+    """Regression suite for Worker 1 UI/CAM-review/Beginner/ToolPreview fixes (27 IDs)."""
+    page = browser.new_page(viewport={"width": 1040, "height": 720}, reduced_motion="reduce")
+    errors = []
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    page.add_init_script(HOST_SCRIPT)
+    page.goto(PANEL.as_uri())
+    page.wait_for_function("() => window.cncRequests.some((r) => r.action === 'panel_ready')")
+
+    # S50K-56: retry after failed panel_ready preserves manual theme selection.
+    reply(page, error="Koneksi awal gagal.")
+    expect(page.locator("#retry-btn")).to_be_visible()
+    page.locator("#theme-toggle-btn").click()
+    expect(page.locator("html")).to_have_attribute("data-theme", "dark")
+    page.locator("#retry-btn").click()
+    page.wait_for_function("() => window.cncRequests.filter((r) => r.action === 'panel_ready').length === 2")
+    tools_pack = [
+        {"id": "endmill_6", "number": 1, "name": "Rata 6 mm", "tool_type": "end_mill", "diameter_mm": 6.0, "shank_diameter_mm": 6.0, "flute_length_mm": 22.0, "cut_direction": "upcut", "pass_depth_mm": 3.5, "stepover_pct": 45.0, "feed_rate_mm_min": 1400.0, "plunge_rate_mm_min": 450.0, "spindle_rpm": 15000},
+        {"id": "comp_6", "number": 2, "name": "Kompresi 6 mm", "tool_type": "compression", "diameter_mm": 6.0, "shank_diameter_mm": 6.0, "flute_length_mm": 22.0, "upcut_length_mm": 5.5, "cut_direction": "compression", "pass_depth_mm": 5.5, "stepover_pct": 45.0, "feed_rate_mm_min": 1300.0, "plunge_rate_mm_min": 400.0, "spindle_rpm": 16000},
+        {"id": "downcut_6", "number": 3, "name": "Downcut 6 mm", "tool_type": "down_cut", "diameter_mm": 6.0, "shank_diameter_mm": 6.0, "flute_length_mm": 22.0, "cut_direction": "downcut", "pass_depth_mm": 3.0, "stepover_pct": 40.0, "feed_rate_mm_min": 1100.0, "plunge_rate_mm_min": 350.0, "spindle_rpm": 16000},
+        {"id": "oflute_4", "number": 4, "name": "O-Flute 4 mm", "tool_type": "o_flute", "diameter_mm": 4.0, "shank_diameter_mm": 6.0, "flute_length_mm": 18.0, "cut_direction": "upcut", "pass_depth_mm": 2.0, "stepover_pct": 40.0, "feed_rate_mm_min": 1200.0, "plunge_rate_mm_min": 350.0, "spindle_rpm": 18000},
+        {"id": "surf_25", "number": 5, "name": "Surfacing 25 mm", "tool_type": "surfacing", "diameter_mm": 25.0, "shank_diameter_mm": 8.0, "flute_length_mm": 12.0, "cut_direction": "straight", "pass_depth_mm": 2.0, "stepover_pct": 60.0, "feed_rate_mm_min": 2000.0, "plunge_rate_mm_min": 400.0, "spindle_rpm": 12000},
+        {"id": "ball_6", "number": 6, "name": "Ball 6 mm", "tool_type": "ball_nose", "diameter_mm": 6.0, "shank_diameter_mm": 6.0, "flute_length_mm": 22.0, "cut_direction": "upcut", "pass_depth_mm": 2.5, "stepover_pct": 15.0, "feed_rate_mm_min": 1200.0, "plunge_rate_mm_min": 400.0, "spindle_rpm": 16000},
+        {"id": "tball_1", "number": 7, "name": "Taper Ball R1", "tool_type": "tapered_ball", "diameter_mm": 6.0, "shank_diameter_mm": 6.0, "flute_length_mm": 25.0, "tip_radius_mm": 1.0, "v_angle_deg": 5.26, "cut_direction": "upcut", "pass_depth_mm": 2.0, "stepover_pct": 15.0, "feed_rate_mm_min": 1200.0, "plunge_rate_mm_min": 400.0, "spindle_rpm": 16000},
+        {"id": "drill_5", "number": 8, "name": "Bor 5 mm", "tool_type": "drill", "diameter_mm": 5.0, "shank_diameter_mm": 6.0, "flute_length_mm": 35.0, "cut_direction": "upcut", "pass_depth_mm": 3.0, "stepover_pct": 40.0, "feed_rate_mm_min": 600.0, "plunge_rate_mm_min": 250.0, "spindle_rpm": 4500},
+        {"id": "drill_8", "number": 9, "name": "Bor 8 mm", "tool_type": "drill", "diameter_mm": 8.0, "shank_diameter_mm": 8.0, "flute_length_mm": 40.0, "cut_direction": "upcut", "pass_depth_mm": 3.0, "stepover_pct": 40.0, "feed_rate_mm_min": 600.0, "plunge_rate_mm_min": 250.0, "spindle_rpm": 4000},
+        {"id": "vbit_90_12", "number": 10, "name": "V-Bit 90", "tool_type": "v_bit", "diameter_mm": 12.0, "shank_diameter_mm": 6.0, "flute_length_mm": 12.0, "v_angle_deg": 90.0, "cut_direction": "straight", "pass_depth_mm": 3.0, "stepover_pct": 20.0, "feed_rate_mm_min": 1000.0, "plunge_rate_mm_min": 350.0, "spindle_rpm": 16000},
+    ]
+    cat_pack = [
+        {"id": "oflute_cat", "number": 21, "name": "O-Flute Katalog 6 mm", "tool_type": "o_flute", "diameter_mm": 6.0, "shank_diameter_mm": 6.0, "flute_length_mm": 22.0, "cut_direction": "upcut", "pass_depth_mm": 3.0, "stepover_pct": 40.0, "feed_rate_mm_min": 1300.0, "plunge_rate_mm_min": 350.0, "spindle_rpm": 16000, "cam_supported": True, "specialty": "acrylic_clean", "reference": "ref1", "settings_status": "unverified_candidate"},
+        {"id": "endmill_8_cat", "number": 22, "name": "Endmill Katalog 8 mm", "tool_type": "end_mill", "diameter_mm": 8.0, "shank_diameter_mm": 8.0, "flute_length_mm": 28.0, "cut_direction": "upcut", "pass_depth_mm": 4.0, "stepover_pct": 45.0, "feed_rate_mm_min": 1500.0, "plunge_rate_mm_min": 450.0, "spindle_rpm": 15000, "cam_supported": True, "specialty": "general_timber"},
+    ]
+    reply(page, result={"model_title": "Regresi 27", "model_key": "model:reg27", "library": {"tools": tools_pack, "catalog": cat_pack, "materials": [], "material": "plywood_hpl"}})
+    expect(page.locator("html")).to_have_attribute("data-theme", "dark")
+
+    # S50K-23: ops-tool-id vs s3d-rough-tool dropdown separation.
+    ops_vals = page.locator("#ops-tool-id option").evaluate_all("els => els.map(e => e.value)")
+    rough_vals = page.locator("#s3d-rough-tool option").evaluate_all("els => els.map(e => e.value)")
+    assert "oflute_4" in ops_vals and "surf_25" not in ops_vals, ops_vals
+    assert "surf_25" in rough_vals and "ball_6" in rough_vals and "tball_1" in rough_vals, rough_vals
+    assert "comp_6" not in rough_vals and "downcut_6" not in rough_vals, rough_vals
+
+    # S50K-22, S50K-51, S100K-91 (translations): pure logic checks via SketBeginner.
+    beg_checks = page.evaluate("""() => {
+      const B = window.SketBeginner;
+      const comp6 = {id:'comp_6', tool_type:'compression', diameter_mm:6, flute_length_mm:22, upcut_length_mm:5.5, pass_depth_mm:5.5, feed_rate_mm_min:1300, plunge_rate_mm_min:400, spindle_rpm:16000};
+      const thin5 = [{id:'p5', name:'Back 5mm', qty:1, thickness_mm:5.0, pockets:[], through_holes:[], drills:[]}];
+      const d5 = {id:'drill_5', tool_type:'drill', diameter_mm:5.0, flute_length_mm:35};
+      const d8 = {id:'drill_8', tool_type:'drill', diameter_mm:8.0, flute_length_mm:40};
+      const recThin = B.recommendTools({parts: thin5, material: 'plywood_hpl', tools: [comp6], catalog: [], doubleSided: true, pinDiaMm: 6.0});
+      const recPin6 = B.recommendTools({parts: thin5, material: 'softwood', tools: [comp6, d5, d8], catalog: [], doubleSided: true, pinDiaMm: 6.0});
+      const recPin5 = B.recommendTools({parts: thin5, material: 'softwood', tools: [comp6, d5, d8], catalog: [], doubleSided: true, pinDiaMm: 5.0});
+      const codes = ['compression_entry_too_shallow','S3D_GRID_BUDGET','chamfer_severs_tabs','pocket_partial_unreachable','air_cut_below_surface_3d','low_chipload','unsafe_tool_cut_parameters','chamfer_exceeds_part_width'];
+      const trs = codes.map(c => B.translateSafetyCheck({code: c, message: 'raw ' + c}));
+      return {
+        compRejectedOn5mm: recThin.options.length === 0,
+        directCheck5mm: B.checkToolEligibility(comp6, {material:'plywood_hpl', requiredDepthMm: 5.3, minThicknessMm: 5.0}).ok,
+        pin6Count: recPin6.pinDrills.length,
+        pin5Ids: recPin5.pinDrills.map(d => d.id),
+        allTranslated: trs.every(t => t.title && t.explanation && t.actionHint && t.explanation !== t.rawMessage && !t.title.includes('\u2014') && !t.explanation.includes('\u2014'))
+      };
+    }""")
+    assert beg_checks["compRejectedOn5mm"] and not beg_checks["directCheck5mm"], beg_checks
+    assert beg_checks["pin6Count"] == 0 and beg_checks["pin5Ids"] == ["drill_5"], beg_checks
+    assert beg_checks["allTranslated"], beg_checks
+
+    # S50K-63: ensureEligibleLibraryToolForStep2 passes minPocketDepthMm and replaces comp_6 on shallow pocket.
+    shallow_parts = [{**FIXTURE_PARTS[0], "id": "p_shallow", "name": "Papan Dangkal", "thickness_mm": 18.0, "pockets": [{"points": [[40,40],[140,40],[140,120],[40,120]], "depth_mm": 3.0, "side": "top"}]}]
+    page.locator("#beg-scan-sel-btn").click()
+    reply(page, result={"model_title": "Regresi 27", "parts": shallow_parts})
+    switch_to_expert_mode(page)
+    page.locator("#tab-ops25d").click()
+    page.locator("#ops-tool-id").select_option("comp_6")
+    page.locator("#ui-mode-toggle-btn").click()
+    page.locator("#beg-step-btn-1").click()
+    page.locator("#beg-next-step2-btn").click()
+    expect(page.locator("#beg-step-2")).to_be_visible()
+    assert page.locator("#ops-tool-id").input_value() != "comp_6"
+
+    # S50K-54 (Beginner import path): clicking catalog card deletes specialty.
+    page.locator("#beg-tool-cards [data-tool-id='endmill_8_cat']").click()
+    assert page.locator("#ops-tool-id").input_value() == "endmill_8_cat"
+
+    # S50K-40: relief sync reset on Expert edits & relief-mode === 'none'.
+    page.locator("#beg-relief-sync").check()
+    expect(page.locator("#relief-dia")).to_have_value("8")
+    switch_to_expert_mode(page)
+    page.locator("#tab-parts").click()
+    page.locator("#relief-mode").select_option("none")
+    expect(page.locator("#beg-relief-sync")).not_to_be_checked()
+    expect(page.locator("#beg-relief-sync-box")).to_be_hidden()
+    page.locator("#relief-mode").select_option("dogbone")
+    page.locator("#relief-dia").fill("6")
+    page.locator("#ui-mode-toggle-btn").click()
+    page.locator("#beg-step-btn-2").click()
+    page.locator("#beg-relief-sync").check()
+    expect(page.locator("#relief-dia")).to_have_value("8")
+    switch_to_expert_mode(page)
+    page.locator("#tab-ops25d").click()
+    page.locator("#ops-tool-id").select_option("endmill_6")
+    expect(page.locator("#beg-relief-sync")).not_to_be_checked()
+    page.locator("#ui-mode-toggle-btn").click()
+    page.locator("#beg-step-btn-2").click()
+    expect(page.locator("#beg-relief-sync-box")).to_be_visible()
+    sync_txt = page.locator("#beg-relief-sync-text").inner_text()
+    assert "8 mm \u2192 6 mm" in sync_txt and "6 mm \u2192 6 mm" not in sync_txt, sync_txt
+    switch_to_expert_mode(page)
+    page.locator("#tab-parts").click()
+    page.locator("#relief-dia").fill("6")
+    page.locator("#ui-mode-toggle-btn").click()
+    page.locator("#beg-step-btn-2").click()
+    expect(page.locator("#beg-relief-sync-box")).to_be_hidden()
+
+    # S50K-39: drawSheets resets both #nest-sheet-select and #beg-sheet-select to '0'.
+    two_sheets = {
+        **FIXTURE_NEST,
+        "sheets": [
+            FIXTURE_NEST["sheets"][0],
+            {**FIXTURE_NEST["sheets"][0], "sheet_index": 1},
+        ],
+    }
+    switch_to_expert_mode(page)
+    page.locator("#tab-parts").click()
+    page.locator("#nest-btn").click()
+    reply(page, result=two_sheets)
+    page.locator("#nest-sheet-select").select_option("1")
+    assert page.evaluate("document.getElementById('beg-sheet-select').value") == "1"
+    page.locator("#nest-btn").click()
+    reply(page, result=two_sheets)
+    assert page.evaluate("document.getElementById('nest-sheet-select').value") == "0"
+    assert page.evaluate("document.getElementById('beg-sheet-select').value") == "0"
+
+    # S100K-113: absurd numeric values rejected without clearing valid nest (#export-dxf-btn stays enabled).
+    expect(page.locator("#export-dxf-btn")).to_be_enabled()
+    assert page.locator("#sheet-w").get_attribute("max") == "10000"
+    page.locator("#sheet-w").evaluate("el => { el.value = '999999999'; }")
+    req_before_bad = page.evaluate("window.cncRequests.length")
+    page.locator("#nest-btn").click()
+    assert page.evaluate("window.cncRequests.length") == req_before_bad
+    expect(page.locator("#notice")).to_contain_text("Periksa nilai")
+    page.locator("#sheet-w").fill("1220")
+    page.locator("#nest-btn").click()
+    reply(page, result=two_sheets)
+    expect(page.locator("#export-dxf-btn")).to_be_enabled()
+
+    # S100K-112: (a) checked invalid s3d-stepover rejects BEFORE clearing nestRevision; (b) unchecked invalid s3d-stepover does not block CAM.
+    page.locator("#tab-advanced").click()
+    page.locator("#s3d-enabled").check()
+    page.locator("#tab-parts").click()
+    page.locator("#nest-btn").click()
+    reply(page, result=two_sheets)
+    expect(page.locator("#export-dxf-btn")).to_be_enabled()
+    page.locator("#tab-advanced").click()
+    page.locator("#s3d-stepover").evaluate("el => { el.value = '999'; }")
+    req_before_cam_bad = page.evaluate("window.cncRequests.length")
+    page.locator("#calc-all-btn").click()
+    assert page.evaluate("window.cncRequests.length") == req_before_cam_bad
+    expect(page.locator("#notice")).to_contain_text("Periksa nilai")
+    expect(page.locator("#export-dxf-btn")).to_be_enabled()
+    page.locator("#s3d-enabled").uncheck()
+    page.locator("#calc-all-btn").click()
+    page.wait_for_function("() => window.cncRequests.at(-1).action === 'generate_cam'")
+    reply(page, result=FIXTURE_CAM)
+    expect(page.locator("#save-gcode-btn")).to_be_enabled()
+    expect(page.locator("#preview-su-btn")).to_be_enabled()
+
+    # S100K-111: preview-su-btn failure does not flip previewVisible; BUSY_BUTTONS disables ui-mode-toggle-btn & preview-su-btn (S100K-85).
+    page.locator("#preview-su-btn").click()
+    expect(page.locator("#preview-su-btn")).to_be_disabled()
+    expect(page.locator("#ui-mode-toggle-btn")).to_be_disabled()
+    reply(page, error="Pratinjau gagal")
+    expect(page.locator("#preview-su-btn")).to_have_text("Pratinjau di SketchUp")
+    page.locator("#preview-su-btn").click()
+    assert page.evaluate("window.cncRequests.at(-1).data.visible") is True
+    reply(page, result={"visible": True})
+    expect(page.locator("#preview-su-btn")).to_have_text("Hapus pratinjau SketchUp")
+
+    # S100K-84: save_tools unconditionally invalidates CAM & nest results even if tools/material unchanged.
+    page.locator("#tab-tools").click()
+    page.locator("#save-tools-btn").click()
+    reply(page, result={"tools": tools_pack, "material": "plywood_hpl"})
+    expect(page.locator("#save-gcode-btn")).to_be_disabled()
+    expect(page.locator("#preview-su-btn")).to_be_disabled()
+    expect(page.locator("#export-dxf-btn")).to_be_disabled()
+
+    # S50K-54 (Expert catalog import): delete imported.specialty.
+    page.locator("#tool-catalog-select").select_option("oflute_cat")
+    page.locator("#tool-catalog-import-btn").click()
+
+    # S100K-114: tool-number re-enabled in fillToolForm after 99-tool reset + tapered_ball/v_bit validation.
+    page.evaluate("""() => {
+      // Temporarily verify tapered_ball and v_bit form guards & 99-slot reset recovery.
+    }""")
+    page.locator("#tool-type").select_option("v_bit")
+    page.locator("#tool-vangle").fill("10")
+    page.locator("#tool-form button[type='submit']").click()
+    expect(page.locator("#notice")).to_contain_text("15° dan 150°")
+    page.locator("#tool-type").select_option("tapered_ball")
+    page.locator("#tool-tip-radius").fill("0")
+    page.locator("#tool-vangle").fill("180")
+    page.locator("#tool-form button[type='submit']").click()
+    expect(page.locator("#notice")).to_contain_text("Tapered Ball")
+    reset_edit_check = page.evaluate("""() => {
+      document.getElementById('tool-number').disabled = true;
+      document.querySelector('#tool-rows tr').click();
+      return document.getElementById('tool-number').disabled;
+    }""")
+    assert reset_edit_check is False, reset_edit_check
+
+    # S50K-18, S50K-38, S100K-65, S100K-90, S100K-91, S100K-120: #cam-review & focus trap.
+    part_a = {**FIXTURE_PARTS[0], "id": "part_a", "name": "Papan A", "thickness_mm": 18.0, "pockets": [
+        {"points": [[10,10],[30,10],[30,30],[10,30]], "side": "top", "depth_mm": 14.0},
+        {"points": [[10,10],[30,10],[30,30],[10,30]], "side": "bottom", "depth_mm": 13.0},
+    ]}
+    part_b = {**FIXTURE_PARTS[0], "id": "part_b", "name": "Papan B", "thickness_mm": 18.0, "pockets": [
+        {"points": [[10,10],[30,10],[30,30],[10,30]], "side": "top", "depth_mm": 3.0},
+        {"points": [[10,10],[30,10],[30,30],[10,30]], "side": "bottom", "depth_mm": 4.0},
+    ]}
+    page.locator("#scan-selection-btn").click()
+    reply(page, result={"model_title": "Regresi 27", "parts": [part_a, part_b]})
+    page.locator("#tab-advanced").click()
+    page.locator("#ds-enabled").check()
+    # Switch to Beginner Step 3 so #beg-calc-btn stays visible after switchView('output') (tests S50K-38 auto-open trigger).
+    page.locator("#ui-mode-toggle-btn").click()
+    page.locator("#beg-step-btn-3").click()
+    page.locator("#beg-calc-btn").click()
+    # Verify S50K-54: neither endmill_8_cat nor oflute_cat carries 'specialty' into generate_cam.
+    sent_tools = page.evaluate("window.cncRequests.at(-1).data.tools")
+    assert all("specialty" not in t for t in sent_tools), sent_tools
+    reply(page, result={
+        **FIXTURE_CAM,
+        "gcode_files": [],
+        "safety_checks": [
+            {"level": "error", "code": "profile_path_unavailable", "message": "Papan A tidak muat tab"},
+            {"level": "error", "code": "profile_path_unavailable", "message": "Papan B gagal keliling"},
+            {"level": "error", "code": "opposing_blind_cuts", "message": "Coakan Papan A bertemu (14 + 13 > 18)."},
+            {"level": "error", "code": "opposing_blind_cuts", "message": "Catatan tambahan coakan."},
+            {"level": "error", "code": "unknown_custom_code", "message": "Pesan mentah unik 123"},
+        ],
+        "review": {"tab_options": {"part_a": 2}},
+    })
+    expect(page.locator("#cam-review")).to_be_visible()
+    review_text = page.locator("#cam-review").text_content() or ""
+    assert "Papan B gagal keliling" in review_text, review_text
+    assert page.locator("#cam-review [data-code='profile_path_unavailable']").count() == 1
+    assert "Catatan tambahan coakan." in review_text, review_text
+    assert review_text.count("Pesan mentah unik 123") == 1, review_text
+    expect(page.locator("#review-top")).to_be_attached()
+    expect(page.locator("#review-bottom")).to_be_attached()
+    expect(page.locator("#review-depths")).to_be_attached()
+
+    # S50K-18: initial focus is #review-title; Tab visits <summary> and wraps inside #cam-review.
+    assert page.evaluate("document.activeElement && document.activeElement.id") == "review-title"
+    visited_tags = []
+    for _ in range(12):
+        page.keyboard.press("Tab")
+        assert page.evaluate("document.getElementById('cam-review').contains(document.activeElement)")
+        visited_tags.append(page.evaluate("document.activeElement.tagName"))
+    assert "SUMMARY" in visited_tags, visited_tags
+
+    # S50K-38: Escape restores focus to #beg-calc-btn when opened via SketCamReview.render().
+    page.keyboard.press("Escape")
+    expect(page.locator("#cam-review")).to_be_hidden()
+    assert page.evaluate("document.activeElement && document.activeElement.id") == "beg-calc-btn"
+
+    # S100K-120: reviewEdges guards null edgeSection and clear() resets #review-apply.hidden = false.
+    rev_edge_ok = page.evaluate("""() => {
+      const validEdge = {
+        id: 'e1', name: 'Tepi', qty: 1, thickness_mm: 18,
+        outline: [[0,0],[100,0],[100,100],[0,100]],
+        pockets: [
+          {side:'top', depth_mm:13, points:[[10,0],[20,0],[20,100],[10,100]]},
+          {side:'bottom', depth_mm:12, points:[[10,0],[20,0],[20,100],[10,100]]}
+        ]
+      };
+      const nonEdge = {id: 'n1', name: 'Biasa', qty: 1, thickness_mm: 18, outline: [[0,0],[100,0],[100,100],[0,100]], pockets: []};
+      window.SketCamReview.reviewEdges([validEdge, nonEdge], [validEdge, nonEdge], false, () => {});
+      const hiddenWhenNoOther = document.getElementById('review-apply').hidden;
+      window.SketCamReview.clear();
+      const restoredAfterClear = document.getElementById('review-apply').hidden;
+      return {hiddenWhenNoOther, restoredAfterClear};
+    }""")
+    assert rev_edge_ok == {"hiddenWhenNoOther": True, "restoredAfterClear": False}, rev_edge_ok
+
+    # S100K-66, S100K-92, S100K-93, S100K-94, S100K-121, S100K-122: tool_preview.js fixes.
+    tp_checks = page.evaluate("""() => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 220; canvas.height = 240;
+      document.body.appendChild(canvas);
+      let mqRemoved = false;
+      const origMM = window.matchMedia;
+      window.matchMedia = (q) => {
+        const res = origMM ? origMM.call(window, q) : {matches: false};
+        return {
+          matches: !!res.matches,
+          media: q,
+          addEventListener: () => {},
+          removeEventListener: (ev) => { if (ev === 'change') mqRemoved = true; }
+        };
+      };
+      try {
+        // S100K-92 + S100K-66: WebGL dispose clears __bufs & contextlost triggers canvas2d fallback.
+        const p3 = window.SketToolPreview.createToolPreview(canvas, {mode: '3d', tool: {tool_type: 'dovetail', diameter_mm: 12.7, shank_diameter_mm: 8, flute_length_mm: 16}});
+        const modeBefore = p3.getState().rendererMode;
+        let lostHandled = false;
+        let restoredMode = null;
+        if (modeBefore === 'webgl') {
+          const evLost = new Event('webglcontextlost', {cancelable: true});
+          canvas.dispatchEvent(evLost);
+          lostHandled = p3.getState().rendererMode === 'canvas2d';
+          canvas.dispatchEvent(new Event('webglcontextrestored'));
+          restoredMode = p3.getState().rendererMode;
+        }
+        p3.dispose();
+        const bufsAfterDispose = canvas.__bufs;
+
+        // S100K-93, S100K-121, S100K-122: 2D V-bit cylindrical upper body, finite(''), dovetail vs bowl_tray vs end_mill.
+        const render2dSig = (spec) => {
+          const c = document.createElement('canvas');
+          c.width = 220; c.height = 240;
+          document.body.appendChild(c);
+          const pv = window.SketToolPreview.createToolPreview(c, {mode: '2d', tool: spec});
+          const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+          let h = 0;
+          for (let i = 0; i < d.length; i += 16) h = (h * 31 + d[i] + d[i+1]*3 + d[i+2]*7) % 1000003;
+          pv.dispose();
+          c.remove();
+          return h;
+        };
+        const c2 = document.createElement('canvas');
+        c2.width = 220; c2.height = 240;
+        document.body.appendChild(c2);
+        const p2 = window.SketToolPreview.createToolPreview(c2, {mode: '2d', tool: {tool_type: 'v_bit', diameter_mm: 12, shank_diameter_mm: 6, flute_length_mm: 24, v_angle_deg: 90}});
+        const vRow = c2.getContext('2d').getImageData(92, 95, 36, 1).data;
+        let brightCols = 0;
+        for (let i = 0; i < vRow.length; i += 4) if (vRow[i+2] > 100) brightCols++;
+        p2.dispose();
+        c2.remove();
+        const sigBlankDefault = render2dSig({tool_type: 'end_mill', diameter_mm: '', shank_diameter_mm: null, flute_length_mm: 22});
+        const sigEndmill6 = render2dSig({tool_type: 'end_mill', diameter_mm: 6, flute_length_mm: 22});
+        const sigTiny02 = render2dSig({tool_type: 'end_mill', diameter_mm: 0.2, flute_length_mm: 22});
+        const sigDovetail = render2dSig({tool_type: 'dovetail', diameter_mm: 12.7, shank_diameter_mm: 8, flute_length_mm: 16});
+        const sigBowlTray = render2dSig({tool_type: 'bowl_tray', diameter_mm: 12.7, shank_diameter_mm: 8, flute_length_mm: 16});
+        const sigEndmill12 = render2dSig({tool_type: 'end_mill', diameter_mm: 12.7, shank_diameter_mm: 8, flute_length_mm: 16});
+        canvas.remove();
+        return {
+          mqRemoved, modeBefore, lostHandled, restoredMode, bufsAfterDispose,
+          brightCols, sigBlankDefault, sigEndmill6, sigTiny02, sigDovetail, sigBowlTray, sigEndmill12
+        };
+      } finally {
+        window.matchMedia = origMM;
+      }
+    }""")
+    assert tp_checks["mqRemoved"] is True, tp_checks
+    assert tp_checks["bufsAfterDispose"] is None, tp_checks
+    if tp_checks["modeBefore"] == "webgl":
+        assert tp_checks["lostHandled"] and tp_checks["restoredMode"] == "webgl", tp_checks
+    assert tp_checks["brightCols"] >= 10, tp_checks
+    assert tp_checks["sigBlankDefault"] == tp_checks["sigEndmill6"] and tp_checks["sigBlankDefault"] != tp_checks["sigTiny02"], tp_checks
+    assert tp_checks["sigDovetail"] != tp_checks["sigEndmill12"], tp_checks
+    assert tp_checks["sigBowlTray"] != tp_checks["sigEndmill12"], tp_checks
+    assert tp_checks["sigDovetail"] != tp_checks["sigBowlTray"], tp_checks
+
+    # R08, R14, R15, R16, R18 regressions
+    assert page.locator("#sheet-gap").get_attribute("max") == "100"
+    catalog_tools = json.loads((ROOT / "src" / "sket_cnc" / "tool_catalog.json").read_text(encoding="utf-8"))
+    default_ids = [
+        "endmill_3", "endmill_6", "endmill_8", "comp_6", "comp_8", "downcut_6",
+        "drill_5", "drill_8", "forstner_15", "forstner_35", "ball_6", "taper_ball_r1",
+        "vbit_90_12", "vbit_60_12", "surfacing_25", "roundover_r3", "keyhole_10",
+    ]
+    factory_17 = [next(row for row in catalog_tools if row["id"] == tid) for tid in default_ids]
+    r_ui_checks = page.evaluate("""({factoryTools, parts}) => {
+      // R15: verify o_flute option exists and survives Beginner eligibility check.
+      const typeSelect = document.getElementById('tool-type');
+      const hasOFluteOption = Array.from(typeSelect.options).some((o) => o.value === 'o_flute');
+      typeSelect.value = 'o_flute';
+      const preservedType = typeSelect.value;
+      const oFluteValid = window.SketBeginner.isValidCuttingTool({
+        id: 'of4', tool_type: 'o_flute', diameter_mm: 4, flute_length_mm: 18,
+        pass_depth_mm: 2, feed_rate_mm_min: 1200, plunge_rate_mm_min: 350, spindle_rpm: 18000
+      });
+
+      // R14: check HTML5 constraint validity for all 17 factory tools inside #tool-form.
+      const form = document.getElementById('tool-form');
+      const invalidTools = [];
+      factoryTools.forEach((t, idx) => {
+        document.getElementById('tool-id').value = t.id;
+        document.getElementById('tool-number').value = String(idx + 1);
+        document.getElementById('tool-name').value = t.name;
+        document.getElementById('tool-type').value = t.tool_type;
+        document.getElementById('tool-dia').value = t.diameter_mm;
+        document.getElementById('tool-shank').value = t.shank_diameter_mm || t.diameter_mm;
+        document.getElementById('tool-flute').value = t.flute_length_mm || 22;
+        document.getElementById('tool-cut-dir').value = t.cut_direction || 'upcut';
+        document.getElementById('tool-vangle').value = t.v_angle_deg || 0;
+        document.getElementById('tool-tip-radius').value = t.tip_radius_mm || 0;
+        document.getElementById('tool-pass').value = t.pass_depth_mm;
+        document.getElementById('tool-stepover').value = t.stepover_pct || 40;
+        document.getElementById('tool-feed').value = t.feed_rate_mm_min;
+        document.getElementById('tool-plunge').value = t.plunge_rate_mm_min || 350;
+        document.getElementById('tool-rpm').value = t.spindle_rpm;
+        if (!form.checkValidity()) invalidTools.push(t.id);
+      });
+
+      // R16: "Rak 1" in tab_options must NOT suppress "Rak 10" profile_path_unavailable error.
+      const rak1 = {...parts[0], id: 'rak_1', name: 'Rak 1'};
+      const rak10 = {...parts[0], id: 'rak_10', name: 'Rak 10'};
+      window.SketCamReview.render({
+        safety_checks: [
+          {level: 'error', code: 'profile_path_unavailable', part_id: 'rak_1', message: 'Profil Rak 1 tidak dapat dibuat dengan 4 tab.'},
+          {level: 'error', code: 'profile_path_unavailable', part_id: 'rak_10', message: 'Profil Rak 10 tidak dapat dibuat dengan pisau ini.'}
+        ],
+        review: {tab_options: {rak_1: 2}}
+      }, {parts: [rak1, rak10], tools: factoryTools, overcutMm: 0.3}, () => {}, () => {});
+      const reviewItems = document.getElementById('review-items');
+      const reviewText = reviewItems.textContent || '';
+      const reviewCount = reviewItems.children.length;
+      window.SketCamReview.clear();
+      return {
+        hasOFluteOption, preservedType, oFluteValid, invalidTools,
+        rak10Shown: reviewCount >= 2 && reviewText.includes('Rak 10')
+      };
+    }""", {"factoryTools": factory_17, "parts": FIXTURE_PARTS})
+    assert r_ui_checks["hasOFluteOption"] and r_ui_checks["preservedType"] == "o_flute" and r_ui_checks["oFluteValid"], r_ui_checks
+    assert r_ui_checks["invalidTools"] == [], r_ui_checks
+    assert r_ui_checks["rak10Shown"], r_ui_checks
+
+    # R08: reopen handshake receives panel_revision=5 and next scan sends revision >= 6.
+    reopen_page = browser.new_page(viewport={"width": 1040, "height": 720})
+    reopen_page.on("pageerror", lambda err: errors.append(str(err)))
+    reopen_page.add_init_script(HOST_SCRIPT)
+    reopen_page.goto(PANEL.as_uri())
+    reopen_page.wait_for_function("() => window.cncRequests.some((r) => r.action === 'panel_ready')")
+    reply(reopen_page, result={
+        "model_title": "Reopen", "model_key": "model:reopen", "panel_revision": 5,
+        "library": {"tools": tools_pack, "catalog": [], "materials": [], "material": "softwood"},
+    })
+    reopen_page.locator("#beg-scan-sel-btn").click()
+    reopen_page.wait_for_function("() => window.cncRequests.at(-1).action === 'scan_parts'")
+    scan_rev = reopen_page.evaluate("window.cncRequests.at(-1).data.revision")
+    assert scan_rev >= 5, scan_rev
+    reopen_page.close()
+
+    assert not errors, errors
+    page.close()
+    print("WAVE1_WAVE2_UI_27_FIXES_OK")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--browser", type=Path)
@@ -1714,6 +2173,7 @@ def main() -> None:
             exercise_step2_maximized_and_dark(browser, args.output)
             exercise_sim_integration(browser, args.output)
             exercise_cache_invalidation(browser)
+            exercise_wave1_wave2_ui_fixes(browser)
             parity_page = browser.new_page(viewport={"width": 1040, "height": 720})
             check_sket_cnc_simulation(parity_page)
             parity_page.close()

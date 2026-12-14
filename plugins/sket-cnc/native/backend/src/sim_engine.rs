@@ -19,7 +19,7 @@ pub struct SimReport {
     pub side: String,
     pub grid: SimulationGrid,
     pub collisions: Vec<SimCollision>,
-    // Same physical lattice on both faces. Never mix profile tabs with blind features.
+    // Same physical lattice on both faces. Include horizontal tab bridges, not through profiles.
     #[serde(skip)]
     blind: BlindGrid,
 }
@@ -65,6 +65,15 @@ fn tip_radius(tool: &ToolSpec, radius: f64) -> Option<f64> {
     Some(tip.min(radius))
 }
 
+/// Some catalogs describe the tapered cutter by its tip diameter.
+pub(crate) fn cutter_radius(tool: &ToolSpec) -> f64 {
+    if tool.tool_type == "tapered_ball" {
+        tool.shank_diameter_mm.max(tool.diameter_mm) * 0.5
+    } else {
+        tool.diameter_mm * 0.5
+    }
+}
+
 /// Height of the cutting surface above the tool tip at a given radial distance.
 /// `None` means the tool geometry is unusable for simulation.
 pub fn tool_z_offset(tool: &ToolSpec, radial_dist_mm: f64) -> Option<f64> {
@@ -75,11 +84,12 @@ pub fn tool_z_offset(tool: &ToolSpec, radial_dist_mm: f64) -> Option<f64> {
     if !radial_dist_mm.is_finite() || radial_dist_mm < 0.0 {
         return None;
     }
-    let radius = diameter * 0.5;
+    let radius = cutter_radius(tool);
     let r = radial_dist_mm.min(radius);
 
     match tool.tool_type.as_str() {
-        "end_mill" | "compression" | "down_cut" | "forstner" | "surfacing" | "keyhole" => Some(0.0),
+        "end_mill" | "o_flute" | "compression" | "down_cut" | "forstner" | "surfacing"
+        | "keyhole" => Some(0.0),
         "ball_nose" => Some(radius - (radius * radius - r * r).max(0.0).sqrt()),
         "tapered_ball" => {
             // Tapered ball noses use a shallow side angle (about 5.26 deg on
@@ -92,7 +102,7 @@ pub fn tool_z_offset(tool: &ToolSpec, radial_dist_mm: f64) -> Option<f64> {
             let angle = angle.clamp(0.5, 45.0).to_radians();
             let t = angle.tan();
             match tip_radius(tool, radius) {
-                None => Some(r / t),
+                None => None,
                 Some(tip) => {
                     let join_radius = tip * angle.cos();
                     if r <= join_radius {
@@ -243,6 +253,7 @@ pub fn check_opposing_cuts(
             bd,
             hits
         ),
+        part_id: None,
     }]
 }
 
@@ -303,7 +314,8 @@ pub fn simulate_sheet(
             .iter()
             .filter(|p| p.sheet_index == sheet.sheet_index)
             .flat_map(|p| p.segments.iter())
-            .map(|s| (-s.from[2]).max(-s.to[2]).max(0.0))
+            .flat_map(|s| [-s.from[2], -s.to[2]])
+            .filter(|z| z.is_finite())
             .fold(1.0f64, f64::max)
     });
     let mut collisions = Vec::new();
@@ -408,7 +420,6 @@ pub fn simulate_sheet(
     }
     let cell_w = width / grid_w as f64;
     let cell_h = length / grid_h as f64;
-    let min_cell = cell_w.min(cell_h);
 
     let mut steps_used = 0usize;
     let mut visits = 0usize;
@@ -444,18 +455,24 @@ pub fn simulate_sheet(
         let spoil_z = -thickness_mm - allowance - 0.5;
         let floor_z = -thickness_mm - allowance - 1.0;
         let tool = tools.iter().find(|t| t.id == pass.tool_id);
-        let tool_rad = tool
-            .map(|t| {
-                if t.diameter_mm.is_finite() && t.diameter_mm > 0.0 {
-                    t.diameter_mm * 0.5
-                } else {
-                    3.0
-                }
-            })
-            .unwrap_or(3.0);
-        let rx = cell_radius(tool_rad, cell_w, grid_w);
-        let ry = cell_radius(tool_rad, cell_h, grid_h);
-
+        let Some(cutter) = tool.filter(|tl| tool_z_offset(tl, 0.0).is_some()) else {
+            push_collision(
+                &mut collisions,
+                "invalid_tool_geometry",
+                sheet,
+                side,
+                pass,
+                0,
+                [0.; 3],
+                "error",
+                format!(
+                    "Geometri pisau '{}' tidak valid untuk simulasi.",
+                    pass.tool_id
+                ),
+            );
+            continue;
+        };
+        let tool_rad = cutter_radius(cutter);
         let flute_len = tool.and_then(|t| {
             if t.flute_length_mm.is_finite() && t.flute_length_mm > 0.0 {
                 Some(t.flute_length_mm)
@@ -473,20 +490,22 @@ pub fn simulate_sheet(
             })
             .unwrap_or(tool_rad)
             .max(tool_rad.min(0.5));
-        let intentional_profile = pass.operation == "profile_outside"
-            || pass.operation == "profile_inside"
-            || pass.operation == "profile_on";
+        let intentional_profile = matches!(
+            pass.operation.as_str(),
+            "profile_outside" | "profile_on" | "profile_inside"
+        );
         let mut spoil_reported = false;
         let mut oob_reported = false;
         let mut shank_reported = false;
         for (seg_index, seg) in pass.segments.iter().enumerate() {
             let is_rapid = matches!(seg.move_kind.as_str(), "rapid" | "g0" | "G0");
-            let len_xy =
-                ((seg.to[0] - seg.from[0]).powi(2) + (seg.to[1] - seg.from[1]).powi(2)).sqrt();
-            if seg.from[2].min(seg.to[2]) >= 0.0 {
-                continue;
-            }
-            if !len_xy.is_finite() {
+            let dx = seg.to[0] - seg.from[0];
+            let dy = seg.to[1] - seg.from[1];
+            let len_xy = dx.hypot(dy);
+            if !seg.from.iter().chain(&seg.to).all(|v| v.is_finite())
+                || !len_xy.is_finite()
+                || !(seg.to[2] - seg.from[2]).is_finite()
+            {
                 push_collision(
                     &mut collisions,
                     "simulation_budget_exceeded",
@@ -494,18 +513,25 @@ pub fn simulate_sheet(
                     side,
                     pass,
                     seg_index,
-                    seg.from,
+                    seg.from.map(|x| if x.is_finite() { x } else { 0. }),
                     "error",
                     "Lintasan tidak terbatas; simulasi dihentikan".to_string(),
                 );
                 budget_exceeded = true;
                 break;
             }
-            let steps = if min_cell > 0.0 {
-                ((len_xy / (min_cell * 0.5)).ceil() as usize).max(1)
+            let low = seg.from[2].min(seg.to[2]);
+            if low >= 0. {
+                continue;
+            }
+            let steps = ((dx / (cell_w * 0.5)).hypot(dy / (cell_h * 0.5)).ceil() as usize).max(1);
+            let reach = if flute_len.is_some_and(|f| low < -f) {
+                tool_rad.max(shank_radius)
             } else {
-                1
+                tool_rad
             };
+            let rx = cell_radius(reach, cell_w, grid_w);
+            let ry = cell_radius(reach, cell_h, grid_h);
             let footprint = (2 * rx + 1) as usize * (2 * ry + 1) as usize;
             visits = visits.saturating_add(steps.saturating_add(1).saturating_mul(footprint));
             if steps > 8192
@@ -541,6 +567,13 @@ pub fn simulate_sheet(
             let mut spoil_pos = seg.from;
             let pure_retract = is_rapid && seg.to[2] > seg.from[2] && len_xy < 1e-4;
 
+            // The vertical entry/exit at the ends of a tab is a through cut.
+            let tab_bridge = intentional_profile
+                && seg.move_kind == "tab"
+                && len_xy > 1e-6
+                && (seg.from[2] - seg.to[2]).abs() < 1e-6;
+            let track_blind = !blind.depths_mm.is_empty()
+                && (tab_bridge || (!intentional_profile && pass.operation != "registration_pin"));
             for s in 0..=steps {
                 let t = (s as f64) / (steps as f64);
                 let px = seg.from[0] + (seg.to[0] - seg.from[0]) * t;
@@ -572,31 +605,6 @@ pub fn simulate_sheet(
                     spoil_hit = true;
                     spoil_pos = [px, py, pz];
                 }
-                if !is_rapid && !shank_reported && flute_len.is_some_and(|f| pz < -f) {
-                    let scx = (px / cell_w).floor() as isize;
-                    let scy = (py / cell_h).floor() as isize;
-                    let srx = cell_radius(shank_radius, cell_w, grid_w);
-                    let sry = cell_radius(shank_radius, cell_h, grid_h);
-                    'shank: for gy in scy.saturating_sub(sry).max(0)
-                        ..=scy.saturating_add(sry).min(grid_h as isize - 1)
-                    {
-                        for gx in scx.saturating_sub(srx).max(0)
-                            ..=scx.saturating_add(srx).min(grid_w as isize - 1)
-                        {
-                            let cpx = (gx as f64 + 0.5) * cell_w;
-                            let cpy = (gy as f64 + 0.5) * cell_h;
-                            let radial = ((px - cpx).powi(2) + (py - cpy).powi(2)).sqrt();
-                            let shank_start_z = pz + flute_len.unwrap_or(0.0);
-                            let stock_surface = depths[gy as usize * grid_w + gx as usize];
-                            if radial <= shank_radius && stock_surface > shank_start_z + 0.05 {
-                                shank_hit = true;
-                                shank_pos = [px, py, pz];
-                                break 'shank;
-                            }
-                        }
-                    }
-                }
-
                 if pure_retract || pz >= 0.0 {
                     continue;
                 }
@@ -611,30 +619,45 @@ pub fn simulate_sheet(
                     for gx in x0..=x1 {
                         let cell_cx = (gx as f64 + 0.5) * cell_w;
                         let cell_cy = (gy as f64 + 0.5) * cell_h;
-                        let d = ((px - cell_cx).powi(2) + (py - cell_cy).powi(2)).sqrt();
-                        if d > tool_rad {
-                            continue;
-                        }
-                        let idx = (gy as usize) * grid_w + (gx as usize);
-                        if is_rapid {
-                            // A retract only raises Z; it cannot gouge stock the cutter just cleared.
-                            // For other rapids compare the cutting edge, not the tool tip: a non-flat
-                            // bit touches stock at pz + tool_z_offset(d), so ignore cells outside
-                            // the cutter footprint and apply the local offset before comparing.
-                            let off = tool.and_then(|tl| tool_z_offset(tl, d)).unwrap_or(0.0);
-                            if pz + off < depths[idx] - 0.05 {
-                                rapid_hit = true;
-                                rapid_pos = [px, py, pz];
+                        // Distance to the nearest point in the cell, including cutters
+                        // narrower than one cell on large sheets.
+                        let dx_box = ((px - cell_cx).abs() - 0.5 * cell_w).max(0.);
+                        let dy_box = ((py - cell_cy).abs() - 0.5 * cell_h).max(0.);
+                        let d = dx_box.hypot(dy_box);
+                        let idx = (gy as usize) * grid_w + gx as usize;
+                        let before = depths[idx];
+                        if d <= tool_rad {
+                            let Some(off) = tool_z_offset(cutter, d) else {
+                                continue;
+                            };
+                            if is_rapid {
+                                if pz + off < before - 0.05 {
+                                    rapid_hit = true;
+                                    rapid_pos = [px, py, pz];
+                                }
+                            } else {
+                                let target_z = (pz + off).max(floor_z);
+                                depths[idx] = before.min(target_z);
+                                if track_blind {
+                                    blind.depths_mm[idx] = blind.depths_mm[idx].min(target_z);
+                                }
                             }
-                        } else if pz < 0.0 {
-                            let off = tool.and_then(|tl| tool_z_offset(tl, d)).unwrap_or(0.0);
-                            let target_z = (pz + off).max(floor_z);
-                            depths[idx] = depths[idx].min(target_z);
-                            if !intentional_profile
-                                && pass.operation != "registration_pin"
-                                && !blind.depths_mm.is_empty()
-                            {
-                                blind.depths_mm[idx] = blind.depths_mm[idx].min(target_z);
+                        }
+                        if !shank_reported
+                            && !shank_hit
+                            && d <= shank_radius
+                            && let Some(flute) = flute_len.filter(|f| pz < -f)
+                        {
+                            // A wider cutting head clears the shank first. An equal-width
+                            // shank moving laterally still meets the uncut leading wall.
+                            let wall = if shank_radius >= tool_rad && len_xy > 1e-6 {
+                                before
+                            } else {
+                                depths[idx]
+                            };
+                            if wall > pz + flute + 0.05 {
+                                shank_hit = true;
+                                shank_pos = [px, py, pz];
                             }
                         }
                     }
@@ -709,14 +732,21 @@ pub fn simulate_sheet(
     }
 
     let mut view = vec![0.0f64; view_w * view_h];
-    let mut removed = 0.0;
-    for (i, &z) in depths.iter().enumerate() {
-        let x = i % grid_w * view_w / grid_w;
-        let y = i / grid_w * view_h / grid_h;
-        let idx = y * view_w + x;
-        view[idx] = view[idx].min(z);
-        removed += (-z).clamp(0.0, thickness_mm);
+    // Gather every overlapping source cell, including when upsampling.
+    for y in 0..view_h {
+        let rows = y * grid_h / view_h..((y + 1) * grid_h).div_ceil(view_h);
+        for x in 0..view_w {
+            let cols = x * grid_w / view_w..((x + 1) * grid_w).div_ceil(view_w);
+            let mut z = 0.0_f64;
+            for gy in rows.clone() {
+                for gx in cols.clone() {
+                    z = z.min(depths[gy * grid_w + gx]);
+                }
+            }
+            view[y * view_w + x] = z;
+        }
     }
+    let removed: f64 = depths.iter().map(|&z| (-z).clamp(0., thickness_mm)).sum();
     let mut grid = build_grid(sheet, thickness_mm, view_w, view_h, &view);
     grid.removed_volume_pct =
         (removed / (depths.len() as f64 * thickness_mm) * 1000.0).round() / 10.0;
@@ -975,6 +1005,213 @@ mod tests {
             assert!(
                 check_opposing_cuts(&top, &bottom, if axis == "x" { "y" } else { "x" }).is_empty()
             );
+        }
+    }
+
+    #[test]
+    fn small_cutter_hits_stock_between_cell_centers() {
+        let stock = sheet(1220., 2440., 18.);
+        let tools = [tool("t1", "o_flute", 1.5, 0., "")];
+        let p = pass(vec![
+            seg([610., 1220., 5.], [610., 1220., -10.], "G0"),
+            seg([610., 1220., 0.], [610., 1220., -18.], "plunge"),
+        ]);
+        let report = simulate_sheet(&stock, "top", &[p], &tools, 0.);
+        assert!(
+            report
+                .collisions
+                .iter()
+                .any(|c| c.kind == "rapid_collision")
+        );
+        assert!(report.grid.through_cut_detected);
+    }
+
+    #[test]
+    fn small_stock_view_has_no_gaps_and_long_thin_stock_uses_directional_steps() {
+        let tools = [tool("t1", "end_mill", 6., 0., "")];
+        let p = pass(vec![seg([10., 10., 5.], [10., 10., -1.], "plunge")]);
+        let report = simulate_sheet(&sheet(20., 20., 18.), "top", &[p], &tools, 0.);
+        for y in 110..146 {
+            for x in 110..146 {
+                assert_eq!(report.grid.depths_mm[y * 256 + x], -1.);
+            }
+        }
+        let p = pass(vec![seg([0.25, 1., -1.], [0.25, 2439., -1.], "cut")]);
+        let report = simulate_sheet(
+            &sheet(0.5, 2440., 18.),
+            "top",
+            &[p],
+            &[tool("t1", "end_mill", 0.4, 0., "")],
+            0.,
+        );
+        assert!(report.collisions.is_empty(), "{:?}", report.collisions);
+        assert_eq!(report.grid.min_z_mm, -1.);
+    }
+
+    #[test]
+    fn invalid_segments_stop_even_above_material_and_keep_finite_stock() {
+        let mut stock = sheet(50., 50., 18.);
+        stock.pieces.clear();
+        for end in [
+            [5., 5., f64::NAN],
+            [5., 5., f64::NEG_INFINITY],
+            [f64::NAN, 5., 8.],
+        ] {
+            let p = pass(vec![
+                seg([5., 5., 3.], end, "rapid"),
+                seg([5., 5., 3.], [5., 5., -3.], "cut"),
+            ]);
+            let report = simulate_sheet(
+                &stock,
+                "top",
+                &[p],
+                &[tool("t1", "end_mill", 6., 0., "")],
+                0.,
+            );
+            assert!(report.grid.thickness_mm.is_finite());
+            assert_eq!(report.collisions[0].severity, "error");
+            assert!(
+                report.collisions[0]
+                    .position_mm
+                    .iter()
+                    .all(|v| v.is_finite())
+            );
+            assert_eq!(report.grid.min_z_mm, 0.);
+        }
+    }
+
+    #[test]
+    fn invalid_tip_is_never_simulated_as_flat() {
+        for kind in ["v_bit", "roundover", "tapered_ball"] {
+            let mut t = tool("t1", kind, 6., 0., "");
+            t.tip_radius_mm = 0.;
+            let p = pass(vec![seg([5., 5., 5.], [5., 5., -2.], "cut")]);
+            let report = simulate_sheet(&sheet(20., 20., 18.), "top", &[p], &[t], 0.);
+            assert_eq!(report.collisions[0].kind, "invalid_tool_geometry");
+            assert_eq!(report.grid.min_z_mm, 0.);
+        }
+    }
+
+    #[test]
+    fn shank_checks_use_cleared_head_and_detect_rapid_into_narrow_hole() {
+        let stock = sheet(80., 80., 18.);
+        let hole = pass(vec![seg([40., 40., 5.], [40., 40., -15.], "plunge")]);
+        for (kind, d) in [("surfacing", 25.), ("forstner", 35.)] {
+            let mut t = tool("t1", kind, d, 0., "");
+            t.flute_length_mm = 8.;
+            t.shank_diameter_mm = 10.;
+            let report = simulate_sheet(&stock, "top", std::slice::from_ref(&hole), &[t], 0.);
+            assert!(report.collisions.is_empty(), "{:?}", report.collisions);
+        }
+        let mut drill = tool("t1", "end_mill", 5., 0., "");
+        drill.flute_length_mm = 18.;
+        let mut narrow = tool("t2", "end_mill", 4., 0., "");
+        narrow.flute_length_mm = 8.;
+        narrow.shank_diameter_mm = 10.;
+        let mut rapid = pass(vec![seg([40., 40., 5.], [40., 40., -14.], "G0")]);
+        rapid.tool_id = "t2".into();
+        let report = simulate_sheet(&stock, "top", &[hole, rapid], &[drill, narrow], 0.);
+        assert!(report.collisions.iter().any(|c| c.kind == "shank_gouge"));
+        assert!(
+            !report
+                .collisions
+                .iter()
+                .any(|c| c.kind == "rapid_collision")
+        );
+    }
+
+    #[test]
+    fn mirrored_bottom_tab_meets_top_relief_or_rabbet_only_at_full_depth() {
+        let stock = sheet(100., 60., 18.);
+        let tools = [tool("t1", "end_mill", 6., 0., "")];
+        for op in ["surface_3d_finishing", "surface_3d_roughing", "pocket"] {
+            for profile in ["profile_on", "profile_outside", "profile_inside"] {
+                for (z, severed) in [(-3.45, true), (-1.5, false)] {
+                    let mut a = pass(vec![seg([16., 20., z], [34., 20., z], "cut")]);
+                    a.operation = op.into();
+                    let mut b = pass(vec![
+                        seg([66., 20., -18.], [66., 20., -15.5], "tab"),
+                        seg([66., 20., -15.5], [84., 20., -15.5], "tab"),
+                        seg([84., 20., -15.5], [84., 20., -18.], "tab"),
+                        seg([84., 20., -18.], [94., 20., -18.], "cut"),
+                    ]);
+                    b.side = "bottom".into();
+                    b.operation = profile.into();
+                    let both = [a, b];
+                    let top = simulate_sheet(&stock, "top", &both, &tools, 0.);
+                    let bottom = simulate_sheet(&stock, "bottom", &both, &tools, 0.);
+                    assert_eq!(
+                        !check_opposing_cuts(&top, &bottom, "x").is_empty(),
+                        severed,
+                        "{op} {profile} {z}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn generated_peck_rapid_reenters_only_removed_stock() {
+        let tools = crate::phase2_cam25d::default_tools();
+        let tool = crate::phase2_cam25d::effective_tool(&tools, "drill_5", "mdf");
+        let mut p = pass(crate::phase2_cam25d::build_drill_segments(
+            [20., 20.],
+            5.,
+            8.,
+            &tool,
+            "peck",
+            2.,
+            5.,
+        ));
+        p.operation = "drill".into();
+        p.tool_id = tool.id.clone();
+        p.tool_number = tool.number;
+        let mut passes = [p];
+        let raw = simulate_sheet(&sheet(40., 40., 18.), "top", &passes, &tools, 0.);
+        assert!(raw.collisions.is_empty(), "{:?}", raw.collisions);
+        assert!(
+            crate::post_processor::prepare_toolpaths(&mut passes, &tools, "mdf", 5.).is_empty()
+        );
+        let report = simulate_sheet(&sheet(40., 40., 18.), "top", &passes, &tools, 0.);
+        assert_eq!(report.grid.depths_mm, raw.grid.depths_mm);
+        assert_eq!(report.grid.min_z_mm, -8.);
+        assert!(report.collisions.is_empty(), "{:?}", report.collisions);
+    }
+
+    #[test]
+    fn generated_3d_relief_at_perimeter_checks_mirrored_tab_skin() {
+        use crate::model::Surface3dConfig;
+        let tools = crate::phase2_cam25d::default_tools();
+        let cfg = Surface3dConfig {
+            enabled: true,
+            roughing_tool_id: "endmill_6".into(),
+            finishing_tool_id: "ball_6".into(),
+            stock_to_leave_mm: 0.8,
+            finishing_stepover_pct: 15.,
+            raster_angle_deg: 0.,
+        };
+        for (z, expect) in [(-3.45, true), (-1., false)] {
+            let mut stock = sheet(100., 80., 18.);
+            let p = &mut stock.pieces[0];
+            p.x_mm = 10.;
+            p.y_mm = 10.;
+            p.outline = vec![[10., 10.], [50., 10.], [50., 50.], [10., 50.]];
+            p.surface_triangles = vec![
+                [[10., 10., z], [50., 10., z], [50., 50., z]],
+                [[10., 10., z], [50., 50., z], [10., 50., z]],
+            ];
+            let mut passes = crate::phase4_surface3d::generate_3d_surface_passes(
+                &stock, "top", &tools, "mdf", &cfg, 5.,
+            );
+            assert!(passes.iter().any(|p| p.operation == "surface_3d_finishing"));
+            let mut b = pass(vec![seg([93., 18., -15.5], [93., 34., -15.5], "tab")]);
+            b.operation = "profile_outside".into();
+            b.side = "bottom".into();
+            b.tool_id = "endmill_6".into();
+            passes.push(b);
+            let top = simulate_sheet(&stock, "top", &passes, &tools, 0.);
+            let bottom = simulate_sheet(&stock, "bottom", &passes, &tools, 0.);
+            assert_eq!(!check_opposing_cuts(&top, &bottom, "x").is_empty(), expect);
         }
     }
 }

@@ -256,6 +256,76 @@ class PackagingTests(unittest.TestCase):
             self.assertEqual((root / package_plugin.PLUGIN_ID / "main.rb").read_bytes(), b"old plugin")
             self.assertFalse((root / package_plugin.INSTALL_STAGE_NAME).exists())
 
+    def test_validate_members_rejects_folder_file_prefix_collision_s50k_45(self) -> None:
+        with self.assertRaisesRegex(ValueError, "bentrok"):
+            package_plugin.validate_members({"sket_cnc/sub": b"a", "sket_cnc/SUB/child.rb": b"b"})
+        with self.assertRaisesRegex(ValueError, "bentrok"):
+            package_plugin.validate_members({"sket_cnc/SUB/child.rb": b"b", "sket_cnc/sub": b"a"})
+
+    def test_config_rustflags_string_quoted_build_and_target_env_s50k_46_47_48_58(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            crate_both = Path(directory) / "crate_both"
+            config_both = crate_both / ".cargo" / "config.toml"
+            config_both.parent.mkdir(parents=True)
+            config_both.write_text(
+                '[build]\nrustflags = \'-C linker="C:\\Build Tools\\link.exe"\'\n'
+                f'[target.{package_plugin.TARGET}]\nrustflags = ["-C", "debug-assertions=off"]\n',
+                encoding="utf-8",
+            )
+            env, options = package_plugin._cargo_build_environment(crate_both, {})
+            self.assertEqual(env, {})
+            self.assertEqual(options[0], "--config")
+            target_only = json.loads(options[1].split("=", 1)[1])
+            self.assertEqual(target_only[:2], ["-C", "debug-assertions=off"])
+            self.assertNotIn(r"linker=C:\Build Tools\link.exe", target_only)
+
+            crate_build_only = Path(directory) / "crate_build"
+            config_build_only = crate_build_only / ".cargo" / "config.toml"
+            config_build_only.parent.mkdir(parents=True)
+            config_build_only.write_text(
+                '[build]\nrustflags = \'-C linker="C:\\Build Tools\\link.exe"\'\n',
+                encoding="utf-8",
+            )
+            _, build_options = package_plugin._cargo_build_environment(crate_build_only, {})
+            build_flags = json.loads(build_options[1].split("=", 1)[1])
+            self.assertEqual(build_flags[:2], ["-C", r"linker=C:\Build Tools\link.exe"])
+
+        env_empty_rf, opts_empty_rf = package_plugin._cargo_build_environment(
+            SCRIPT_DIR, {"RUSTFLAGS": "", "CARGO_BUILD_RUSTFLAGS": "-C opt-level=2"}
+        )
+        self.assertEqual(opts_empty_rf, [])
+        self.assertEqual(env_empty_rf["CARGO_ENCODED_RUSTFLAGS"].split("\x1f")[:2], ["-C", "opt-level=2"])
+
+        target_var = f"CARGO_TARGET_{package_plugin.TARGET.upper().replace('-', '_')}_RUSTFLAGS"
+        env_target, opts_target = package_plugin._cargo_build_environment(
+            SCRIPT_DIR, {target_var: "-C opt-level=3"}
+        )
+        self.assertEqual(opts_target, [])
+        self.assertEqual(env_target["CARGO_ENCODED_RUSTFLAGS"].split("\x1f")[:2], ["-C", "opt-level=3"])
+        self.assertNotIn(target_var, env_target)
+
+        _, opts_blank_home = package_plugin._cargo_build_environment(
+            SCRIPT_DIR, {"USERPROFILE": "   ", "HOME": ""}
+        )
+        remaps = json.loads(opts_blank_home[1].split("=", 1)[1])[1::2]
+        self.assertFalse(any(val.startswith((" ", ".cargo=", ".rustup=")) for val in remaps))
+
+    def test_install_rejects_dangling_symlink_and_build_rbz_allowed_roots_s50k_49_59(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plugin_path = root / package_plugin.PLUGIN_ID
+            original_is_symlink = Path.is_symlink
+
+            def fake_is_symlink(path: Path) -> bool:
+                return path == plugin_path or original_is_symlink(path)
+
+            with patch.object(Path, "is_symlink", fake_is_symlink), self.assertRaisesRegex(ValueError, "tidak aman"):
+                package_plugin.install(root, install_members())
+
+            bad_rbz = root / "bad.rbz"
+            with self.assertRaisesRegex(ValueError, "root"):
+                build_rbz.build(bad_rbz, {"evil/file.txt": b"x"}, allowed_roots={package_plugin.LOADER, package_plugin.PLUGIN_ID})
+
 
 if __name__ == "__main__":
     unittest.main()

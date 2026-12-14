@@ -214,7 +214,7 @@ pub fn planning_sheet(cmd: &Command, tools: &[ToolSpec]) -> Result<SheetConfig, 
     let profile = selected(&ops_25d.profile_tool_id)?;
     if !matches!(
         profile.tool_type.as_str(),
-        "end_mill" | "compression" | "down_cut"
+        "end_mill" | "compression" | "down_cut" | "o_flute"
     ) {
         return Err(invalid(
             "Pisau utama harus dapat melakukan pemotongan profil lateral.",
@@ -363,8 +363,7 @@ pub fn validate_tools(tools: &[ToolSpec]) -> Result<(), JobError> {
                 "Setiap pisau memerlukan ID unik dan nomor unik dari 1 sampai 99.",
             ));
         }
-        let max_rpm = crate::phase2_cam25d::max_drill_forstner_rpm(&tool.tool_type, tool.diameter_mm)
-            .unwrap_or(30_000);
+        let max_rpm = crate::phase2_cam25d::max_tool_rpm(tool);
         if !matches!(
             tool.tool_type.as_str(),
             "end_mill"
@@ -388,7 +387,10 @@ pub fn validate_tools(tools: &[ToolSpec]) -> Result<(), JobError> {
             || !(1..=8).contains(&tool.flutes)
             || !(0.0..=180.0).contains(&tool.v_angle_deg)
             || !(0.0..=tool.diameter_mm * 0.5).contains(&tool.tip_radius_mm)
-            || !(RESOLUTION_MM..=MAX_TOOL_DIAMETER_MM).contains(&tool.shank_diameter_mm)
+            || !((0.15 * tool.diameter_mm).max(1.0)..=MAX_TOOL_DIAMETER_MM)
+                .contains(&tool.shank_diameter_mm)
+            || (matches!(tool.tool_type.as_str(), "ball_nose" | "roundover")
+                && tool.tip_radius_mm <= 0.0)
             || !(RESOLUTION_MM..=MAX_COORD_MM).contains(&tool.flute_length_mm)
             || !(5.0..=100.0).contains(&tool.stepover_pct)
             || !(1000..=max_rpm).contains(&tool.spindle_rpm)
@@ -399,7 +401,7 @@ pub fn validate_tools(tools: &[ToolSpec]) -> Result<(), JobError> {
         }
         if tool
             .upcut_length_mm
-            .is_some_and(|u| !u.is_finite() || u <= 0.0 || u > tool.flute_length_mm)
+            .is_some_and(|u| !u.is_finite() || u < RESOLUTION_MM || u > tool.flute_length_mm)
         {
             return Err(JobError {
                 code: "unsafe_tool_cut_parameters",
@@ -417,14 +419,15 @@ pub fn validate_tools(tools: &[ToolSpec]) -> Result<(), JobError> {
             ));
         }
         let depth_limit = (1.5 * tool.diameter_mm).min(tool.flute_length_mm);
-        if !(RESOLUTION_MM..=depth_limit).contains(&tool.pass_depth_mm)
+        if crate::phase2_cam25d::excessive_chipload(tool)
+            || !(RESOLUTION_MM..=depth_limit).contains(&tool.pass_depth_mm)
             || !(1.0..=MAX_CUT_FEED_MM_MIN).contains(&tool.feed_rate_mm_min)
             || !(1.0..=MAX_PLUNGE_FEED_MM_MIN.min(tool.feed_rate_mm_min))
                 .contains(&tool.plunge_rate_mm_min)
         {
             return Err(JobError {
                 code: "unsafe_tool_cut_parameters",
-                message: "Periksa batas kedalaman per lapis, panjang flute, laju makan dan laju turun.",
+                message: "Periksa batas kedalaman per lapis, panjang flute, laju makan, beban per gigi dan laju turun.",
             });
         }
     }
@@ -478,6 +481,7 @@ pub fn validate_generate_command(cmd: &Command) -> Result<(), JobError> {
         || !(0.0..=1.0).contains(&ops.overcut_mm)
         || !(RESOLUTION_MM..=500.0).contains(&ops.peck_step_mm)
         || !(0.0..=MAX_COORD_MM).contains(&ops.ramp_length_mm)
+        || ops.tab_count == 1
         || ops.tab_count > 200
         || !ops.tab_height_mm.is_finite()
         || !ops.tab_width_mm.is_finite()
@@ -498,7 +502,18 @@ pub fn validate_generate_command(cmd: &Command) -> Result<(), JobError> {
             "Jumlah tab khusus harus minimal dua dan lebih kecil dari jumlah awal. Periksa kembali daftar papan.",
         ));
     }
-    let two_sided = double_sided.as_ref().is_some_and(|c| c.enabled);
+    let enabled = double_sided.as_ref().filter(|c| c.enabled);
+    if enabled.is_some_and(|c| {
+        !matches!(c.flip_axis.as_str(), "x" | "y")
+            || !(RESOLUTION_MM..=MAX_TOOL_DIAMETER_MM).contains(&c.pin_diameter_mm)
+            || !c.pin_depth_mm.is_finite()
+            || c.pin_depth_mm <= 0.0
+    }) {
+        return Err(invalid(
+            "Periksa sumbu balik, diameter dan kedalaman pin registrasi.",
+        ));
+    }
+    let two_sided = enabled.is_some();
     for part in parts {
         if !two_sided
             && (part.side == "bottom"
@@ -548,6 +563,53 @@ pub fn validate_generate_command(cmd: &Command) -> Result<(), JobError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_round_tools_infer_radius_only_when_omitted() {
+        for (kind, radius) in [
+            (" BALL_NOSE ", 3.),
+            ("Roundover", 1.5),
+            ("TAPERED_BALL", 1.5),
+        ] {
+            let mut row = serde_json::json!({
+                "id":"bit","number":1,"name":"test","tool_type":kind,"cut_direction":" UPCUT ",
+                "diameter_mm":6.,"pass_depth_mm":2.,"feed_rate_mm_min":900.,
+                "plunge_rate_mm_min":300.,"spindle_rpm":16000
+            });
+            let tool: ToolSpec = serde_json::from_value(row.clone()).unwrap();
+            assert_eq!(tool.tip_radius_mm, radius);
+            assert_eq!(tool.cut_direction, "upcut");
+            validate_tools(&[tool]).unwrap();
+            row["tip_radius_mm"] = 0.0.into();
+            assert!(validate_tools(&[serde_json::from_value(row).unwrap()]).is_err());
+        }
+    }
+
+    #[test]
+    fn reject_excessive_chipload_surface_speed_and_invalid_geometry() {
+        let mut bit = crate::phase2_cam25d::default_tools()[1].clone();
+        bit.spindle_rpm = 1000;
+        bit.feed_rate_mm_min = 4000.;
+        assert_eq!(
+            validate_tools(&[bit.clone()]).unwrap_err().code,
+            "unsafe_tool_cut_parameters"
+        );
+        bit.spindle_rpm = 30000;
+        bit.shank_diameter_mm = 16.;
+        for d in [32., 100.] {
+            bit.diameter_mm = d;
+            assert!(validate_tools(&[bit.clone()]).is_err());
+            let eff = crate::phase2_cam25d::effective_tool(&[bit.clone()], &bit.id, "softwood");
+            assert!(eff.spindle_rpm as f64 * std::f64::consts::PI * d <= 40. * 60_000.);
+        }
+        bit.spindle_rpm = 7000;
+        validate_tools(&[bit.clone()]).unwrap();
+        bit.shank_diameter_mm = 0.001;
+        assert!(validate_tools(&[bit.clone()]).is_err());
+        bit.shank_diameter_mm = 16.;
+        bit.upcut_length_mm = Some(1e-12);
+        assert!(validate_tools(&[bit]).is_err());
+    }
 
     #[test]
     fn edge_crossing_a_notch_is_not_inside() {

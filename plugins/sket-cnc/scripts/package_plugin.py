@@ -33,6 +33,7 @@ def validate_members(members: Mapping[str, bytes], *, allowed_roots: set[str] | 
         raise ValueError("Daftar anggota paket harus berupa mapping yang tidak kosong.")
     checked: dict[str, bytes] = {}
     folded: dict[str, str] = {}
+    dir_prefixes: dict[str, str] = {}
     for raw_name, data in members.items():
         if not isinstance(raw_name, str) or not raw_name or "\\" in raw_name:
             raise ValueError(f"Nama anggota paket tidak valid: {raw_name!r}")
@@ -57,6 +58,13 @@ def validate_members(members: Mapping[str, bytes], *, allowed_roots: set[str] | 
         key = raw_name.casefold()
         if key in folded:
             raise ValueError(f"Nama anggota bentrok tanpa membedakan kapitalisasi: {folded[key]!r} dan {raw_name!r}")
+        if key in dir_prefixes:
+            raise ValueError(f"Nama berkas bentrok dengan direktori anggota lain: {raw_name!r} dan {dir_prefixes[key]!r}")
+        for depth in range(1, len(parts)):
+            prefix_key = "/".join(parts[:depth]).casefold()
+            if prefix_key in folded:
+                raise ValueError(f"Nama direktori bentrok dengan berkas anggota lain: {raw_name!r} dan {folded[prefix_key]!r}")
+            dir_prefixes.setdefault(prefix_key, raw_name)
         if not isinstance(data, bytes):
             raise TypeError(f"Isi anggota harus berupa bytes: {raw_name!r}")
         folded[key] = raw_name
@@ -71,6 +79,22 @@ def _contained_path(root: Path, relative: str) -> Path:
     except ValueError as error:
         raise ValueError(f"Target anggota berada di luar root yang diizinkan: {relative}") from error
     return destination
+
+
+def _split_rustflags(raw: str) -> list[str]:
+    lexer = shlex.shlex(raw, posix=True)
+    lexer.escape = ""
+    lexer.commenters = ""
+    lexer.whitespace_split = True
+    return list(lexer)
+
+
+def _parse_config_rustflags(value: object) -> list[str]:
+    if isinstance(value, str):
+        return _split_rustflags(value) if value.strip() else []
+    if isinstance(value, list):
+        return [str(flag) for flag in value]
+    return []
 
 
 def _cargo_build_environment(crate: Path, base_env: Mapping[str, str] | None = None) -> tuple[dict[str, str], list[str]]:
@@ -89,11 +113,15 @@ def _cargo_build_environment(crate: Path, base_env: Mapping[str, str] | None = N
     add_prefix("native/backend", ".")
     add_prefix("./native/backend", ".")
     add_prefix(".\\native\\backend", ".")
-    home = Path(environment.get("USERPROFILE") or environment.get("HOME", str(Path.home())))
 
-    def env_home(name: str, fallback: Path) -> Path:
+    def env_home(name: str, fallback: Path | None = None) -> Path | None:
         value = environment.get(name)
-        return fallback if value is None or not value.strip() else Path(value)
+        if value is None:
+            return fallback
+        stripped = value.strip()
+        return Path(stripped) if stripped else fallback
+
+    home = env_home("USERPROFILE") or env_home("HOME") or Path.home()
 
     add_prefix(env_home("CARGO_HOME", home / ".cargo"), "CARGO_HOME")
     add_prefix(env_home("RUSTUP_HOME", home / ".rustup"), "RUSTUP_HOME")
@@ -101,23 +129,34 @@ def _cargo_build_environment(crate: Path, base_env: Mapping[str, str] | None = N
 
     # The Windows linker otherwise embeds timestamps and a random PDB identifier.
     remap_args.extend(["-C", "link-arg=/Brepro"])
+    target_rustflags_var = f"CARGO_TARGET_{TARGET.upper().replace('-', '_')}_RUSTFLAGS"
+    rustflags_env = environment.get("RUSTFLAGS", "").strip()
+    target_env = environment.get(target_rustflags_var, "").strip()
+    build_env = environment.get("CARGO_BUILD_RUSTFLAGS", "").strip()
+
     if "CARGO_ENCODED_RUSTFLAGS" in environment:
         encoded_flags = environment["CARGO_ENCODED_RUSTFLAGS"]
         flags = encoded_flags.split("\x1f") if encoded_flags else []
-    elif "RUSTFLAGS" in environment or "CARGO_BUILD_RUSTFLAGS" in environment:
-        lexer = shlex.shlex(environment.get("RUSTFLAGS", environment.get("CARGO_BUILD_RUSTFLAGS", "")), posix=True)
-        lexer.escape = ""
-        lexer.commenters = ""
-        lexer.whitespace_split = True
-        flags = list(lexer)
+    elif rustflags_env or target_env or build_env:
+        selected = rustflags_env or target_env or build_env
+        flags = _split_rustflags(selected)
     else:
         # No environment override: keep rustflags already declared in the crate config.
+        for key in ("RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS", target_rustflags_var):
+            if key in environment and not environment[key].strip():
+                environment.pop(key)
         config_path = absolute / ".cargo" / "config.toml"
         configured: list[str] = []
         if config_path.is_file():
             with config_path.open("rb") as handle:
-                value = tomllib.load(handle).get("target", {}).get(TARGET, {}).get("rustflags", [])
-            configured = value.split() if isinstance(value, str) else [str(flag) for flag in value]
+                config_data = tomllib.load(handle)
+            target_flags = _parse_config_rustflags(
+                config_data.get("target", {}).get(TARGET, {}).get("rustflags", [])
+            )
+            build_flags = _parse_config_rustflags(
+                config_data.get("build", {}).get("rustflags", [])
+            )
+            configured = target_flags if target_flags else build_flags
         config = f"target.{TARGET}.rustflags={json.dumps([*configured, *remap_args])}"
         return environment, ["--config", config]
 
@@ -125,6 +164,7 @@ def _cargo_build_environment(crate: Path, base_env: Mapping[str, str] | None = N
     environment["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
     environment.pop("CARGO_BUILD_RUSTFLAGS", None)
     environment.pop("RUSTFLAGS", None)
+    environment.pop(target_rustflags_var, None)
     return environment, []
 
 
@@ -241,7 +281,7 @@ def install(target: Path, members: dict[str, bytes]) -> Path:
     names = (LOADER, PLUGIN_ID)
     for name in names:
         destination = _contained_path(root, name)
-        if destination.exists() and destination.resolve(strict=True) != destination:
+        if destination.is_symlink() or (destination.exists() and destination.resolve(strict=True) != destination):
             raise ValueError(f"Path plugin terpasang tidak aman: {destination}")
 
     stage = root / INSTALL_STAGE_NAME

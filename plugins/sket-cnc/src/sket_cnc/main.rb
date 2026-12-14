@@ -8,7 +8,13 @@ module BimaPlugin_sket_cnc
   ICON_16 = File.join(__dir__, 'ui', 'icons', 'sket-cnc-16.png') unless const_defined?(:ICON_16, false)
   ICON_24 = File.join(__dir__, 'ui', 'icons', 'sket-cnc-24.png') unless const_defined?(:ICON_24, false)
 
-  unless file_loaded?(__FILE__)
+  canonical_file = begin
+    File.realpath(__FILE__)
+  rescue SystemCallError
+    File.expand_path(__FILE__)
+  end
+
+  unless const_defined?(:UI_REGISTERED, false) || file_loaded?(canonical_file)
     cmd = UI::Command.new(NAME) { DialogController.open_panel }
     cmd.tooltip = 'Buka panel Sket CNC'
     cmd.status_bar_text = 'Siapkan papan, atur pisau, buat jalur potong dan kode mesin CNC.'
@@ -20,7 +26,8 @@ module BimaPlugin_sket_cnc
     toolbar.restore
 
     UI.menu('Extensions').add_item(cmd)
-    file_loaded(__FILE__)
+    file_loaded(canonical_file)
+    const_set(:UI_REGISTERED, true)
   end
 
   EcosystemBridge.register!

@@ -1020,6 +1020,425 @@ class SimulationBrowserTests(unittest.TestCase):
         self.assertTrue(result["maskClearedActive"], result)
         self.assertFalse(result["detailAfterZoomOut"], result)
 
+    def test_webgl_preseek_scrap_reset_camera_clamp_inspect_and_lod_guards(self):
+        result = self.page.evaluate("""async () => {
+          const c = document.querySelector('#sim');
+          const gl = c.getContext('webgl', { preserveDrawingBuffer: true });
+          let maxAttribQueriesDuringInit = 0;
+          let maxAttribQueriesDuringDraw = 0;
+          let inDraw = false;
+          const origGetParam = gl.getParameter.bind(gl);
+          gl.getParameter = function (pname) {
+            if (pname === gl.MAX_VERTEX_ATTRIBS) {
+              if (inDraw) maxAttribQueriesDuringDraw++;
+              else maxAttribQueriesDuringInit++;
+            }
+            return origGetParam(pname);
+          };
+
+          const r = SketSimRenderer.createRenderer(c);
+
+          // S50K-13: pre-seek currentSegIndex=-1 must NOT carve Segment 0 in detail mesh.
+          const kPre = SketSimKernel.createKernel({
+            widthMm: 1220, lengthMm: 2440, thicknessMm: 18,
+            toolpaths: [{
+              side: 'top',
+              tool: { id: 'e12', tool_type: 'end_mill', diameter_mm: 12 },
+              segments: [{ from: [450, 1220, -18.2], to: [770, 1220, -18.2], move_kind: 'cut' }]
+            }]
+          });
+          r.setData(kPre, []);
+          r.setCameraPreset({ preset: 'custom', yaw: 0, pitch: 1.57079, zoom: 6.0, panX: 0, panY: 0 });
+          r.renderFrame({
+            currentSegIndex: -1,
+            layers: { stock: true, spoilboard: false, toolpath: false, cutter: false },
+            forceDetail: true
+          });
+          const preDetailActive = r.getStats().detailActive;
+          const bufPre = new Uint8Array(c.width * c.height * 4);
+          gl.readPixels(0, 0, c.width, c.height, gl.RGBA, gl.UNSIGNED_BYTE, bufPre);
+          let preDarkCutPixels = 0;
+          const cx0 = Math.floor(c.width * 0.4), cx1 = Math.floor(c.width * 0.6);
+          const cy0 = Math.floor(c.height * 0.4), cy1 = Math.floor(c.height * 0.6);
+          for (let y = cy0; y < cy1; y++) {
+            for (let x = cx0; x < cx1; x++) {
+              const idx = (y * c.width + x) * 4;
+              if (bufPre[idx] < 95 && bufPre[idx + 1] < 95) preDarkCutPixels++;
+            }
+          }
+
+          // S50K-14: setData resets state.scrap across sheets.
+          r.setScrapState({ hidden: true, offsetX: 120, offsetY: 50, offsetZ: 20, dragMode: true, mask: new Uint8Array(4) });
+          const kNext = SketSimKernel.createKernel({
+            widthMm: 600, lengthMm: 600, thicknessMm: 18,
+            toolpaths: [{ side: 'top', segments: [{ from: [100, 100, -5], to: [500, 100, -5], move_kind: 'cut' }] }]
+          });
+          kNext.seekToSegment(0, 1);
+          r.setData(kNext, []);
+          const scrapAfterSetData = r.getScrapState();
+
+          // S50K-32: setCameraPreset clamps zoom & pitch (zoom=0 must not produce blank canvas/Infinity).
+          r.setCameraPreset({ preset: 'custom', yaw: -1.1, pitch: -99, zoom: 0, panX: 0, panY: 0 });
+          const clampNegErr = gl.getError();
+          r.setCameraPreset({ preset: 'custom', yaw: -1.1, pitch: 99, zoom: 0, panX: 0, panY: 0 });
+          const bufClamp = new Uint8Array(c.width * c.height * 4);
+          gl.readPixels(0, 0, c.width, c.height, gl.RGBA, gl.UNSIGNED_BYTE, bufClamp);
+          let nonBgPixels = 0;
+          for (let i = 0; i < bufClamp.length; i += 4) {
+            if (bufClamp[i] > 35 || bufClamp[i + 1] > 35 || bufClamp[i + 2] > 45) nonBgPixels++;
+          }
+          const clampErr = gl.getError() || clampNegErr;
+
+          // S50K-33: inspectStock returns null on NaN/Inf coords or 0-size canvas.
+          r.setCameraPreset('measure');
+          const inspectNaN = r.inspectStock(NaN, 100);
+          const inspectInf = r.inspectStock(100, Infinity);
+          const origDisplay = c.style.display;
+          c.style.display = 'none';
+          const inspectZeroCanvas = r.inspectStock(100, 100);
+          c.style.display = origDisplay;
+
+          // S50K-62: drawLines must NOT call gl.getParameter(MAX_VERTEX_ATTRIBS) inside renderFrame.
+          r.setCameraPreset('iso');
+          inDraw = true;
+          r.renderFrame({
+            currentSegIndex: 0,
+            layers: { stock: true, spoilboard: true, toolpath: true, rapids: true, collisions: true, cutter: false },
+            collisions: [{ position_mm: [200, 200, 0] }]
+          });
+          inDraw = false;
+
+          // S50K-34: LOD timer must bail when stock layer hidden or fallback activated.
+          const kLod = SketSimKernel.createKernel({
+            widthMm: 1220, lengthMm: 2440, thicknessMm: 18,
+            toolpaths: [{ side: 'top', segments: [{ from: [200, 200, -10], to: [800, 200, -10], move_kind: 'cut' }] }]
+          });
+          kLod.seekToSegment(0, 1);
+          r.setData(kLod, []);
+          r.setCameraPreset({ preset: 'custom', yaw: 0, pitch: 1.57079, zoom: 5.0, panX: 0, panY: 0 });
+          r.renderFrame({ layers: { stock: false, spoilboard: false, toolpath: false, cutter: false } });
+          await new Promise(res => setTimeout(res, 220));
+          const detailAfterStockHidden = r.getStats().detailActive;
+
+          r.setCameraPreset({ preset: 'custom', yaw: 0, pitch: 1.57079, zoom: 5.0, panX: 0, panY: 0 });
+          r.renderFrame({ layers: { stock: true, spoilboard: false, toolpath: false, cutter: false } });
+          c.dispatchEvent(new Event('webglcontextlost'));
+          await new Promise(res => setTimeout(res, 220));
+          const statsAfterLost = r.getStats();
+
+          const finalErr = gl.getError();
+          gl.getParameter = origGetParam;
+          r.dispose();
+          return {
+            preDetailActive, preDarkCutPixels,
+            scrapAfterSetData,
+            nonBgPixels, clampErr,
+            inspectNaN, inspectInf, inspectZeroCanvas,
+            maxAttribQueriesDuringInit, maxAttribQueriesDuringDraw,
+            detailAfterStockHidden, statsAfterLost, finalErr
+          };
+        }""")
+        self.assertTrue(result["preDetailActive"], result)
+        self.assertEqual(result["preDarkCutPixels"], 0, result)
+        self.assertEqual(
+            result["scrapAfterSetData"],
+            {"offsetX": 0, "offsetY": 0, "offsetZ": 0, "hidden": False, "dragMode": False},
+            result,
+        )
+        self.assertGreater(result["nonBgPixels"], 400, result)
+        self.assertEqual(result["clampErr"], 0, result)
+        self.assertIsNone(result["inspectNaN"], result)
+        self.assertIsNone(result["inspectInf"], result)
+        self.assertIsNone(result["inspectZeroCanvas"], result)
+        self.assertEqual(result["maxAttribQueriesDuringInit"], 1, result)
+        self.assertEqual(result["maxAttribQueriesDuringDraw"], 0, result)
+        self.assertFalse(result["detailAfterStockHidden"], result)
+        self.assertEqual(result["statsAfterLost"]["mode"], "canvas2d", result)
+        self.assertFalse(result["statsAfterLost"]["detailActive"], result)
+        self.assertEqual(result["finalErr"], 0, result)
+
+    def test_sim_kernel_parity_collisions_sloped_ramps_and_sheet_reports(self):
+        result = self.page.evaluate("""() => {
+          const K = SketSimKernel;
+          const P = SketSimPlayer;
+          const c = document.querySelector('#sim');
+
+          // S50K-15: sub-cell 1.5mm rapid crash & cut on 1220x2440 + ball_nose retract parity
+          const kSubRapid = K.createKernel({
+            widthMm: 1220, lengthMm: 2440, thicknessMm: 18,
+            tools: [{ id: 't15', tool_type: 'end_mill', diameter_mm: 1.5, flute_length_mm: 12 }],
+            toolpaths: [{ id: 'p1', tool_id: 't15', segments: [{ from: [100, 100, -10], to: [100, 200, -10], move_kind: 'rapid' }] }]
+          });
+          kSubRapid.seekToSegment(0, 1);
+          const subRapidHit = kSubRapid.collisions.some(col => col.kind === 'rapid_collision');
+
+          const kSubCut = K.createKernel({
+            widthMm: 1220, lengthMm: 2440, thicknessMm: 18,
+            tools: [{ id: 't15', tool_type: 'end_mill', diameter_mm: 1.5, flute_length_mm: 12 }],
+            toolpaths: [{ id: 'p1', tool_id: 't15', segments: [{ from: [100, 100, -10], to: [100, 200, -10], move_kind: 'cut' }] }]
+          });
+          kSubCut.seekToSegment(0, 1);
+          let subCutMax = 0;
+          for (let i = 0; i < kSubCut.topDepths.length; i++) if (kSubCut.topDepths[i] > subCutMax) subCutMax = kSubCut.topDepths[i];
+
+          const kBallRet = K.createKernel({
+            widthMm: 100, lengthMm: 100, thicknessMm: 18,
+            tools: [{ id: 'b12', tool_type: 'ball_nose', diameter_mm: 12, flute_length_mm: 20 }],
+            toolpaths: [{
+              id: 'p1', tool_id: 'b12',
+              segments: [
+                { from: [50, 50, -6], to: [50, 50, -6], move_kind: 'cut' },
+                { from: [50, 50, -6], to: [50.02, 50, 5], move_kind: 'rapid' }
+              ]
+            }]
+          });
+          kBallRet.seekToSegment(1, 1);
+          const ballRetractFalseHit = kBallRet.collisions.some(col => col.kind === 'rapid_collision');
+
+          // S100K-126: narrow sheet 0.5x2440 directional stepping
+          const narrowSegs = [];
+          for (let i = 0; i < 1500; i++) narrowSegs.push({ from: [0.25, 0, -2], to: [0.25, 2440, -2], move_kind: 'cut' });
+          const kNarrow = K.createKernel({ widthMm: 0.5, lengthMm: 2440, thicknessMm: 18, toolpaths: [{ id: 'pn', segments: narrowSegs }] });
+          kNarrow.seekToSegment(narrowSegs.length - 1, 1);
+          const narrowBudgetHit = kNarrow.collisions.some(col => col.kind === 'simulation_budget_exceeded');
+
+          // S50K-16: Z-ramp flank search for sloped tools
+          const kRampDown = K.createKernel({
+            widthMm: 100, lengthMm: 100, thicknessMm: 18,
+            tools: [{ id: 'b12', tool_type: 'ball_nose', diameter_mm: 12, flute_length_mm: 20 }],
+            toolpaths: [{ id: 'p1', tool_id: 'b12', segments: [{ from: [20, 50, 0], to: [24, 50, -10], move_kind: 'cut' }] }]
+          });
+          kRampDown.seekToSegment(0, 1);
+          const gxR = Math.floor(20 / kRampDown.cellW), gyR = Math.floor(50 / kRampDown.cellH);
+          const rampDownDepth = kRampDown.topDepths[gyR * kRampDown.gridW + gxR] / kRampDown.depthScale;
+
+          const kVRamp = K.createKernel({
+            widthMm: 100, lengthMm: 100, thicknessMm: 18,
+            tools: [{ id: 'v12', tool_type: 'v_bit', diameter_mm: 12, v_angle_deg: 90, flute_length_mm: 20 }],
+            toolpaths: [{
+              id: 'pv', tool_id: 'v12',
+              segments: [
+                { from: [20, 50, 0], to: [23, 50, -10], move_kind: 'cut' },
+                { from: [20, 50, -6.5], to: [20, 50, 5], move_kind: 'rapid' }
+              ]
+            }]
+          });
+          kVRamp.seekToSegment(1, 1);
+          const vRampFalseRapid = kVRamp.collisions.some(col => col.kind === 'rapid_collision');
+
+          // S50K-17: sheetIndex >= 1 with omitted sheet_index + empty pass_id side isolation
+          const p = P.createPlayer({ canvas: c });
+          p.load({
+            sheets: [
+              { sheet_index: 0, width_mm: 100, length_mm: 100, pieces: [{ thickness_mm: 18 }] },
+              { sheet_index: 1, width_mm: 100, length_mm: 100, pieces: [{ thickness_mm: 18 }] }
+            ],
+            toolpaths: [
+              { id: 'tp_top', side: 'top', segments: [{ from: [10, 10, -2], to: [20, 10, -2] }, { from: [20, 10, -2], to: [30, 10, -2] }] },
+              { id: 'tp_bot', side: 'bottom', segments: [{ from: [10, 10, -2], to: [20, 10, -2] }] }
+            ],
+            sim_reports: [
+              { sheet_index: 1, side: 'bottom', collisions: [{ kind: 'simulation_budget_exceeded', pass_id: '', side: 'bottom', seg_index: 0 }] },
+              { sheet_index: 1, side: 'top', collisions: [{ kind: 'rapid_collision', pass_id: 'tp_top', side: 'top', seg_index: 1, position_mm: [20, 10, -2] }] }
+            ]
+          }, { sheetIndex: 1, side: 'top' });
+          const omittedSheetIdx = p.getKernel().passes[0].sheetIndex;
+          const jump1 = p.jumpToNextCollision();
+          const jump2 = p.jumpToNextCollision();
+          p.dispose();
+
+          // S50K-35: V-bit upward ramp shank_gouge + rapid retract guard
+          const kVUp = K.createKernel({
+            widthMm: 100, lengthMm: 100, thicknessMm: 18,
+            tools: [{ id: 'v12', tool_type: 'v_bit', diameter_mm: 12, v_angle_deg: 90, flute_length_mm: 20 }],
+            toolpaths: [{ id: 'p1', tool_id: 'v12', segments: [{ from: [50, 50, -8], to: [60, 50, -2], move_kind: 'cut' }] }]
+          });
+          kVUp.seekToSegment(0, 1);
+          const vUpShank = kVUp.collisions.some(col => col.kind === 'shank_gouge');
+
+          const kVRet = K.createKernel({
+            widthMm: 100, lengthMm: 100, thicknessMm: 18,
+            tools: [{ id: 'v12', tool_type: 'v_bit', diameter_mm: 12, v_angle_deg: 90, flute_length_mm: 20 }],
+            toolpaths: [{ id: 'p1', tool_id: 'v12', segments: [{ from: [50, 50, -8], to: [50, 50, 5], move_kind: 'rapid' }] }]
+          });
+          kVRet.seekToSegment(0, 0.1);
+          const vRetractShank = kVRet.collisions.some(col => col.kind === 'shank_gouge');
+
+          // S50K-36: unified budget + break before unmonitored carve
+          const budSegs = [];
+          for (let i = 0; i < 4100; i++) budSegs.push({ from: [10, 500, -5], to: [990, 500, -5], move_kind: 'cut' });
+          budSegs.push({ from: [10, 100, -25], to: [990, 100, -25], move_kind: 'cut' });
+          const kBud = K.createKernel({ widthMm: 1000, lengthMm: 1000, thicknessMm: 18, toolpaths: [{ id: 'pb', segments: budSegs }] });
+          kBud.seekToSegment(budSegs.length - 1, 1);
+          const budTriggered = kBud.collisions.some(col => col.kind === 'simulation_budget_exceeded');
+          const budSpoilMissed = kBud.collisions.some(col => col.kind === 'spoilboard_hit');
+          const budCarvedHalted = kBud.topDepths[Math.floor(100 / kBud.cellH) * kBud.gridW + Math.floor(500 / kBud.cellW)];
+
+          // S50K-37: rapid sheet_oob + per-pass dedup
+          const kOob = K.createKernel({
+            widthMm: 100, lengthMm: 100, thicknessMm: 18,
+            toolpaths: [{
+              id: 'poob',
+              segments: [
+                { from: [-5, 50, -2], to: [20, 50, -2], move_kind: 'rapid' },
+                { from: [-5, 60, -2], to: [20, 60, -2], move_kind: 'cut' }
+              ]
+            }]
+          });
+          kOob.seekToSegment(1, 1);
+          const oobs = kOob.collisions.filter(col => col.kind === 'sheet_oob');
+
+          // S50K-55: g0 feed 3000, v_bit v_angle_deg<=0 -> 0, tapered_ball default 5.26, NaN coords -> budget error
+          const kG0 = K.createKernel({
+            widthMm: 100, lengthMm: 100, thicknessMm: 18,
+            toolpaths: [{ id: 'pg0', segments: [{ from: [10, 10, 5], to: [60, 10, 5], move_kind: 'g0' }] }]
+          });
+          const g0Elapsed = kG0.seekToSegment(0, 1).elapsedSec;
+          const vZeroOff = K.toolZOffset({ tool_type: 'v_bit', diameter_mm: 12, v_angle_deg: 0 }, 3);
+          const taperZeroOff = K.toolZOffset({ tool_type: 'tapered_ball', diameter_mm: 12, v_angle_deg: 0 }, 3);
+          const kNaN = K.createKernel({
+            widthMm: 100, lengthMm: 100, thicknessMm: 18,
+            toolpaths: [{ id: 'pnan', segments: [{ from: [NaN, 10, 5], to: [20, 10, 5], move_kind: 'cut' }] }]
+          });
+          const nanRes = kNaN.seekToSegment(0, 1);
+          const nanBudgetHit = kNaN.collisions.some(col => col.kind === 'simulation_budget_exceeded');
+
+          return {
+            subRapidHit, subCutMax, ballRetractFalseHit, narrowBudgetHit,
+            rampDownDepth, vRampFalseRapid,
+            omittedSheetIdx, jump1Pass: jump1 && jump1.pass_id, jump1Seg: jump1 && jump1.segIndex, jump2,
+            vUpShank, vRetractShank,
+            budTriggered, budSpoilMissed, budCarvedHalted,
+            oobCount: oobs.length, oobSeg: oobs[0] && oobs[0].segIndex,
+            g0Elapsed, vZeroOff, taperZeroOff, nanBudgetHit, nanElapsedFinite: isFinite(nanRes.elapsedSec)
+          };
+        }""")
+        self.assertTrue(result["subRapidHit"], result)
+        self.assertEqual(result["subCutMax"], 1000, result)
+        self.assertFalse(result["ballRetractFalseHit"], result)
+        self.assertFalse(result["narrowBudgetHit"], result)
+        self.assertGreater(result["rampDownDepth"], 7.5, result)
+        self.assertFalse(result["vRampFalseRapid"], result)
+        self.assertIsNone(result["omittedSheetIdx"], result)
+        self.assertEqual(result["jump1Pass"], "tp_top", result)
+        self.assertEqual(result["jump1Seg"], 1, result)
+        self.assertIsNone(result["jump2"], result)
+        self.assertTrue(result["vUpShank"], result)
+        self.assertFalse(result["vRetractShank"], result)
+        self.assertTrue(result["budTriggered"], result)
+        self.assertFalse(result["budSpoilMissed"], result)
+        self.assertEqual(result["budCarvedHalted"], 0, result)
+        self.assertEqual(result["oobCount"], 1, result)
+        self.assertEqual(result["oobSeg"], 0, result)
+        self.assertAlmostEqual(result["g0Elapsed"], 1.0, delta=1e-5, msg=result)
+        self.assertEqual(result["vZeroOff"], 0, result)
+        self.assertGreater(result["taperZeroOff"], 5.0, result)
+        self.assertTrue(result["nanBudgetHit"], result)
+        self.assertTrue(result["nanElapsedFinite"], result)
+
+    def test_r10_r11_r12_r13_kernel_and_player_contracts(self):
+        result = self.page.evaluate("""() => {
+          const K = SketSimKernel;
+          const P = SketSimPlayer;
+          const c = document.querySelector('#sim');
+
+          // R10: (a) forstner_35 vertical plunge clears head first -> NO shank_gouge;
+          // (b) Ø10 shank rapid plunge into pre-drilled Ø5 hole triggers shank_gouge.
+          const kForstner = K.createKernel({
+            widthMm: 120, lengthMm: 120, thicknessMm: 24,
+            tools: [{ id: 'f35', tool_type: 'forstner', diameter_mm: 35, shank_diameter_mm: 10, flute_length_mm: 12 }],
+            toolpaths: [{
+              id: 'pf', sheet_index: 0, side: 'top', tool_id: 'f35',
+              segments: [{ from: [60, 60, 5], to: [60, 60, -18], move_kind: 'plunge', feed_mm_min: 300 }]
+            }]
+          });
+          kForstner.seekToSegment(0, 1);
+          const forstnerShankHits = kForstner.collisions.filter(col => col.kind === 'shank_gouge').length;
+
+          const kRapidShank = K.createKernel({
+            widthMm: 120, lengthMm: 120, thicknessMm: 24,
+            tools: [
+              { id: 'd5clean', tool_type: 'drill', diameter_mm: 5, shank_diameter_mm: 5, flute_length_mm: 20 },
+              { id: 'd5wide', tool_type: 'drill', diameter_mm: 5, shank_diameter_mm: 10, flute_length_mm: 10 }
+            ],
+            toolpaths: [
+              {
+                id: 'pr_cut', sheet_index: 0, side: 'top', tool_id: 'd5clean',
+                segments: [
+                  { from: [60, 60, 5], to: [60, 60, -16], move_kind: 'cut', feed_mm_min: 300 },
+                  { from: [60, 60, -16], to: [60, 60, 5], move_kind: 'rapid' }
+                ]
+              },
+              {
+                id: 'pr_rapid', sheet_index: 0, side: 'top', tool_id: 'd5wide',
+                segments: [
+                  { from: [60, 60, 5], to: [60, 60, -16], move_kind: 'rapid' }
+                ]
+              }
+            ]
+          });
+          kRapidShank.seekToSegment(2, 1);
+          const rapidShankList = kRapidShank.collisions.filter(col => col.kind === 'shank_gouge');
+          const rapidShankHits = rapidShankList.filter(col => col.passId === 'pr_rapid').length;
+          const cleanCutShankHits = rapidShankList.filter(col => col.passId === 'pr_cut').length;
+
+          // R11: tapered_ball uses max(diameter_mm, shank_diameter_mm)*0.5 envelope cleanly.
+          const tbTool = { id: 'tb', tool_type: 'tapered_ball', diameter_mm: 2, shank_diameter_mm: 6, tip_radius_mm: 1, v_angle_deg: 5.26, flute_length_mm: 25 };
+          const tbOff2 = K.toolZOffset(tbTool, 2.0);
+          const kTb = K.createKernel({
+            widthMm: 100, lengthMm: 100, thicknessMm: 20,
+            tools: [tbTool],
+            toolpaths: [{ id: 'ptb', sheet_index: 0, side: 'top', tool_id: 'tb', segments: [{ from: [20, 50, -15], to: [80, 50, -15], move_kind: 'cut', feed_mm_min: 1000 }] }]
+          });
+          kTb.seekToSegment(0, 1);
+          const tbOffCenterDepth = kTb.topDepths[Math.round(52.2 / kTb.cellH) * kTb.gridW + Math.round(50 / kTb.cellW)] / kTb.depthScale;
+
+          // R12: player reflects aborted state & clamps progress/index below 100%.
+          const manySegs = [];
+          for (let i = 0; i < 4100; i++) {
+            const y = 10 + (i % 80);
+            manySegs.push({ from: [10, y, -5], to: [990, y, -5], move_kind: 'cut', feed_mm_min: 1200 });
+          }
+          const player = P.createPlayer({ canvas: c });
+          player.load({
+            sheets: [{ sheet_index: 0, width_mm: 1000, length_mm: 1000, pieces: [{ thickness_mm: 18 }] }],
+            tools: [{ id: 'end6', tool_type: 'end_mill', diameter_mm: 6, flute_length_mm: 22 }],
+            toolpaths: [{ sheet_index: 0, side: 'top', tool_id: 'end6', segments: manySegs }]
+          }, { sheetIndex: 0 });
+          player.seekPercent(100);
+          const st12 = player.getState();
+          const kSt12 = player.getKernel().getSeekState();
+          player.dispose();
+
+          // R13: extreme finite coordinates [-1e308, 1e308] never produce NaN/Infinity elapsedSec.
+          const kExtreme = K.createKernel({
+            widthMm: 100, lengthMm: 100, thicknessMm: 18,
+            toolpaths: [{ id: 'pext', segments: [{ from: [-1e308, 10, -2], to: [1e308, 10, -2], move_kind: 'cut', feed_mm_min: 1000 }] }]
+          });
+          const extRes = kExtreme.seekToSegment(0, 1);
+
+          return {
+            forstnerShankHits, rapidShankHits, cleanCutShankHits,
+            tbOff2, tbOffCenterDepth,
+            aborted12: st12.aborted, playing12: st12.playing, idx12: st12.currentSegIndex, pct12: st12.percent, kAborted12: kSt12.aborted,
+            extFinite: isFinite(extRes.elapsedSec), extAborted: extRes.aborted,
+            extBud: kExtreme.collisions.some(col => col.kind === 'simulation_budget_exceeded')
+          };
+        }""")
+        self.assertEqual(result["forstnerShankHits"], 0, result)
+        self.assertEqual(result["cleanCutShankHits"], 0, result)
+        self.assertGreaterEqual(result["rapidShankHits"], 1, result)
+        self.assertGreater(result["tbOff2"], 5.0, result)
+        self.assertGreater(result["tbOffCenterDepth"], 0.0, result)
+        self.assertTrue(result["aborted12"], result)
+        self.assertTrue(result["kAborted12"], result)
+        self.assertFalse(result["playing12"], result)
+        self.assertLess(result["idx12"], 4099, result)
+        self.assertLess(result["pct12"], 100.0, result)
+        self.assertTrue(result["extFinite"], result)
+        self.assertTrue(result["extAborted"], result)
+        self.assertTrue(result["extBud"], result)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

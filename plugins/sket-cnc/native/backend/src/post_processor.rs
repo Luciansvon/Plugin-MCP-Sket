@@ -131,9 +131,18 @@ fn operation_rank(operation: &str) -> u8 {
         "drill" => 3,
         "v_carve" => 5,
         "chamfer" => 6,
-        "profile_inside" => 7,
-        "profile_outside" => 100,
+        "profile_outside" | "profile_on" | "profile_inside" => 100,
         _ => 50,
+    }
+}
+
+// Inner holes share the operation name with inside-offset perimeter cuts.
+// Preserve the phase-2 distinction so a hole is cut before a part is released.
+fn pass_rank(pass: &ToolpathPass) -> u8 {
+    if pass.operation == "profile_inside" && pass.id.starts_with("inside_s") {
+        7
+    } else {
+        operation_rank(&pass.operation)
     }
 }
 
@@ -169,6 +178,26 @@ fn push_travel(
     }
 }
 
+// Only a just-drilled vertical column is proven clear. An earlier pass,
+// another XY or a standalone retract is not sufficient evidence.
+fn peck_reentry(segments: &[ToolpathSegment], next: &ToolpathSegment, approach: f64) -> bool {
+    let [.., peck, retract] = segments else {
+        return false;
+    };
+    peck.move_kind == "plunge"
+        && peck.from[2] > peck.to[2]
+        && peck.to[2] < 0.
+        && peck.from[..2] == peck.to[..2]
+        && peck.to == retract.from
+        && retract.move_kind == "rapid"
+        && retract.from[..2] == retract.to[..2]
+        && retract.to == next.from
+        && next.from[2] == approach
+        && next.from[..2] == next.to[..2]
+        && next.to[2] < approach
+        && next.to[2] >= coord(peck.to[2] + 0.5)
+}
+
 /// Put the same order and clearance moves into the simulator and the export.
 pub fn prepare_toolpaths(
     passes: &mut [ToolpathPass],
@@ -182,17 +211,20 @@ pub fn prepare_toolpaths(
         (
             pass.sheet_index,
             pass.side == "bottom",
-            operation_rank(&pass.operation),
+            pass_rank(pass),
             pass.tool_number,
             pass.tool_id.clone(),
         )
     });
-    let mut last_position: BTreeMap<(usize, String), [f64; 3]> = BTreeMap::new();
+    let mut last_position: BTreeMap<(usize, String), (u32, [f64; 3])> = BTreeMap::new();
     for pass in passes {
         let tool = effective_tool(tools, &pass.tool_id, material);
         let mut segments = Vec::with_capacity(pass.segments.len());
         let key = (pass.sheet_index, pass.side.clone());
-        let mut current = last_position.get(&key).copied();
+        let mut current = last_position
+            .get(&key)
+            .filter(|(number, _)| *number == pass.tool_number)
+            .map(|(_, pos)| *pos);
         let mut error = None;
         if pass.spindle_rpm == 0 {
             error = Some(("zero_spindle_rpm", "putaran spindle nol"));
@@ -235,6 +267,19 @@ pub fn prepare_toolpaths(
             }
             let target = seg.to;
             if seg.move_kind == "rapid" {
+                if matches!(pass.operation.as_str(), "drill" | "registration_pin")
+                    && tool.id == pass.tool_id
+                    && matches!(tool.tool_type.as_str(), "drill" | "forstner")
+                    && peck_reentry(&segments, &seg, safe_z.min(1.5))
+                {
+                    // Controllers use a feed-controlled descent, never a
+                    // downward G0. Keep the simulator and exported G1 in sync.
+                    seg.move_kind = "plunge".into();
+                    seg.feed_mm_min = 3000.;
+                    segments.push(seg);
+                    current = Some(target);
+                    continue;
+                }
                 if seg.to[2] < 0.0 && (seg.from[..2] != seg.to[..2] || seg.to[2] < seg.from[2]) {
                     error = Some(("unsafe_rapid", "gerakan cepat menuju kedalaman potong"));
                     break;
@@ -265,7 +310,10 @@ pub fn prepare_toolpaths(
                 safe_z,
                 tool.plunge_rate_mm_min,
             );
-            last_position.insert(key, [end[0], end[1], end[2].max(safe_z)]);
+            last_position.insert(
+                key,
+                (pass.tool_number, [end[0], end[1], end[2].max(safe_z)]),
+            );
         }
         if error.is_none()
             && !segments
@@ -283,6 +331,7 @@ pub fn prepare_toolpaths(
                 level: "error".to_string(),
                 code: code.to_string(),
                 message: format!("{}: {reason}.", pass.label),
+                part_id: None,
             });
         }
     }
@@ -292,7 +341,12 @@ pub fn prepare_toolpaths(
 /// Windows DOS device names are still reserved even with an extension, so a
 /// generated filename such as `CON.nc` would be unusable on those hosts.
 fn is_reserved_dos_name(name: &str) -> bool {
-    let stem = name.trim().split('.').next().unwrap_or("").trim_end_matches(|c| c == '-' || c == '_');
+    let stem = name
+        .trim()
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(|c| c == '-' || c == '_');
     let stem = stem.to_ascii_lowercase();
     if matches!(stem.as_str(), "con" | "prn" | "aux" | "nul") {
         return true;
@@ -362,13 +416,7 @@ pub fn generate_gcode_outputs(
             }
             // Stable operation ordering preserves dependencies inside an operation
             // while grouping passes by tool number to prevent tool thrashing.
-            passes.sort_by_key(|p| {
-                (
-                    operation_rank(&p.operation),
-                    p.tool_number,
-                    p.tool_id.clone(),
-                )
-            });
+            passes.sort_by_key(|p| (pass_rank(p), p.tool_number, p.tool_id.clone()));
             let content = render_side(
                 machine,
                 &base_name,
@@ -439,6 +487,10 @@ fn render_side(
     };
     w.comment(&format!("Project: {project}"));
     w.comment(&format!("Sheet {} | {side_label}", sheet_index + 1));
+    if machine == "mach3" {
+        // Literal header fits within 78 bytes including the early N prefix.
+        w.line("(NOTE: G04 P dwell in seconds; configure Mach3 General Logic accordingly)");
+    }
     w.comment("Restart markers are navigation only");
     w.comment("Restart state is unverified");
     let (cut_mm, rapid_mm, minutes, min_z, segments) = side_stats(passes);
@@ -459,15 +511,15 @@ fn render_side(
     w.line("G21 G90 G17 G94 G54");
     w.line("G92.1");
     match machine {
-        "mach3" => w.line("G40 G49 G80 G91.1 G61"),
-        _ => w.line("G40 G49 G80 G61"),
+        "mach3" => w.line("G40 G80 G91.1 G61"),
+        _ => w.line("G40 G80 G61"),
     }
     w.rapid_z(safe_z);
 
     let mut current_tool: Option<u32> = None;
     let mut current_rpm: u32 = 0;
 
-    for pass in passes {
+    for (pass_index, pass) in passes.iter().enumerate() {
         w.comment(&format!("{} - {}", pass.label, pass.tool_name));
         let op_line = w.line_no + 2;
         let line_prefix = if op_line <= 99_999 { 'N' } else { 'L' };
@@ -497,6 +549,12 @@ fn render_side(
             w.rapid_z(safe_z);
             current_tool = Some(pass.tool_number);
             current_rpm = 0;
+        } else {
+            // Reassert absolute/exact mode. Never duplicate a zero-distance
+            // rapid when the prepared pass has already retracted to safe Z.
+            w.line("G90 G61");
+            w.exact_path = true;
+            w.rapid_z(safe_z.max(w.z.unwrap_or(safe_z)));
         }
         if current_rpm != pass.spindle_rpm {
             w.rapid_z(safe_z.max(w.z.unwrap_or(safe_z)));
@@ -505,7 +563,23 @@ fn render_side(
             current_rpm = pass.spindle_rpm;
         }
 
-        for seg in &pass.segments {
+        let same_tool_next = passes
+            .get(pass_index + 1)
+            .is_some_and(|next| next.tool_number == pass.tool_number);
+        for (index, seg) in pass.segments.iter().enumerate() {
+            // Place the final safe retract immediately after the next marker.
+            // There are only comments and mode words between the two passes.
+            if same_tool_next
+                && index + 1 == pass.segments.len()
+                && seg.move_kind == "rapid"
+                && seg.from[..2] == seg.to[..2]
+                && seg.from[2] < safe_z
+                && seg.to[2] == safe_z
+                && w.xy == Some([seg.from[0], seg.from[1]])
+                && w.z == Some(seg.from[2])
+            {
+                continue;
+            }
             w.travel(seg.from, seg.feed_mm_min);
             if seg.move_kind == "rapid" {
                 w.travel(seg.to, seg.feed_mm_min);
@@ -525,7 +599,13 @@ fn render_side(
 
 fn side_stats(passes: &[&ToolpathPass]) -> (f64, f64, f64, f64, usize) {
     let (mut cut, mut rapid, mut minutes, mut min_z, mut count) = (0.0, 0.0, 0.0, 0.0f64, 0usize);
+    let mut running = None;
     for pass in passes {
+        let spindle = (pass.tool_number, pass.spindle_rpm);
+        if running != Some(spindle) {
+            minutes += 3.0 / 60.0;
+            running = Some(spindle);
+        }
         for seg in &pass.segments {
             let d = dist3(seg.from, seg.to);
             min_z = min_z.min(seg.from[2]).min(seg.to[2]);
@@ -603,7 +683,8 @@ mod tests {
     fn reserved_dos_project_names_are_prefixed_for_filename_hints() {
         let pass = pass("p", "t", 1, 1000, [0.0, 0.0, 0.0], [1.0, 0.0, -1.0]);
         for name in ["CON", "nul", "Com1", "LPT9"] {
-            let files = generate_gcode_outputs("grbl", name, &[pass.clone()], &summary(), false, 5.0);
+            let files =
+                generate_gcode_outputs("grbl", name, &[pass.clone()], &summary(), false, 5.0);
             assert!(
                 files[0].filename_hint.starts_with("job_"),
                 "{name} -> {}",
@@ -867,11 +948,32 @@ mod tests {
     fn passes_group_by_tool_number_within_same_operation_rank() {
         let mut p1_t2 = pass("P1", "Tool 2", 2, 15000, [0.0, 0.0, 5.0], [10.0, 0.0, -2.0]);
         p1_t2.operation = "pocket".into();
-        let mut p2_t1 = pass("P2", "Tool 1", 1, 15000, [20.0, 0.0, 5.0], [30.0, 0.0, -2.0]);
+        let mut p2_t1 = pass(
+            "P2",
+            "Tool 1",
+            1,
+            15000,
+            [20.0, 0.0, 5.0],
+            [30.0, 0.0, -2.0],
+        );
         p2_t1.operation = "pocket".into();
-        let mut p3_t2 = pass("P3", "Tool 2", 2, 15000, [40.0, 0.0, 5.0], [50.0, 0.0, -2.0]);
+        let mut p3_t2 = pass(
+            "P3",
+            "Tool 2",
+            2,
+            15000,
+            [40.0, 0.0, 5.0],
+            [50.0, 0.0, -2.0],
+        );
         p3_t2.operation = "pocket".into();
-        let mut prof_t1 = pass("Prof", "Tool 1", 1, 15000, [60.0, 0.0, 5.0], [70.0, 0.0, -18.0]);
+        let mut prof_t1 = pass(
+            "Prof",
+            "Tool 1",
+            1,
+            15000,
+            [60.0, 0.0, 5.0],
+            [70.0, 0.0, -18.0],
+        );
         prof_t1.operation = "profile_outside".into();
 
         let mut passes = vec![prof_t1, p1_t2, p2_t1, p3_t2];
@@ -889,5 +991,124 @@ mod tests {
                 ("profile_outside", 1, "Prof"),
             ]
         );
+    }
+
+    #[test]
+    fn tool_change_starts_at_new_xy_and_keeps_compensation_until_retract() {
+        let mut passes = vec![
+            pass("A", "Bit", 1, 10000, [1., 1., 5.], [13., 2., -1.]),
+            pass("B", "Bit", 2, 10000, [40., 2., 5.], [60., 2., -1.]),
+        ];
+        assert!(prepare_toolpaths(&mut passes, &[], "mdf", 5.).is_empty());
+        assert_eq!(passes[1].segments[0].from, [40., 2., 5.]);
+        for machine in ["mach3", "linuxcnc", "grbl"] {
+            let files = generate_gcode_outputs(machine, "test", &passes, &summary(), false, 5.);
+            let g = strip_n(&files[0].content);
+            assert!(g.find("G0 Z5.000").unwrap() < g.find("G49").unwrap());
+            assert_eq!(
+                g.contains(
+                    "(NOTE: G04 P dwell in seconds; configure Mach3 General Logic accordingly)"
+                ),
+                machine == "mach3"
+            );
+            if machine != "grbl" {
+                for n in [1, 2] {
+                    assert!(g.contains(&format!("M5\nG49\nT{n} M6\nG43 H{n}")));
+                }
+            }
+            assert!(!g.contains("G0 X13.000"));
+        }
+    }
+
+    #[test]
+    fn same_tool_marker_restores_safe_context_and_dwell_tracks_starts() {
+        let a = pass("A", "Bit", 1, 10000, [1., 1., 5.], [13., 2., -1.]);
+        let b = pass("B", "Bit", 1, 10000, [40., 2., 5.], [60., 2., -1.]);
+        let c = pass("C", "Bit", 1, 12000, [60., 2., 5.], [80., 2., -1.]);
+        let d = pass("D", "Bit", 2, 12000, [70., 2., 5.], [90., 2., -1.]);
+        let refs = [&a, &b, &c, &d];
+        let travel: f64 = refs
+            .iter()
+            .flat_map(|p| &p.segments)
+            .map(|s| dist3(s.from, s.to) / s.feed_mm_min)
+            .sum();
+        assert!((side_stats(&refs).2 - travel - 3. * 3. / 60.).abs() < 1e-9);
+        let g = strip_n(&render_side(
+            "mach3",
+            "test",
+            0,
+            "top",
+            &refs,
+            &summary(),
+            5.,
+        ));
+        assert_eq!(g.matches("G4 P3").count(), 3);
+        let after = g.split("RESTART NAVIGATION ONLY").nth(2).unwrap();
+        assert!(after.find("G0 Z5.000").unwrap() < after.find("G0 X40.000").unwrap());
+        assert_eq!(
+            operation_rank("profile_on"),
+            operation_rank("profile_outside")
+        );
+        assert_eq!(
+            operation_rank("profile_inside"),
+            operation_rank("profile_outside")
+        );
+        let mut prepared = [a, b];
+        assert!(prepare_toolpaths(&mut prepared, &[], "mdf", 5.).is_empty());
+        let g = strip_n(
+            &generate_gcode_outputs("mach3", "test", &prepared, &summary(), false, 5.)[0].content,
+        );
+        let after = g.split("RESTART NAVIGATION ONLY").nth(2).unwrap();
+        assert!(after.find("G0 Z5.000").unwrap() < after.find("G0 X40.000").unwrap());
+        assert!(!g.contains("G0 Z5.000\nG0 Z5.000"));
+    }
+
+    #[test]
+    fn peck_reentry_requires_a_matching_drilled_column_and_clearance() {
+        use crate::phase2_cam25d::{build_drill_segments, default_tools};
+        let tools = default_tools();
+        let tool = effective_tool(&tools, "drill_5", "mdf");
+        let mut p = pass(
+            "Bor",
+            "Drill",
+            tool.number,
+            tool.spindle_rpm,
+            [0.; 3],
+            [0.; 3],
+        );
+        p.operation = "drill".into();
+        p.tool_id = tool.id.clone();
+        p.segments = build_drill_segments([20., 20.], 5., 7., &tool, "peck", 2., 5.);
+        let mut valid = [p.clone()];
+        let checks = prepare_toolpaths(&mut valid, &tools, "mdf", 5.);
+        assert!(checks.is_empty(), "{checks:?}");
+        assert!(valid[0].segments.iter().any(|s| s.move_kind == "plunge"
+            && s.feed_mm_min == 3000.
+            && s.to == [20., 20., -1.5]));
+        let g = strip_n(
+            &generate_gcode_outputs("grbl", "test", &valid, &summary(), false, 5.)[0].content,
+        );
+        assert!(g.contains("G1 X20.000 Y20.000 Z-1.500 F3000.000"), "{g}");
+        let entry = p
+            .segments
+            .iter()
+            .position(|s| s.move_kind == "rapid" && s.to[2] < 0.)
+            .unwrap();
+        for wrong in 0..4 {
+            let mut bad = p.clone();
+            match wrong {
+                0 => bad.segments[entry].to[0] += 1.,
+                1 => bad.segments[entry].to[2] -= 0.001,
+                2 => bad.operation = "pocket".into(),
+                _ => {
+                    bad.segments.drain(..entry);
+                }
+            }
+            let checks = prepare_toolpaths(&mut [bad], &tools, "mdf", 5.);
+            assert!(
+                checks.iter().any(|c| c.code == "unsafe_rapid"),
+                "{wrong} {checks:?}"
+            );
+        }
     }
 }

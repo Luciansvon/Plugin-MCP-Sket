@@ -36,6 +36,7 @@ module BimaPlugin_sket_cnc
       raise ArgumentError, 'Buka model SketchUp terlebih dahulu.' unless model
       raise ArgumentError, 'Hitung jalur potong terlebih dahulu sebelum menampilkan pratinjau.' unless toolpaths.is_a?(Array) && !toolpaths.empty?
 
+      layout = sheet_layout(toolpaths)
       started = false
       if manage_operation
         model.start_operation('Sket CNC: Pratinjau Jalur Pisau', true)
@@ -53,7 +54,6 @@ module BimaPlugin_sket_cnc
       ents = group.entities
       drawn_segments = 0
       skipped_segments = 0
-      layout = sheet_layout(toolpaths)
       # Space each actual sheet and its top/bottom passes by its own width.
       toolpaths.each do |pass|
         unless pass.is_a?(Hash)
@@ -130,7 +130,7 @@ module BimaPlugin_sket_cnc
       return nil if value.respond_to?(:to_f) && value.to_f != index.to_f
 
       index if index >= 0 && index <= 10_000
-    rescue ArgumentError, TypeError
+    rescue ArgumentError, TypeError, RangeError
       nil
     end
 
@@ -146,25 +146,33 @@ module BimaPlugin_sket_cnc
         end
         xs = paths.flat_map { |segment| [segment['from'][0], segment['to'][0]].map { |n| Float(n) } }
         supplied = pass['sheet_width_mm']
-        width = begin
+        supplied_width = begin
           number = Float(supplied)
           number if number.finite? && number.positive? && number <= 1_000_000.0
-        rescue ArgumentError, TypeError
+        rescue ArgumentError, TypeError, RangeError
           nil
         end
-        width ||= xs.empty? ? 0.0 : xs.max - xs.min
-        min_x = xs.empty? ? 0.0 : xs.min
-        current = sheets[index] ||= { width: 0.0, min_x: min_x }
-        current[:width] = [current[:width], width].max
-        current[:min_x] = [current[:min_x], min_x].min
+        current = sheets[index] ||= { min_x: nil, max_x: nil, max_supplied: 0.0 }
+        current[:max_supplied] = [current[:max_supplied], supplied_width].max if supplied_width
+        unless xs.empty?
+          p_min = xs.min
+          p_max = xs.max
+          current[:min_x] = current[:min_x].nil? ? p_min : [current[:min_x], p_min].min
+          current[:max_x] = current[:max_x].nil? ? p_max : [current[:max_x], p_max].max
+        end
       end
 
       base = 0.0
+      result = {}
       sheets.keys.sort.each do |index|
-        sheets[index][:base] = base
-        base += sheets[index][:width] * 2.0 + 100.0
+        entry = sheets[index]
+        min_x = entry[:min_x] || 0.0
+        span_x = entry[:min_x].nil? ? 0.0 : (entry[:max_x] - entry[:min_x])
+        width = [entry[:max_supplied], span_x].max
+        result[index] = { width: width, min_x: min_x, base: base }
+        base += width * 2.0 + 100.0
       end
-      sheets
+      result
     end
   end
 end

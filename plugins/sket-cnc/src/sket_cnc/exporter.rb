@@ -12,6 +12,7 @@ module BimaPlugin_sket_cnc
 
     GCODE_EXTENSIONS = %w[.nc .tap .ngc .gcode].freeze
     DXF_EXTENSIONS = %w[.dxf].freeze
+    ALLOWED_EXPORT_EXTENSIONS = (GCODE_EXTENSIONS + DXF_EXTENSIONS).freeze
     WINDOWS_DEVICE_NAME = /\A(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])\z/i.freeze
     GCODE_HINT_SUFFIX = /(_lembar\d+(?:_sisi_(?:atas|bawah))?|_sisi_(?:atas|bawah))\z/i.freeze
     TRANSACTION_PREFIX = '.sket-cnc-txn-'
@@ -269,14 +270,27 @@ module BimaPlugin_sket_cnc
       end
     end
 
+    def safe_journal_target?(target)
+      return false unless target.is_a?(String) && !target.empty?
+      return false if %w[. ..].include?(target)
+      return false if target.match?(%r{[\\/\x00-\x1f\x7f:]})
+      return false if target.end_with?(' ', '.')
+      return false unless File.basename(target) == target
+
+      clean = target.sub(/[ .]+\z/, '')
+      base = clean.split('.', 2).first.to_s.rstrip
+      return false if WINDOWS_DEVICE_NAME.match?(base)
+
+      ext = File.extname(target)
+      ALLOWED_EXPORT_EXTENSIONS.any? { |allowed| ext.casecmp(allowed).zero? }
+    end
+
     def safe_journal_entries?(entries)
       targets = []
       stages = []
       backups = []
-      entries.all? do |entry|
-        valid = entry.is_a?(Hash) && entry['target'].is_a?(String) &&
-          !%w[. ..].include?(entry['target']) && !entry['target'].match?(%r{[\\/\x00]}) &&
-          File.basename(entry['target']) == entry['target'] &&
+      return false unless entries.all? do |entry|
+        valid = entry.is_a?(Hash) && safe_journal_target?(entry['target']) &&
           entry['stage'].is_a?(String) && entry['stage'].match?(/\Astage-\d+\z/) &&
           entry['stage_sha256'].is_a?(String) && entry['stage_sha256'].match?(/\A[a-f0-9]{64}\z/) &&
           (entry['backup'].nil? || (entry['backup'].match?(/\Abackup-\d+\z/) &&
@@ -320,7 +334,8 @@ module BimaPlugin_sket_cnc
 
       entries.all? do |entry|
         target = File.join(dir, entry['target'])
-        File.file?(target) && !File.symlink?(target) &&
+        File.dirname(File.expand_path(target)) == File.expand_path(dir) &&
+          File.file?(target) && !File.symlink?(target) &&
           Digest::SHA256.file(target).hexdigest == entry['stage_sha256']
       end
     rescue JSON::ParserError, SystemCallError
@@ -336,7 +351,11 @@ module BimaPlugin_sket_cnc
 
     def rollback_transaction!(transaction, dir, entries)
       entries.reverse_each do |entry|
+        raise IOError, "target pemulihan tidak valid: #{entry['target']}" unless safe_journal_target?(entry['target'])
+
         target = File.join(dir, entry['target'])
+        next unless File.dirname(File.expand_path(target)) == File.expand_path(dir)
+
         backup = entry['backup'] && File.join(transaction, entry['backup'])
         stage = File.join(transaction, entry['stage'])
         staged_hash = entry['stage_sha256']

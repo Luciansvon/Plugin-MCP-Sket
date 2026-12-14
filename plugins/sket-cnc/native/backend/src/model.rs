@@ -263,7 +263,14 @@ struct ToolSpecWire {
 impl From<ToolSpecWire> for ToolSpec {
     fn from(w: ToolSpecWire) -> Self {
         let d = w.diameter_mm;
-        let angle = w.v_angle_deg.unwrap_or(match w.tool_type.as_str() {
+        let tool_type = w.tool_type.trim().to_ascii_lowercase();
+        let tip_radius_mm = w.tip_radius_mm.unwrap_or_else(|| match tool_type.as_str() {
+            "ball_nose" => d * 0.5,
+            "tapered_ball" => (d * 0.25).clamp(0.5, 1.5),
+            "roundover" => (d * 0.25).min(d * 0.5),
+            _ => 0.0,
+        });
+        let angle = w.v_angle_deg.unwrap_or(match tool_type.as_str() {
             "tapered_ball" => 5.26,
             "v_bit" => 90.0,
             _ => 0.0,
@@ -272,7 +279,7 @@ impl From<ToolSpecWire> for ToolSpec {
             id: w.id,
             number: w.number,
             name: w.name,
-            tool_type: w.tool_type,
+            tool_type,
             diameter_mm: d,
             flutes: w.flutes,
             v_angle_deg: angle,
@@ -285,8 +292,12 @@ impl From<ToolSpecWire> for ToolSpec {
                 .shank_diameter_mm
                 .unwrap_or_else(|| default_shank_diameter(d)),
             flute_length_mm: w.flute_length_mm.unwrap_or_else(|| default_flute_length(d)),
-            cut_direction: w.cut_direction.unwrap_or_else(default_cut_direction),
-            tip_radius_mm: w.tip_radius_mm.unwrap_or_else(default_tip_radius),
+            cut_direction: w
+                .cut_direction
+                .unwrap_or_else(default_cut_direction)
+                .trim()
+                .to_ascii_lowercase(),
+            tip_radius_mm,
             upcut_length_mm: w.upcut_length_mm,
         }
     }
@@ -306,9 +317,6 @@ fn default_flute_length(diameter_mm: f64) -> f64 {
 }
 fn default_cut_direction() -> String {
     "upcut".to_string()
-}
-fn default_tip_radius() -> f64 {
-    0.0
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -571,6 +579,8 @@ pub struct SafetyCheck {
     pub level: String, // info | warning | error
     pub code: String,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]

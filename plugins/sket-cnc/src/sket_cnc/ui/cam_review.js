@@ -126,7 +126,9 @@
     const copy = item.querySelector('.review-copy');
     const groups = new Map();
     edges.forEach((p) => {
-      const label = edgeSection(p).map(mm).join('|');
+      const layers = edgeSection(p);
+      if (!layers) return;
+      const label = layers.map(mm).join('|');
       if (!groups.has(label)) groups.set(label, []);
       groups.get(label).push(p);
     });
@@ -203,6 +205,7 @@
     el('review-items').replaceChildren();
     el('review-apply').onclick = null;
     el('review-apply').textContent = 'Terapkan & hitung ulang';
+    el('review-apply').hidden = false;
     el('review-apply').disabled = true;
     const safeBtn = el('review-safe-all');
     if (safeBtn) {
@@ -217,6 +220,13 @@
   }
 
   function render(result, state, navigate, apply) {
+    if (state && typeof state === 'object') {
+      const active = document.activeElement;
+      const reviewEl = el('cam-review');
+      if (active && active !== document.body && (!reviewEl || !reviewEl.contains(active))) {
+        state.reviewTrigger = active;
+      }
+    }
     clear();
     const errors = result.safety_checks.filter((c) => c.level === 'error');
     const has = (code) => errors.some((e) => e.code === code);
@@ -251,14 +261,29 @@
     }
     const tabs = review.tab_options || {};
     const affected = state.parts.filter((p) => Object.prototype.hasOwnProperty.call(tabs, p.id));
+    const unaffected = state.parts.filter((p) => !Object.prototype.hasOwnProperty.call(tabs, p.id));
+    const suppressed = new Set();
     if (affected.length && has('profile_path_unavailable')) {
       const rows = unique(affected.map((p) => p.name + ' → ' + tabs[p.id] + ' tab'));
       const item = row('Jumlah tab tidak muat pada ' + affected.length + ' papan', rows.join(' · ') +
         '. Papan lain tetap. Periksa kekuatan penahan sebelum pemotongan.');
       const input = choice(item, 'review-tabs', 'Terapkan tab khusus');
       actions.push(() => input.checked ? { tabs } : null);
-      // Retain any other failed profiles in the detailed safety list.
-      handled.add('profile_path_unavailable');
+      const affectedIds = new Set(affected.map((p) => p.id));
+      const boundaryMatch = (msg, token) => {
+        const clean = String(token || '').trim();
+        if (!clean) return false;
+        const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return new RegExp('(?:^|[^a-z0-9_])' + escaped + '(?=$|[^a-z0-9_])', 'i').test(String(msg || ''));
+      };
+      const matchesPartExact = (err, part) => boundaryMatch(err.message, part.name) || boundaryMatch(err.message, part.id);
+      errors.filter((e) => e.code === 'profile_path_unavailable').forEach((e) => {
+        if (e.part_id) {
+          if (affectedIds.has(e.part_id)) suppressed.add(e);
+        } else if (affected.some((p) => matchesPartExact(e, p)) && !unaffected.some((p) => matchesPartExact(e, p))) {
+          suppressed.add(e);
+        }
+      });
     }
     const surfaces = state.parts.filter((p) => p.surface_triangles?.length);
     if (has('empty_operation') && el('s3d-enabled').checked && surfaces.length &&
@@ -281,22 +306,42 @@
       handled.add('hole_smaller_than_bit');
     }
     if (has('opposing_blind_cuts')) {
-      const both = state.parts.filter((p) => ['top', 'bottom'].every((side) =>
-        (p.pockets || []).some((pk) => pk.side === side)));
+      const maxPocketDepth = (p, side) => Math.max(0, ...(p.pockets || [])
+        .filter((pk) => pk && pk.side === side && Number.isFinite(Number(pk.depth_mm)))
+        .map((pk) => Number(pk.depth_mm)));
+      const both = state.parts.filter((p) => {
+        const pockets = p.pockets || [];
+        if (!pockets.some((pk) => pk && pk.side === 'top') || !pockets.some((pk) => pk && pk.side === 'bottom')) {
+          return false;
+        }
+        const thickness = Number(p.thickness_mm);
+        if (!Number.isFinite(thickness) || thickness <= 0) return true;
+        return maxPocketDepth(p, 'top') + maxPocketDepth(p, 'bottom') >= thickness - 0.05;
+      });
+      const oppMessages = unique(errors.filter((e) => e.code === 'opposing_blind_cuts').map((e) => e.message).filter(Boolean));
       const item = row('Coakan atas dan bawah bertemu', (both.length ? 'Periksa ' + names(both) + '. ' : '') +
-        errors.find((e) => e.code === 'opposing_blind_cuts').message);
+        oppMessages.join(' · '));
       inspect(item, 'Periksa papan', () => navigate('parts', both));
       addDepths(item, both, actions);
       handled.add('opposing_blind_cuts');
     }
-    errors.filter((e) => !handled.has(e.code)).forEach((e) => {
+    const seenDetails = new Set();
+    errors.filter((e) => !handled.has(e.code) && !suppressed.has(e)).forEach((e) => {
+      const dedupeKey = `${e.code || ''}|${e.message || ''}`;
+      if (seenDetails.has(dedupeKey)) return;
+      seenDetails.add(dedupeKey);
       if (window.SketBeginner && typeof window.SketBeginner.translateSafetyCheck === 'function') {
         const info = window.SketBeginner.translateSafetyCheck(e);
-        const desc = info.actionHint ? `${info.explanation} Saran: ${info.actionHint}` : info.explanation;
+        const dupRaw = info.rawMessage && info.explanation === info.rawMessage;
+        const desc = dupRaw
+          ? (info.actionHint || 'Perlihatkan bagian Detail Teknis kepada operator PT.')
+          : (info.actionHint ? `${info.explanation} Saran: ${info.actionHint}` : info.explanation);
         const item = row(info.title, desc, e.code);
-        const details = node('details', '', 'review-tech');
-        details.append(node('summary', 'Detail teknis untuk operator PT'), node('p', info.rawMessage));
-        item.querySelector('.review-copy').append(details);
+        if (info.rawMessage) {
+          const details = node('details', '', 'review-tech');
+          details.append(node('summary', 'Detail teknis untuk operator PT'), node('p', info.rawMessage));
+          item.querySelector('.review-copy').append(details);
+        }
       } else {
         row('Perlu diperiksa', e.message || e.code, e.code);
       }

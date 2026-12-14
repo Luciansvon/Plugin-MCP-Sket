@@ -81,8 +81,20 @@ class ToolCatalogTest < Minitest::Test
     tools = ToolLibrary.fallback_tools
     assert_equal %w[endmill_3 endmill_6 endmill_8 comp_6 comp_8 downcut_6 drill_5 drill_8 forstner_15 forstner_35 ball_6 taper_ball_r1 vbit_90_12 vbit_60_12 surfacing_25 roundover_r3 keyhole_10], tools.map { |t| t['id'] }
     assert_equal (1..17).to_a, tools.map { |t| t['number'] }
-    assert_equal 400.0, tools.find { |t| t['id'] == 'forstner_15' }['plunge_rate_mm_min']
-    assert_equal 360.0, tools.find { |t| t['id'] == 'forstner_35' }['plunge_rate_mm_min']
+    assert_equal 200.0, tools.find { |t| t['id'] == 'forstner_15' }['plunge_rate_mm_min']
+    assert_equal 150.0, tools.find { |t| t['id'] == 'forstner_35' }['plunge_rate_mm_min']
+    catalog_by_id = ToolLibrary.catalog.each_with_object({}) { |row, acc| acc[row['id']] = row }
+    keys = %w[diameter_mm flutes v_angle_deg pass_depth_mm stepover_pct feed_rate_mm_min plunge_rate_mm_min spindle_rpm shank_diameter_mm flute_length_mm cut_direction upcut_length_mm tip_radius_mm]
+    tools.each do |tool|
+      ref = catalog_by_id.fetch(tool['id'])
+      keys.each do |key|
+        if ref[key].nil?
+          assert_nil tool[key], "#{tool['id']}.#{key} must be nil"
+        else
+          assert_equal ref[key], tool[key], "#{tool['id']}.#{key} must match tool_catalog.json"
+        end
+      end
+    end
   end
 
   def test_all_importable_candidates_pass_the_same_validator_as_saved_tools
@@ -246,5 +258,38 @@ class ToolCatalogTest < Minitest::Test
       assert_in_delta upcut, found_saved['upcut_length_mm'], 1e-6, "#{id} lost upcut_length_mm in save"
       assert_in_delta upcut, found_reloaded['upcut_length_mm'], 1e-6, "#{id} lost upcut_length_mm in load"
     end
+  end
+
+  def test_drill_and_forstner_rpm_limits_match_rust_s50k_50
+    drill_5 = ToolLibrary.fallback_tools.find { |t| t['id'] == 'drill_5' }
+    assert_raises(ArgumentError) { ToolLibrary.validate_tools!([drill_5.merge('spindle_rpm' => 15_000)]) }
+    assert_equal 4500, ToolLibrary.max_drill_forstner_rpm('drill', 5.0)
+    assert_equal 4500, ToolLibrary.validate_tools!([drill_5.merge('spindle_rpm' => 4500)]).first['spindle_rpm']
+    assert_raises(ArgumentError) { ToolLibrary.validate_tools!([drill_5.merge('spindle_rpm' => 4501)]) }
+    assert_equal 3208, ToolLibrary.max_drill_forstner_rpm('drill', 10.0)
+
+    forstner_35 = ToolLibrary.fallback_tools.find { |t| t['id'] == 'forstner_35' }
+    assert_equal 1200, ToolLibrary.max_drill_forstner_rpm('forstner', 35.0)
+    assert_raises(ArgumentError) { ToolLibrary.validate_tools!([forstner_35.merge('spindle_rpm' => 15_000)]) }
+    assert_equal 1200, ToolLibrary.validate_tools!([forstner_35.merge('spindle_rpm' => 1200)]).first['spindle_rpm']
+  end
+
+  def test_corrupt_tools_json_still_loads_saved_material_s100k_109
+    model = Model.new([ToolLibrary::DICT, 'tools_json'] => '{broken', [ToolLibrary::DICT, 'material'] => 'hardwood')
+    result = ToolLibrary.load(model)
+
+    assert_equal 'hardwood', result['material']
+    assert result['tool_errors'].any? { |error| error['message'].include?('JSON pustaka rusak') }
+  end
+
+  def test_forstner_50mm_ceiling_below_1000_is_rejected_r05
+    forstner_50 = ToolLibrary.fallback_tools.find { |t| t['id'] == 'forstner_35' }.merge(
+      'id' => 'forstner_50',
+      'number' => 55,
+      'diameter_mm' => 50.0,
+      'spindle_rpm' => 1000
+    )
+    assert_equal 840, ToolLibrary.max_drill_forstner_rpm('forstner', 50.0)
+    assert_raises(ArgumentError) { ToolLibrary.validate_tools!([forstner_50]) }
   end
 end

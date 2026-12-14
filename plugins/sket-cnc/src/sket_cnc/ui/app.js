@@ -83,7 +83,8 @@
   const BUSY_BUTTONS = [
     'primary-action', 'scan-selection-btn', 'scan-model-btn', 'nest-btn',
     'calc-25d-btn', 'calc-all-btn', 'save-tools-btn', 'save-gcode-btn',
-    'export-dxf-btn', 'beg-scan-sel-btn', 'beg-scan-model-btn', 'beg-nest-btn',
+    'export-dxf-btn', 'preview-su-btn', 'ui-mode-toggle-btn',
+    'beg-scan-sel-btn', 'beg-scan-model-btn', 'beg-nest-btn',
     'beg-dxf-btn', 'beg-save-tools-btn', 'beg-calc-btn', 'beg-save-dxf-btn',
     'beg-save-gcode-btn', 'beg-split-thick-btn', 'beg-restore-parts-btn',
     'beg-step-btn-1', 'beg-step-btn-2', 'beg-step-btn-3',
@@ -488,9 +489,17 @@
     btn.disabled = !state.panelReady || state.busy || (btn.dataset.step === 'export_gcode' && (!eligibleCam() || hasSafetyError(state.camResult)));
   }
 
+  function isInactiveAdvancedInput(input) {
+    if (input.id === 'vcarve-flat-depth') return !el('vcarve-enabled')?.checked;
+    if (input.id === 'chamfer-width') return !el('chamfer-enabled')?.checked;
+    if (input.id === 'ds-pin-dia' || input.id === 'ds-pin-depth') return !el('ds-enabled')?.checked;
+    if (input.id === 's3d-stock-leave' || input.id === 's3d-stepover') return !el('s3d-enabled')?.checked;
+    return false;
+  }
+
   function requireParameters(selector) {
     for (const input of document.querySelectorAll(selector)) {
-      if (input.disabled || input.type !== 'number') continue;
+      if (input.disabled || input.type !== 'number' || isInactiveAdvancedInput(input)) continue;
       if (!input.value.trim() || !Number.isFinite(input.valueAsNumber) ||
           input.validity.rangeOverflow || input.validity.rangeUnderflow ||
           (input.id === 'ops-tab-count' && !Number.isInteger(input.valueAsNumber))) {
@@ -503,17 +512,17 @@
   function sheetConfig() {
     requireParameters('#view-parts input.num');
     return {
-      width_mm: parseNum('sheet-w', 1220, 1),
-      length_mm: parseNum('sheet-h', 2440, 1),
-      gap_mm: parseNum('sheet-gap', 8, 0),
-      border_margin_mm: parseNum('sheet-margin', 10, 0)
+      width_mm: parseNum('sheet-w', 1220, 1, 10000),
+      length_mm: parseNum('sheet-h', 2440, 1, 10000),
+      gap_mm: parseNum('sheet-gap', 8, 0, 100),
+      border_margin_mm: parseNum('sheet-margin', 10, 0, 500)
     };
   }
 
   function cornerReliefConfig() {
     return {
       mode: el('relief-mode').value,
-      tool_diameter_mm: parseNum('relief-dia', 6, 0.5)
+      tool_diameter_mm: parseNum('relief-dia', 6, 0.5, 100)
     };
   }
 
@@ -524,13 +533,13 @@
       profile_cut_side: el('ops-cut-side').value,
       pocket_strategy: el('ops-pocket-strategy').value,
       drill_mode: el('ops-drill-mode').value,
-      peck_step_mm: parseNum('ops-peck-step', 3, 0.5),
+      peck_step_mm: parseNum('ops-peck-step', 3, 0.5, 100),
       part_tab_counts: { ...state.partTabs },
       tab_count: Math.round(parseNum('ops-tab-count', 0, 0, 12)),
-      tab_width_mm: parseNum('ops-tab-width', 10, 0.5),
-      tab_height_mm: parseNum('ops-tab-height', 2.5, 0),
-      ramp_length_mm: parseNum('ops-ramp-len', 0, 0),
-      safe_z_mm: parseNum('ops-safe-z', 5, 0),
+      tab_width_mm: parseNum('ops-tab-width', 10, 0.5, 200),
+      tab_height_mm: parseNum('ops-tab-height', 2.5, 0, 100),
+      ramp_length_mm: parseNum('ops-ramp-len', 0, 0, 500),
+      safe_z_mm: parseNum('ops-safe-z', 5, 0, 200),
       overcut_mm: parseNum('ops-overcut', 0.3, 0, 1)
     };
   }
@@ -540,25 +549,25 @@
       v_carve: {
         enabled: el('vcarve-enabled').checked,
         tool_id: el('vcarve-tool-id').value || 'vbit_90_12',
-        flat_depth_mm: parseNum('vcarve-flat-depth', 4, 0.5)
+        flat_depth_mm: parseNum('vcarve-flat-depth', 4, 0.5, 100)
       },
       chamfer: {
         enabled: el('chamfer-enabled').checked,
         tool_id: el('vcarve-tool-id').value || 'vbit_90_12',
-        width_mm: parseNum('chamfer-width', 2, 0.5)
+        width_mm: parseNum('chamfer-width', 2, 0.5, 50)
       },
       double_sided: {
         enabled: el('ds-enabled').checked,
         flip_axis: el('ds-flip-axis').value,
-        pin_diameter_mm: parseNum('ds-pin-dia', 6, 0.5),
-        pin_depth_mm: parseNum('ds-pin-depth', 2, 2)
+        pin_diameter_mm: parseNum('ds-pin-dia', 6, 0.5, 50),
+        pin_depth_mm: parseNum('ds-pin-depth', 2, 2, 100)
       },
       surface_3d: {
         enabled: el('s3d-enabled').checked,
         roughing_tool_id: el('s3d-rough-tool').value || 'endmill_6',
         finishing_tool_id: el('s3d-finish-tool').value || 'ball_6',
-        stock_to_leave_mm: parseNum('s3d-stock-leave', 0.8, 0),
-        finishing_stepover_pct: parseNum('s3d-stepover', 15, 1, 100),
+        stock_to_leave_mm: parseNum('s3d-stock-leave', 0.8, 0, 20),
+        finishing_stepover_pct: parseNum('s3d-stepover', 15, 1, 50),
         raster_angle_deg: parseNum('s3d-angle', 0, 0, 180)
       }
     };
@@ -693,11 +702,12 @@
       if (Array.prototype.some.call(sel.options, (o) => o.value === prev)) sel.value = prev;
       else if (Array.prototype.some.call(sel.options, (o) => o.value === fallbackId)) sel.value = fallbackId;
     };
-    const PROFILE_TOOLS = ['end_mill', 'compression', 'down_cut', 'surfacing'];
+    const PROFILE_TOOLS = ['end_mill', 'compression', 'down_cut', 'o_flute'];
+    const ROUGH_3D_TOOLS = ['end_mill', 'surfacing', 'ball_nose', 'tapered_ball'];
     const FINISH_TOOLS = ['ball_nose', 'tapered_ball', 'end_mill'];
     fillSelect('ops-tool-id', (t) => PROFILE_TOOLS.indexOf(t.tool_type) >= 0, 'endmill_6');
     fillSelect('vcarve-tool-id', (t) => t.tool_type === 'v_bit', 'vbit_90_12');
-    fillSelect('s3d-rough-tool', (t) => PROFILE_TOOLS.indexOf(t.tool_type) >= 0, 'endmill_6');
+    fillSelect('s3d-rough-tool', (t) => ROUGH_3D_TOOLS.indexOf(t.tool_type) >= 0, 'endmill_6');
     fillSelect('s3d-finish-tool', (t) => FINISH_TOOLS.indexOf(t.tool_type) >= 0, 'ball_6');
     updateMiniPreviews();
   }
@@ -900,9 +910,9 @@
       tip_radius_mm: parseNum('tool-tip-radius', 0, 0, 50),
       pass_depth_mm: parseNum('tool-pass', 2.5, 0.1, 100),
       stepover_pct: parseNum('tool-stepover', 40, 1, 100),
-      feed_rate_mm_min: parseNum('tool-feed', 1100, 1),
-      plunge_rate_mm_min: parseNum('tool-plunge', 350, 1),
-      spindle_rpm: parseNum('tool-rpm', 15000, 1)
+      feed_rate_mm_min: parseNum('tool-feed', 1100, 1, 10000),
+      plunge_rate_mm_min: parseNum('tool-plunge', 350, 1, 3000),
+      spindle_rpm: parseNum('tool-rpm', 15000, 1, 30000)
     };
     if (existing && existing.flutes !== undefined) tool.flutes = existing.flutes;
     if (existing && existing.upcut_length_mm !== undefined) tool.upcut_length_mm = existing.upcut_length_mm;
@@ -1053,6 +1063,7 @@
   function fillToolForm(t) {
     el('tool-form-title').textContent = `Ubah ${t.name}`;
     el('tool-id').value = t.id;
+    el('tool-number').disabled = false;
     el('tool-number').value = t.number;
     el('tool-name').value = t.name;
     el('tool-type').value = t.tool_type;
@@ -1208,6 +1219,7 @@
       return [String(i), `Lembar ${i + 1}/${total}` + (thick ? ` · ${thick}` : '') + ` (${count} papan)`];
     }));
     select.value = '0';
+    if (el('beg-sheet-select')) el('beg-sheet-select').value = '0';
     bar.hidden = false;
     updateNestSheetInfo(nest, 0);
     renderSheetCanvas(nest.sheets[0]);
@@ -1910,6 +1922,7 @@
     const remaining = state.parts.filter((p) => !edges.includes(p));
     state.preflightBlocked = true;
     setNotice('Periksa lubang dari tepi sebelum melanjutkan.', true);
+    captureReviewTrigger();
     window.SketCamReview.reviewEdges(state.parts, edges, nesting, () => {
       if (state.busy || revision !== state.revision || !remaining.length) return;
       invalidateResults();
@@ -1928,17 +1941,19 @@
   }
 
   async function runNest() {
+    if (!validQuantities()) throw new Error('Periksa jumlah setiap papan. Maksimal 500 papan per pekerjaan. Gunakan bilangan bulat 1–500.');
+    const sheet = sheetConfig();
+    const cornerRelief = cornerReliefConfig();
     window.SketCamReview.clear();
     state.preflightBlocked = false;
     state.camRevision = null;
     state.nestRevision = null;
-    if (!validQuantities()) throw new Error('Periksa jumlah setiap papan. Maksimal 500 papan per pekerjaan. Gunakan bilangan bulat 1–500.');
     if (reviewEdgeSlots(true)) return;
     const revision = state.revision;
     const res = await runBackend('nest_and_dxf', {
       parts: jobParts(),
-      sheet: sheetConfig(),
-      corner_relief: cornerReliefConfig(),
+      sheet,
+      corner_relief: cornerRelief,
       revision,
       model_key: state.modelKey
     });
@@ -2013,6 +2028,7 @@
 
   function showReview(result) {
     const revision = state.revision;
+    captureReviewTrigger();
     window.SketCamReview.render(result, state, reviewNavigate, (changes) => {
       if (revision !== state.revision || state.busy || (!eligibleCam() && !state.preflightBlocked)) return;
       const prior = {
@@ -2050,16 +2066,22 @@
   }
 
   async function runGenerateCam() {
-    window.SketCamReview.clear();
-    state.preflightBlocked = false;
     if (!state.parts.length) {
+      window.SketCamReview.clear();
+      state.preflightBlocked = false;
       setNotice('Pindai papan terlebih dahulu sebelum menghitung jalur potong.', true);
       return;
     }
+    if (!validQuantities()) throw new Error('Periksa jumlah setiap papan. Maksimal 500 papan per pekerjaan. Gunakan bilangan bulat 1–500.');
+    const sheet = sheetConfig();
+    const cornerRelief = cornerReliefConfig();
+    const ops25d = ops25dConfig();
+    const adv = advancedConfigs();
+    captureReviewTrigger();
+    window.SketCamReview.clear();
+    state.preflightBlocked = false;
     state.camRevision = null;
     state.nestRevision = null;
-    const adv = advancedConfigs();
-    if (!validQuantities()) throw new Error('Periksa jumlah setiap papan. Maksimal 500 papan per pekerjaan. Gunakan bilangan bulat 1–500.');
     if (reviewEdgeSlots(false)) return;
     const bottom = state.parts.some((p) => p.side === 'bottom' ||
       [...(p.pockets || []), ...(p.drills || [])].some((feature) => feature.side === 'bottom'));
@@ -2072,11 +2094,11 @@
     const revision = state.revision;
     const res = await runBackend('generate_cam', {
       parts: jobParts(),
-      sheet: sheetConfig(),
-      corner_relief: cornerReliefConfig(),
+      sheet,
+      corner_relief: cornerRelief,
       tools: state.tools,
       material: el('material-select').value,
-      ops_25d: ops25dConfig(),
+      ops_25d: ops25d,
       v_carve: adv.v_carve,
       chamfer: adv.chamfer,
       double_sided: adv.double_sided,
@@ -2101,8 +2123,7 @@
       tools: state.tools,
       material: el('material-select').value
     });
-    if ((res.tools && JSON.stringify(res.tools) !== JSON.stringify(state.tools)) ||
-        (res.material && res.material !== el('material-select').value)) invalidateResults();
+    invalidateResults();
     state.tools = res.tools || state.tools;
     state.material = res.material || state.material;
     el('material-select').value = state.material;
@@ -2293,12 +2314,12 @@
     function trapFocusInContainer(e, container) {
       if (!container) return;
       const focusables = Array.prototype.slice.call(
-        container.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])')
+        container.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, a[href], [tabindex]:not([tabindex="-1"])')
       ).filter((node) => node.offsetParent !== null && !node.closest('[hidden]'));
       if (!focusables.length) return;
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
-      if (!container.contains(document.activeElement)) {
+      if (!container.contains(document.activeElement) || !focusables.includes(document.activeElement)) {
         e.preventDefault();
         (e.shiftKey ? last : first).focus();
       } else if (e.shiftKey && document.activeElement === first) {
@@ -2451,6 +2472,11 @@
     renderSheetCanvasTo(el('beg-sheet-canvas'), sheets[prevIdx]);
   }
 
+  function resetReliefSync() {
+    state.reliefPrevBeforeSync = null;
+    if (el('beg-relief-sync')) el('beg-relief-sync').checked = false;
+  }
+
   function selectBeginnerTool(option) {
     if (!option || !option.tool || state.busy || !state.panelReady) return;
     const candidate = option.tool;
@@ -2470,6 +2496,7 @@
       delete imported.number_is_proposal;
       delete imported.catalog_only;
       delete imported.cam_supported;
+      delete imported.specialty;
       state.tools.push(imported);
       state.catalog = state.catalog.filter((tool) => tool.id !== imported.id);
       if (!state.unsavedCatalogIds.includes(imported.id)) state.unsavedCatalogIds.push(imported.id);
@@ -2481,8 +2508,7 @@
       el('ops-tool-id').value = candidate.id;
     }
     updateMiniPreviews();
-    state.reliefPrevBeforeSync = null;
-    if (el('beg-relief-sync')) el('beg-relief-sync').checked = false;
+    resetReliefSync();
     invalidateResults(`Pisau utama dipilih: ${candidate.name}. Hitung jalur potong untuk memperbarui kode mesin.`);
   }
 
@@ -2494,19 +2520,23 @@
       tools: state.tools,
       catalog: state.catalog,
       overcutMm: parseNum('ops-overcut', 0.3, 0, 1),
-      doubleSided: el('ds-enabled').checked
+      doubleSided: el('ds-enabled').checked,
+      pinDiaMm: parseNum('ds-pin-dia', 6, 0.5, 50)
     });
     const prevId = el('ops-tool-id').value;
     const curTool = state.tools.find((t) => t.id === prevId);
     const inShownOptions = rec.options.some((o) => o.id === prevId);
     const curOk = curTool && window.SketBeginner.checkToolEligibility(curTool, {
       material: el('material-select').value,
-      requiredDepthMm: rec.requiredDepthMm
+      requiredDepthMm: rec.requiredDepthMm,
+      minPocketDepthMm: rec.analysis.minPocketDepthMm,
+      minThicknessMm: rec.analysis.minThicknessMm
     }).ok;
     if (curOk && inShownOptions) return false;
     const libOpt = rec.options.find((o) => o.source === 'library');
     if (libOpt && libOpt.id !== prevId && Array.prototype.some.call(el('ops-tool-id').options, (o) => o.value === libOpt.id)) {
       el('ops-tool-id').value = libOpt.id;
+      resetReliefSync();
       updateMiniPreviews();
       return true;
     }
@@ -2545,7 +2575,8 @@
       tools: state.tools,
       catalog: state.catalog,
       overcutMm: parseNum('ops-overcut', 0.3, 0, 1),
-      doubleSided: el('ds-enabled').checked
+      doubleSided: el('ds-enabled').checked,
+      pinDiaMm: parseNum('ds-pin-dia', 6, 0.5, 50)
     });
     const analysis = rec.analysis;
 
@@ -2725,7 +2756,7 @@
     const reliefMode = el('relief-mode').value;
     const reliefDia = Number(el('relief-dia').value || 6);
     const differs = Boolean(curTool && reliefMode !== 'none' && Math.abs(Number(curTool.diameter_mm) - reliefDia) > 0.05);
-    const syncChecked = Boolean(el('beg-relief-sync') && el('beg-relief-sync').checked && state.reliefPrevBeforeSync !== null);
+    const syncChecked = Boolean(reliefMode !== 'none' && el('beg-relief-sync') && el('beg-relief-sync').checked && state.reliefPrevBeforeSync !== null);
     el('beg-relief-sync-box').hidden = !(differs || syncChecked);
     if (!el('beg-relief-sync-box').hidden && curTool) {
       const fromDia = syncChecked ? Number(state.reliefPrevBeforeSync) : reliefDia;
@@ -2764,8 +2795,8 @@
       machine: el('machine-select').value,
       parts: state.parts,
       analysis,
-      sheetW: parseNum('sheet-w', 1220, 1),
-      sheetH: parseNum('sheet-h', 2440, 1),
+      sheetW: parseNum('sheet-w', 1220, 1, 10000),
+      sheetH: parseNum('sheet-h', 2440, 1, 10000),
       sheetCount: camSheetCount || nestSheetCount,
       partialText: el('partial-history').hidden ? '' : el('partial-summary').textContent,
       selectedTool: curTool,
@@ -2775,7 +2806,7 @@
       reliefDiaMm: reliefDia,
       doubleSided: el('ds-enabled').checked,
       flipAxis: el('ds-flip-axis').value,
-      pinDiaMm: parseNum('ds-pin-dia', 6, 0.5),
+      pinDiaMm: parseNum('ds-pin-dia', 6, 0.5, 50),
       pinDrills: rec.pinDrills,
       drillWarning: rec.drillWarning,
       camEligible: camOk,
@@ -2814,6 +2845,14 @@
     }
   }
 
+  function captureReviewTrigger() {
+    const active = document.activeElement;
+    const reviewEl = el('cam-review');
+    if (active && active !== document.body && (!reviewEl || !reviewEl.contains(active))) {
+      state.reviewTrigger = active;
+    }
+  }
+
   function openCamReview(trigger) {
     state.reviewTrigger = trigger || document.activeElement || null;
     if (window.SketCamReview && typeof window.SketCamReview.open === 'function') window.SketCamReview.open();
@@ -2828,8 +2867,10 @@
     el('cam-review').hidden = true;
     const trigger = state.reviewTrigger;
     state.reviewTrigger = null;
-    if (trigger && typeof trigger.focus === 'function' && !trigger.closest('[hidden]')) {
+    if (trigger && trigger.isConnected && typeof trigger.focus === 'function' && !trigger.closest('[hidden]') && trigger.offsetParent !== null) {
       try { trigger.focus({ preventScroll: true }); } catch (err) { trigger.focus(); }
+    } else if (trigger && el('primary-action') && el('primary-action').offsetParent !== null) {
+      try { el('primary-action').focus({ preventScroll: true }); } catch (err) { el('primary-action').focus(); }
     }
   }
 
@@ -2920,7 +2961,6 @@
     el('preview-su-btn').addEventListener('click', () => runGuarded(async () => {
       const nextVisible = !state.previewVisible;
       const revision = state.revision;
-      state.previewVisible = nextVisible;
       await callHost('toggle_preview', {
         visible: nextVisible,
         source: 'panel',
@@ -2930,6 +2970,7 @@
         if (nextVisible) callHost('toggle_preview', { visible: false }).catch(() => {});
         return;
       }
+      state.previewVisible = nextVisible;
       el('preview-su-btn').textContent = nextVisible ? 'Hapus pratinjau SketchUp' : 'Pratinjau di SketchUp';
       setNotice(nextVisible ? 'Pratinjau jalur pisau ditampilkan di SketchUp.' : 'Pratinjau jalur pisau dibersihkan.', false);
     }, 'Mengubah pratinjau di SketchUp…'));
@@ -2941,6 +2982,18 @@
           || tool.plunge_rate_mm_min > Math.min(tool.feed_rate_mm_min, 3000)
           || tool.feed_rate_mm_min > 10000 || tool.tip_radius_mm > tool.diameter_mm / 2) {
         setNotice('Periksa kedalaman per lapis, radius ujung dan laju mata pisau.', true);
+        return;
+      }
+      if (tool.tool_type === 'v_bit' && (tool.v_angle_deg < 15 || tool.v_angle_deg > 150)) {
+        setNotice('Sudut pisau Huruf V harus antara 15° dan 150°.', true);
+        return;
+      }
+      if (tool.tool_type === 'tapered_ball' && (tool.tip_radius_mm <= 0 || tool.v_angle_deg <= 0 || tool.v_angle_deg >= 180)) {
+        setNotice('Pisau Tapered Ball memerlukan radius ujung > 0 mm dan sudut 0°–180° (eksklusif).', true);
+        return;
+      }
+      if (!tool.tool_type) {
+        setNotice('Pilih jenis mata pisau sebelum menerapkan.', true);
         return;
       }
       if (!tool.name) {
@@ -2987,6 +3040,7 @@
       delete imported.number_is_proposal;
       delete imported.catalog_only;
       delete imported.cam_supported;
+      delete imported.specialty;
       state.tools.push(imported);
       state.catalog = state.catalog.filter((tool) => tool.id !== imported.id);
       if (!state.unsavedCatalogIds.includes(imported.id)) state.unsavedCatalogIds.push(imported.id);
@@ -3021,15 +3075,21 @@
       const root = el(viewId);
       root.addEventListener('input', (event) => {
         if (event.target.id === 'nest-sheet-select') return;
+        if (['ops-tool-id', 'relief-dia', 'relief-mode'].includes(event.target.id)) resetReliefSync();
         if (event.target.matches('input, select, textarea')) invalidateResults('Setelan berubah. Hitung ulang sebelum ekspor.');
       });
       root.addEventListener('change', (event) => {
         if (event.target.id === 'nest-sheet-select') return;
+        if (['ops-tool-id', 'relief-dia', 'relief-mode'].includes(event.target.id)) resetReliefSync();
         if (event.target.matches('select')) invalidateResults('Setelan berubah. Hitung ulang sebelum ekspor.');
       });
     });
-    el('material-select').addEventListener('change', () => invalidateResults('Bahan berubah. Hitung ulang sebelum ekspor.'));
+    el('material-select').addEventListener('change', () => {
+      resetReliefSync();
+      invalidateResults('Bahan berubah. Hitung ulang sebelum ekspor.');
+    });
     el('ui-mode-toggle-btn').addEventListener('click', () => {
+      if (state.busy) return;
       state.uiMode = state.uiMode === 'beginner' ? 'expert' : 'beginner';
       if (state.uiMode === 'beginner' && state.beginnerStep === 2 && ensureEligibleLibraryToolForStep2()) {
         invalidateResults('Pisau disesuaikan otomatis dengan ketebalan papan. Hitung ulang sebelum ekspor.');
@@ -3087,8 +3147,7 @@
     });
     el('beg-material-select').addEventListener('change', (e) => {
       el('material-select').value = e.target.value;
-      state.reliefPrevBeforeSync = null;
-      if (el('beg-relief-sync')) el('beg-relief-sync').checked = false;
+      resetReliefSync();
       ensureEligibleLibraryToolForStep2();
       invalidateResults('Bahan berubah. Hitung ulang sebelum ekspor.');
     });
@@ -3138,8 +3197,8 @@
   }
 
   async function initializePanel() {
-    applyTheme(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
     if (!state.boundOnce) {
+      applyTheme(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
       bindEvents();
       bindPreviewEvents();
       bindSimEvents();
@@ -3157,6 +3216,10 @@
     el('sim-state-box').hidden = false;
     el('sim-state-box').textContent = 'Pindai papan, lalu hitung jalur potong untuk memulai simulasi 3D.';
     const ready = await callHost('panel_ready', {});
+    const serverRev = Number(ready.panel_revision);
+    if (Number.isInteger(serverRev) && serverRev >= 0) {
+      state.revision = Math.max(state.revision, serverRev);
+    }
     state.modelKey = ready.model_key || '';
     state.panelReady = true;
     el('save-tools-btn').disabled = false;

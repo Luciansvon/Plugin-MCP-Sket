@@ -7,11 +7,11 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-from package_plugin import PLUGIN_ID, ROOT, payload, validate_members
+from package_plugin import LOADER, PLUGIN_ID, ROOT, payload, validate_members
 
 
-def build(output: Path, members: dict[str, bytes]) -> str:
-    members = validate_members(members)
+def build(output: Path, members: dict[str, bytes], allowed_roots: set[str] | None = None) -> str:
+    members = validate_members(members, allowed_roots=allowed_roots)
     if output.suffix.lower() != ".rbz":
         raise ValueError("Nama hasil build harus berakhiran .rbz.")
     if output.is_symlink():
@@ -50,7 +50,7 @@ def main() -> None:
     try:
         version, members = payload()
         output = args.output or ROOT / "dist" / f"{PLUGIN_ID}-{version}-windows-x64.rbz"
-        digest = build(output, members)
+        digest = build(output, members, allowed_roots={LOADER, PLUGIN_ID})
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\n")
     print(f"Verified {len(members)} RBZ members, CRC, and source bytes: {output.resolve()}")

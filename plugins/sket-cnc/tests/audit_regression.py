@@ -252,9 +252,13 @@ def main():
             "opposing_blind_cuts",
             double_sided={"enabled": True, "flip_axis": axis, "pin_diameter_mm": 5},
         )
+    pins_part = panel("pins", 300, 200)
+    pins_part["pockets"] = [
+        {"points": rectangle(30, 30, 40, 40), "depth_mm": 5, "side": "bottom"}
+    ]
     missing = case(
         "missing-pin-tool",
-        [panel("pins", 300, 200)],
+        [pins_part],
         "pin_tool_unavailable",
         double_sided={"enabled": True, "pin_diameter_mm": 6},
     )

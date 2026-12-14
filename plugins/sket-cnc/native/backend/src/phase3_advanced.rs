@@ -3,14 +3,17 @@ use crate::model::{
     ChamferConfig, DoubleSidedConfig, Ops25dConfig, RegistrationPin, SafetyCheck, SheetPlacement,
     Surface3dConfig, ToolSpec, ToolpathPass, ToolpathSegment, VCarveConfig,
 };
-use crate::phase2_cam25d::{build_drill_segments, effective_tool, z_passes};
+use crate::phase2_cam25d::{build_drill_segments, drill_tip_height_mm, effective_tool, z_passes};
 use std::f64::consts::PI;
+
+const MAX_CHAMFER_SEGMENTS: usize = 250_000;
 
 fn phase3_error(checks: &mut Vec<SafetyCheck>, code: &str, message: impl Into<String>) {
     checks.push(SafetyCheck {
         level: "error".into(),
         code: code.into(),
         message: message.into(),
+        part_id: None,
     });
 }
 
@@ -63,7 +66,6 @@ fn segments_cross(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
         || (o4.abs() <= 1e-9 && on(c, d, b))
 }
 
-#[cfg(test)]
 fn parity_contains(point: [f64; 2], contours: &[Vec<[f64; 2]>]) -> bool {
     contours
         .iter()
@@ -73,13 +75,24 @@ fn parity_contains(point: [f64; 2], contours: &[Vec<[f64; 2]>]) -> bool {
         == 1
 }
 
+// Round down to the post-processor's 0.001 mm lattice so rounding two
+// adjacent rows cannot enlarge their gap beyond the 0.08 mm cusp limit.
+fn vcarve_spacing(tan_half: f64, depth: f64) -> f64 {
+    let step = (0.16 * tan_half)
+        .clamp(0.02, 0.5)
+        .min((depth * tan_half).max(0.02));
+    (step * 1000.0).floor() / 1000.0
+}
+
 fn vcarve_parity_passes(
     sheet: &SheetPlacement,
     side: &str,
     tool: &ToolSpec,
     cfg: &VCarveConfig,
     safe_z: f64,
-) -> Vec<ToolpathPass> {
+) -> Result<Vec<ToolpathPass>, &'static str> {
+    const LARGE: &str = "vcarve_geometry_too_large";
+    const UNREACHABLE: &str = "vcarve_unreachable_geometry";
     let tan_half = (tool.v_angle_deg * PI / 360.0).tan();
     let cone_depth = (tool.diameter_mm * 0.5 / tan_half).min(tool.flute_length_mm);
 
@@ -105,23 +118,24 @@ fn vcarve_parity_passes(
         );
         let mut segments = Vec::new();
         if cfg.flat_depth_mm > cone_depth + 1e-6 || cfg.flat_depth_mm >= piece.thickness_mm {
-            return Vec::new();
+            return Err(UNREACHABLE);
         }
         let depth = cfg.flat_depth_mm;
         let radius = depth * tan_half + 0.002;
         // Keep the flat-bottom scallop (cusp height) at or below 0.08 mm.
-        let spacing = (2.0 * 0.08 * tan_half)
-            .clamp(0.08, 0.5)
-            .min((depth * tan_half).max(0.08));
+        let spacing = vcarve_spacing(tan_half, depth);
         let span = hi[1] - lo[1] - 2.0 * radius;
         let rows = (span / spacing).ceil() as usize;
         let edges = contours.iter().map(Vec::len).sum::<usize>();
-        if span < 0.0 || rows > 100_000 || rows.saturating_mul(edges) > 10_000_000 {
-            return Vec::new();
+        if span < 0.0 {
+            return Err(UNREACHABLE);
+        }
+        if rows > 100_000 || rows.saturating_mul(edges) > 10_000_000 {
+            return Err(LARGE);
         }
         let levels = z_passes(depth, tool.pass_depth_mm);
         if levels.is_empty() {
-            return Vec::new();
+            return Err(LARGE);
         }
         // Every even-depth contour owns a separate filled region. An
         // unreachable stroke must not vanish just because another one fits.
@@ -140,7 +154,17 @@ fn vcarve_parity_passes(
             .collect();
         let areas: Vec<_> = contours.iter().map(|c| signed_area(c).abs()).collect();
         let mut coverage_work = 0usize;
+        // Test a vertical link with the same disk clearance as a scanline.
+        // If the span changes or an island intervenes, start a new run at safe Z.
+        let transposed: Vec<Vec<_>> = contours
+            .iter()
+            .map(|ring| ring.iter().map(|p| [p[1], p[0]]).collect())
+            .collect();
+        let mut runs: Vec<Vec<[f64; 2]>> = Vec::new();
+        let mut previous = Vec::<usize>::new();
+        let mut link_work = 0usize;
         for row in 0..=rows {
+            let mut active = Vec::new();
             let y = lo[1] + radius + span * row as f64 / rows.max(1) as f64;
             for (left, right) in
                 crate::geom2d::inset_spans(contours.iter().map(Vec::as_slice), y, radius - 1e-8)
@@ -148,53 +172,80 @@ fn vcarve_parity_passes(
                 if right - left < 0.002 {
                     continue;
                 }
-                if levels.len() * 2 + 1 > remaining {
-                    return Vec::new();
-                }
                 if covered.contains(&false) {
                     coverage_work += edges;
                     if coverage_work > 12_000_000 {
-                        return Vec::new();
+                        return Err(LARGE);
                     }
                     let mid = [(left + right) * 0.5, y];
                     let Some(owner) = (0..contours.len())
                         .filter(|&i| point_in_polygon(mid, &contours[i]))
                         .min_by(|&a, &b| areas[a].total_cmp(&areas[b]))
                     else {
-                        return Vec::new();
+                        return Err(UNREACHABLE);
                     };
                     covered[owner] = true;
                 }
-                remaining -= levels.len() * 2 + 1;
-                let mut a = [left, y];
-                let mut b = [right, y];
-                let mut z_cursor = safe_z;
-                for &z in &levels {
-                    segments.push(ToolpathSegment {
-                        from: [a[0], y, z_cursor],
-                        to: [a[0], y, z],
-                        move_kind: "plunge".into(),
-                        feed_mm_min: tool.plunge_rate_mm_min,
-                    });
-                    segments.push(ToolpathSegment {
-                        from: [a[0], y, z],
-                        to: [b[0], y, z],
-                        move_kind: "cut".into(),
-                        feed_mm_min: tool.feed_rate_mm_min,
-                    });
-                    z_cursor = z;
-                    std::mem::swap(&mut a, &mut b);
-                }
-                segments.push(ToolpathSegment {
-                    from: [a[0], y, z_cursor],
-                    to: [a[0], y, safe_z],
-                    move_kind: "rapid".into(),
-                    feed_mm_min: 3000.0,
+                let (start, end) = if row % 2 == 0 {
+                    (left, right)
+                } else {
+                    (right, left)
+                };
+                let link = previous.get(active.len()).copied().filter(|&i| {
+                    let last = runs[i].last().unwrap();
+                    if last[0] != start || link_work.saturating_add(edges) > 12_000_000 {
+                        return false;
+                    }
+                    link_work += edges;
+                    crate::geom2d::inset_spans(
+                        transposed.iter().map(Vec::as_slice),
+                        start,
+                        radius - 1e-6,
+                    )
+                    .iter()
+                    .any(|&(a, b)| a <= last[1] && y <= b)
                 });
+                // Each continuation adds a connector and one raster per level.
+                // A new run adds a plunge per level and a final retract.
+                let cost = levels.len() * 2 + usize::from(link.is_none());
+                remaining = remaining.checked_sub(cost).ok_or(LARGE)?;
+                let i = link.unwrap_or_else(|| {
+                    runs.push(Vec::new());
+                    runs.len() - 1
+                });
+                runs[i].extend([[start, y], [end, y]]);
+                active.push(i);
             }
+            previous = active;
+        }
+        for mut points in runs {
+            let mut cursor = [points[0][0], points[0][1], safe_z];
+            for &z in &levels {
+                for (i, &[x, y]) in points.iter().enumerate() {
+                    let to = [x, y, z];
+                    segments.push(ToolpathSegment {
+                        from: cursor,
+                        to,
+                        move_kind: if i == 0 { "plunge" } else { "cut" }.into(),
+                        feed_mm_min: if i == 0 {
+                            tool.plunge_rate_mm_min
+                        } else {
+                            tool.feed_rate_mm_min
+                        },
+                    });
+                    cursor = to;
+                }
+                points.reverse();
+            }
+            segments.push(ToolpathSegment {
+                from: cursor,
+                to: [cursor[0], cursor[1], safe_z],
+                move_kind: "rapid".into(),
+                feed_mm_min: 3000.,
+            });
         }
         if segments.is_empty() || covered.contains(&false) {
-            return Vec::new();
+            return Err(UNREACHABLE);
         } else {
             result.push(ToolpathPass {
                 id: format!(
@@ -213,7 +264,7 @@ fn vcarve_parity_passes(
             });
         }
     }
-    result
+    Ok(result)
 }
 
 fn checked_tool<'a>(
@@ -300,13 +351,13 @@ pub fn generate_vcarve_checked(
     let Some(tool) = checked_tool(tools, &cfg.tool_id, material, safety, &["v_bit"]) else {
         return Vec::new();
     };
-    let mut found = false;
+
     for p in sheet.pieces.iter().filter(|p| p.side == side) {
         let contours = &p.v_carve_contours;
         if contours.is_empty() {
             continue;
         }
-        found = true;
+
         if contours.iter().map(Vec::len).sum::<usize>() > 4096 {
             phase3_error(
                 safety,
@@ -339,8 +390,10 @@ pub fn generate_vcarve_checked(
             .flatten()
             .map(|q| q[1])
             .fold(f64::NEG_INFINITY, f64::max);
-        let row_step = (tool.diameter_mm * 0.18).clamp(0.5, 2.0);
-        if (max_y - min_y) / row_step > 100_000.0 {
+        let tan_half = (tool.v_angle_deg * PI / 360.0).tan();
+        let radius = cfg.flat_depth_mm * tan_half + 0.002;
+        let row_step = vcarve_spacing(tan_half, cfg.flat_depth_mm);
+        if (max_y - min_y - 2.0 * radius) / row_step > 100_000.0 {
             phase3_error(
                 safety,
                 "vcarve_geometry_too_large",
@@ -376,14 +429,18 @@ pub fn generate_vcarve_checked(
             }
         }
     }
-    let passes = vcarve_parity_passes(sheet, side, &tool, cfg, safe_z);
-    if found && passes.is_empty() {
-        phase3_error(
-            safety,
-            "vcarve_unreachable_geometry",
-            "Kontur V-carve valid tetapi tidak menghasilkan lintasan yang dapat dijangkau.",
-        );
-    }
+    let passes = match vcarve_parity_passes(sheet, side, &tool, cfg, safe_z) {
+        Ok(passes) => passes,
+        Err(code) => {
+            let message = if code == "vcarve_geometry_too_large" {
+                "Lintasan V-carve melampaui batas kerja atau jumlah segmen. Bagi area ukir."
+            } else {
+                "Kontur V-carve valid tetapi tidak menghasilkan lintasan yang dapat dijangkau."
+            };
+            phase3_error(safety, code, message);
+            return Vec::new();
+        }
+    };
     // Geometry guard: every emitted cut remains within requested stock depth and cutter cone.
     let cone = (tool.diameter_mm * 0.5) / ((tool.v_angle_deg * 0.5 * PI / 180.0).tan());
     if passes.iter().flat_map(|p| &p.segments).any(|s| {
@@ -445,6 +502,7 @@ fn generate_chamfer_for_sheet_unchecked(
         ((cfg.width_mm + lateral_offset) / tan_half).min((tool.diameter_mm * 0.5) / tan_half);
 
     let mut passes = Vec::new();
+    let mut total_segs = 0usize;
     for piece in &sheet.pieces {
         if piece.side != side {
             continue;
@@ -453,7 +511,16 @@ fn generate_chamfer_for_sheet_unchecked(
             continue;
         };
         let z_steps = z_passes(depth, tool.pass_depth_mm);
-        let mut segs = Vec::new();
+        let needed = z_steps.len().checked_mul(chamfer_loop.len().saturating_add(2));
+        if z_steps.is_empty()
+            || needed.is_none_or(|n| {
+                total_segs.checked_add(n).is_none_or(|sum| sum > MAX_CHAMFER_SEGMENTS)
+            })
+        {
+            return Vec::new();
+        }
+        total_segs += needed.unwrap();
+        let mut segs = Vec::with_capacity(needed.unwrap());
         for &z in &z_steps {
             let s = chamfer_loop[0];
             segs.push(ToolpathSegment {
@@ -581,12 +648,14 @@ pub fn generate_chamfer_checked_with_ops(
             .get(&p.part_id)
             .copied()
             .unwrap_or(ops.tab_count);
-        if cut_outside_profiles
-            && ops.profile_cut_side == "outside"
-            && effective_tabs > 0
-            && ops.tab_height_mm > 0.05
-            && wanted_depth > p.thickness_mm - ops.tab_height_mm + 1e-6
-        {
+        // A bottom profile leaves the holding skin on the top surface.
+        let reaches_tab = if cut_outside_profiles {
+            matches!(ops.profile_cut_side.as_str(), "outside" | "on" | "inside")
+                && wanted_depth > p.thickness_mm - ops.tab_height_mm + 1e-6
+        } else {
+            side == "top" && wanted_depth >= ops.tab_height_mm - 1e-6
+        };
+        if effective_tabs > 0 && ops.tab_height_mm > 0.05 && reaches_tab {
             phase3_error(
                 safety,
                 "chamfer_severs_tabs",
@@ -597,6 +666,55 @@ pub fn generate_chamfer_checked_with_ops(
             );
             return Vec::new();
         }
+        if offset_polygon(&p.outline, -cfg.width_mm)
+            .is_none_or(|ring| signed_area(&ring).abs() <= 0.2)
+        {
+            safety.push(SafetyCheck {
+                level: "warning".into(),
+                code: "chamfer_exceeds_part_width".into(),
+                message: format!(
+                    "Chamfer {:.2} mm dapat menghabiskan permukaan sempit pada '{}'.",
+                    cfg.width_mm, p.name
+                ),
+                part_id: Some(p.part_id.clone()),
+            });
+        }
+    }
+    let eff_tool = effective_tool(tools, &cfg.tool_id, material);
+    let eff_half = (eff_tool.v_angle_deg.clamp(15.0, 150.0) * 0.5) * PI / 180.0;
+    let eff_tan = eff_half.tan().max(0.1);
+    let lateral_offset = cfg.width_mm * 0.5;
+    let eff_depth = ((cfg.width_mm + lateral_offset) / eff_tan)
+        .min((eff_tool.diameter_mm * 0.5) / eff_tan);
+    let mut planned_segments = 0usize;
+    for p in sheet.pieces.iter().filter(|p| p.side == side) {
+        let Some(chamfer_loop) = offset_polygon(&p.outline, lateral_offset) else {
+            phase3_error(
+                safety,
+                "chamfer_offset_unreachable",
+                "Offset perimeter chamfer gagal; geometri ditolak agar tidak terlewat diam-diam.",
+            );
+            return Vec::new();
+        };
+        let raw_layers = (eff_depth / eff_tool.pass_depth_mm).ceil();
+        let z_steps = z_passes(eff_depth, eff_tool.pass_depth_mm);
+        let segs_per_piece = z_steps.len().checked_mul(chamfer_loop.len().saturating_add(2));
+        if !raw_layers.is_finite()
+            || z_steps.is_empty()
+            || segs_per_piece.is_none_or(|n| {
+                planned_segments
+                    .checked_add(n)
+                    .is_none_or(|sum| sum > MAX_CHAMFER_SEGMENTS)
+            })
+        {
+            phase3_error(
+                safety,
+                "job_too_large",
+                "Lintasan talang tepi melebihi batas segmen aman (250.000). Perbesar kikisan per lapis atau sederhanakan kontur.",
+            );
+            return Vec::new();
+        }
+        planned_segments += segs_per_piece.unwrap();
     }
     let passes = generate_chamfer_for_sheet_unchecked(sheet, side, tools, material, cfg, safe_z);
     if passes.len() != sheet.pieces.iter().filter(|p| p.side == side).count() {
@@ -706,6 +824,7 @@ pub fn build_registration_pins_checked(
             code: "invalid_pin_dimensions".to_string(),
             message: "Diameter dan kedalaman pasak penentu posisi harus positif dan finite."
                 .to_string(),
+            part_id: None,
         });
     }
     let rad = dia * 0.5;
@@ -719,6 +838,7 @@ pub fn build_registration_pins_checked(
             level: "error".to_string(),
             code: "invalid_flip_axis".to_string(),
             message: "Sumbu balik harus x atau y.".to_string(),
+            part_id: None,
         });
     }
     let axis_is_y = axis_raw == "y";
@@ -733,6 +853,7 @@ pub fn build_registration_pins_checked(
             level: "error".to_string(),
             code: "pin_stock_thickness_unknown".to_string(),
             message: "Ketebalan lembar tidak tersedia untuk menghitung lubang pasak.".to_string(),
+            part_id: None,
         });
     }
     if cfg.pin_depth_mm > thickness + 2.0 {
@@ -740,6 +861,7 @@ pub fn build_registration_pins_checked(
             level: "error".into(),
             code: "pin_depth_exceeded".into(),
             message: "Kedalaman minimum pasak melampaui batas alas 2 mm.".into(),
+            part_id: None,
         });
     }
     let depth_mm = thickness + 2.0;
@@ -756,6 +878,7 @@ pub fn build_registration_pins_checked(
             level: "error".to_string(),
             code: "pin_outside_sheet".to_string(),
             message: "Tidak ada ruang aman di sumbu balik untuk pasak penentu posisi.".to_string(),
+            part_id: None,
         });
     }
 
@@ -767,6 +890,7 @@ pub fn build_registration_pins_checked(
             level: "error".into(),
             code: "pin_sheet_span_invalid".into(),
             message: "Bentang sheet terlalu besar untuk pencarian pasak yang terjamin.".into(),
+            part_id: None,
         });
     }
     let samples = (span.ceil() as usize).max(48);
@@ -791,6 +915,7 @@ pub fn build_registration_pins_checked(
             code: "no_room_for_pins".to_string(),
             message: "Tidak ditemukan tiga posisi pasak yang bebas dari papan dan tepi lembaran."
                 .to_string(),
+            part_id: None,
         });
     }
 
@@ -821,6 +946,7 @@ pub fn build_registration_pins_checked(
             level: "error".to_string(),
             code: "no_room_for_pins".to_string(),
             message: "Posisi pasak terlalu rapat untuk diameter yang diminta.".to_string(),
+            part_id: None,
         });
     }
     chosen.sort_by(|a, b| b.total_cmp(a));
@@ -841,15 +967,15 @@ pub fn build_registration_pins_checked(
         })
         .collect();
 
-    // Prefer an exact-size drill. Otherwise use the largest endmill that is at
-    // least 0.6 mm smaller and cut the hole helically — never silently drill a
-    // 5 mm hole for a 6 mm pin.
+    // Prefer an exact-size drill whose 118-degree cone exits at full pin
+    // diameter within the 2 mm spoilboard allowance. Otherwise use helical milling.
     let exact = tools
         .iter()
         .filter(|t| {
             t.tool_type == "drill"
                 && (t.diameter_mm - dia).abs() <= 0.05
                 && t.flute_length_mm >= depth_mm
+                && drill_tip_height_mm(t) <= 2.0 + 1e-6
         })
         .min_by(|a, b| a.diameter_mm.total_cmp(&b.diameter_mm));
     let (tool, mode) = if let Some(t) = exact {
@@ -860,7 +986,7 @@ pub fn build_registration_pins_checked(
             .filter(|t| {
                 matches!(
                     t.tool_type.as_str(),
-                    "end_mill" | "compression" | "down_cut"
+                    "end_mill" | "compression" | "down_cut" | "o_flute"
                 ) && t.diameter_mm.is_finite()
                     && t.diameter_mm <= dia - 0.6
                     && t.flute_length_mm >= depth_mm
@@ -873,10 +999,11 @@ pub fn build_registration_pins_checked(
                     level: "error".to_string(),
                     code: "pin_tool_unavailable".to_string(),
                     message: format!(
-                        "Tidak ada mata bor {} mm dan tidak ada endmill yang lebih kecil untuk lubang pasak Ø{:.2} mm.",
+                        "Tidak ada mata bor {} mm dengan diameter penuh di bawah papan dan tidak ada endmill yang lebih kecil untuk lubang pasak Ø{:.2} mm.",
                         cfg.pin_diameter_mm.round(),
                         dia
                     ),
+                    part_id: None,
                 });
             }
         }
@@ -900,6 +1027,7 @@ pub fn build_registration_pins_checked(
             level: "error".into(),
             code: "pin_tool_unavailable".into(),
             message: "Tidak ada lintasan pasak yang dapat dijangkau.".into(),
+            part_id: None,
         });
     }
     Ok((
@@ -919,10 +1047,10 @@ pub fn build_registration_pins_checked(
     ))
 }
 
-/// Interpolate the deepest 3D relief height at an XY sample. `None` means the
+/// Interpolate the highest 3D relief height at an XY sample. `None` means the
 /// mesh does not cover the point, so no air-cut claim can be made there.
 fn approx_surface_z(triangles: &[[[f64; 3]; 3]], point: [f64; 2]) -> Option<f64> {
-    let mut deepest = None;
+    let mut highest = None;
     for tri in triangles {
         let (a, b, c) = (tri[0], tri[1], tri[2]);
         let denom = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1]);
@@ -934,10 +1062,10 @@ fn approx_surface_z(triangles: &[[[f64; 3]; 3]], point: [f64; 2]) -> Option<f64>
         let l3 = 1.0 - l1 - l2;
         if l1 >= -1e-6 && l2 >= -1e-6 && l3 >= -1e-6 {
             let z = l1 * a[2] + l2 * b[2] + l3 * c[2];
-            deepest = Some(deepest.map_or(z, |v: f64| v.min(z)));
+            highest = Some(highest.map_or(z, |v: f64| v.max(z)));
         }
     }
-    deepest
+    highest
 }
 
 /// Warn when a V-carve or chamfer cut would land above, or barely below, a 3D
@@ -963,26 +1091,10 @@ pub fn check_surface_3d_cuts(
             .max(0.1);
         ((c.width_mm + c.width_mm * 0.5) / tan).min((tool.diameter_mm * 0.5) / tan)
     });
-    let sample_ring_pts = |ring: &[[f64; 2]]| -> Vec<[f64; 2]> {
-        let mut pts = Vec::with_capacity(ring.len() * 2 + 1);
-        let mut min_x = f64::INFINITY;
-        let mut max_x = f64::NEG_INFINITY;
-        let mut min_y = f64::INFINITY;
-        let mut max_y = f64::NEG_INFINITY;
-        for (i, &a) in ring.iter().enumerate() {
-            let b = ring[(i + 1) % ring.len()];
-            pts.push(a);
-            pts.push([(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5]);
-            min_x = min_x.min(a[0]);
-            max_x = max_x.max(a[0]);
-            min_y = min_y.min(a[1]);
-            max_y = max_y.max(a[1]);
-        }
-        if ring.len() >= 3 {
-            let center = [(min_x + max_x) * 0.5, (min_y + max_y) * 0.5];
-            if point_in_polygon(center, ring) {
-                pts.push(center);
-            }
+    let perimeter = |ring: &[[f64; 2]]| {
+        let mut pts = Vec::with_capacity(ring.len() * 2);
+        for (&a, &b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+            pts.extend([a, [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5]]);
         }
         pts
     };
@@ -993,16 +1105,40 @@ pub fn check_surface_3d_cuts(
         let mut air = false;
         if let Some(cfg) = v_carve.filter(|c| c.enabled) {
             let cut_z = -cfg.flat_depth_mm;
-            air = piece.v_carve_contours.iter().any(|ring| {
-                sample_ring_pts(ring).into_iter().any(|pt| {
-                    approx_surface_z(&piece.surface_triangles, pt)
-                        .is_some_and(|z| cut_z > z - 0.05)
+            let contours = &piece.v_carve_contours;
+            let above_mesh = |pt| {
+                approx_surface_z(&piece.surface_triangles, pt).is_some_and(|z| cut_z > z - 0.05)
+            };
+            // Bound the grid work even for dense meshes and many letters.
+            let cost = piece.surface_triangles.len() + contours.iter().map(Vec::len).sum::<usize>();
+            let max_steps = ((12_000_000.0 / cost as f64 / contours.len().max(1) as f64).sqrt()
+                as usize)
+                .clamp(2, 128);
+            air = contours.iter().any(|ring| {
+                if ring.len() < 3 {
+                    return false;
+                }
+                if perimeter(ring).into_iter().any(above_mesh) {
+                    return true;
+                }
+                let (lo, hi) = bbox_2d(ring);
+                let steps =
+                    |axis: usize| ((hi[axis] - lo[axis]).ceil() as usize).clamp(2, max_steps);
+                let (nx, ny) = (steps(0), steps(1));
+                (1..ny).any(|j| {
+                    (1..nx).any(|i| {
+                        let pt = [
+                            lo[0] + (hi[0] - lo[0]) * i as f64 / nx as f64,
+                            lo[1] + (hi[1] - lo[1]) * j as f64 / ny as f64,
+                        ];
+                        parity_contains(pt, contours) && above_mesh(pt)
+                    })
                 })
             });
         }
         if !air {
             if let Some(depth) = chamfer_depth {
-                air = sample_ring_pts(&piece.outline).into_iter().any(|pt| {
+                air = perimeter(&piece.outline).into_iter().any(|pt| {
                     approx_surface_z(&piece.surface_triangles, pt)
                         .is_some_and(|z| -depth > z - 0.05)
                 });
@@ -1016,6 +1152,7 @@ pub fn check_surface_3d_cuts(
                     "Ukiran V / chamfer pada '{}' berada di atas atau terlalu dangkal terhadap relief 3D yang sudah dipapas. Sesuaikan kedalaman agar pisau benar-benar memotong permukaan.",
                     piece.name
                 ),
+                part_id: Some(piece.part_id.clone()),
             });
         }
     }
@@ -1204,8 +1341,16 @@ mod tests {
             [100.0, 200.0],
         ]);
         p.surface_triangles = vec![
-            [[100.0, 100.0, -4.0], [200.0, 100.0, -4.0], [200.0, 200.0, -4.0]],
-            [[100.0, 100.0, -4.0], [200.0, 200.0, -4.0], [100.0, 200.0, -4.0]],
+            [
+                [100.0, 100.0, -4.0],
+                [200.0, 100.0, -4.0],
+                [200.0, 200.0, -4.0],
+            ],
+            [
+                [100.0, 100.0, -4.0],
+                [200.0, 200.0, -4.0],
+                [100.0, 200.0, -4.0],
+            ],
         ];
         let sh = test_sheet(vec![p]);
         let surface = Surface3dConfig {
@@ -1232,9 +1377,11 @@ mod tests {
             "mdf",
             &mut checks,
         );
-        assert!(checks.iter().any(|c| {
-            c.code == "air_cut_below_surface_3d" && c.level == "warning"
-        }));
+        assert!(
+            checks
+                .iter()
+                .any(|c| { c.code == "air_cut_below_surface_3d" && c.level == "warning" })
+        );
 
         checks.clear();
         let deep = VCarveConfig {
@@ -1559,6 +1706,93 @@ mod tests {
     }
 
     #[test]
+    fn chamfer_severs_tabs_for_on_and_inside_cut_sides() {
+        let mut tools = default_tools();
+        tools
+            .iter_mut()
+            .find(|t| t.id == "vbit_90_12")
+            .unwrap()
+            .flute_length_mm = 12.0;
+        let cfg = ChamferConfig {
+            enabled: true,
+            tool_id: "vbit_90_12".into(),
+            width_mm: 3.5,
+        };
+        for cut_side in ["on", "inside"] {
+            let mut thin = part();
+            thin.thickness_mm = 6.0;
+            let sh = test_sheet(vec![thin]);
+            let mut ops = Ops25dConfig::default();
+            ops.tab_count = 4;
+            ops.tab_height_mm = 2.5;
+            ops.profile_cut_side = cut_side.into();
+            let mut safety = Vec::new();
+            let passes = generate_chamfer_checked_with_ops(
+                &sh,
+                "top",
+                &tools,
+                "mdf",
+                &cfg,
+                &ops,
+                true,
+                &mut safety,
+            );
+            assert!(passes.is_empty(), "cut_side={cut_side} exported a chamfer");
+            assert!(
+                safety.iter().any(|c| c.code == "chamfer_severs_tabs"),
+                "cut_side={cut_side}: {safety:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn double_sided_top_chamfer_cannot_sever_opposite_bottom_tabs() {
+        let mut tools = default_tools();
+        tools
+            .iter_mut()
+            .find(|t| t.id == "vbit_90_12")
+            .unwrap()
+            .flute_length_mm = 12.0;
+        let cfg = ChamferConfig {
+            enabled: true,
+            tool_id: "vbit_90_12".into(),
+            width_mm: 3.5,
+        };
+        let mut top = part();
+        top.thickness_mm = 6.0;
+        let mut bottom = part();
+        bottom.part_id = "p2".into();
+        bottom.name = "p2".into();
+        bottom.side = "bottom".into();
+        bottom.thickness_mm = 6.0;
+        let sh = test_sheet(vec![top, bottom]);
+        let mut ops = Ops25dConfig::default();
+        ops.tab_count = 4;
+        ops.tab_height_mm = 2.5;
+        ops.profile_cut_side = "outside".into();
+        let mut safety = Vec::new();
+        // Double-sided top face: no profile cuts on this face, but bottom tabs exist.
+        let passes = generate_chamfer_checked_with_ops(
+            &sh,
+            "top",
+            &tools,
+            "mdf",
+            &cfg,
+            &ops,
+            false,
+            &mut safety,
+        );
+        assert!(
+            passes.is_empty(),
+            "top chamfer was exported over bottom tabs"
+        );
+        assert!(
+            safety.iter().any(|c| c.code == "chamfer_severs_tabs"),
+            "expected chamfer_severs_tabs, got: {safety:?}"
+        );
+    }
+
+    #[test]
     fn surface_3d_center_pit_warns_for_shallower_vcarve_contour() {
         let mut p = part();
         p.width_mm = 100.0;
@@ -1599,5 +1833,254 @@ mod tests {
             checks.iter().any(|c| c.code == "air_cut_below_surface_3d"),
             "center 3D pit under flat v-carve rectangle must warn: {checks:?}"
         );
+    }
+
+    #[test]
+    fn double_sided_18mm_top_chamfer_checks_the_remaining_tab_skin() {
+        let sh = test_sheet(vec![part()]);
+        let cfg = ChamferConfig {
+            enabled: true,
+            tool_id: "vbit_90_12".into(),
+            width_mm: 3.74,
+        };
+        let mut ops = Ops25dConfig {
+            tab_count: 4,
+            tab_height_mm: 2.5,
+            ..Default::default()
+        };
+        for (same_face, tabs, blocked) in [(false, 4, true), (true, 4, false), (false, 0, false)] {
+            ops.part_tab_counts.insert("p1".into(), tabs);
+            let mut checks = Vec::new();
+            let passes = generate_chamfer_checked_with_ops(
+                &sh,
+                "top",
+                &default_tools(),
+                "mdf",
+                &cfg,
+                &ops,
+                same_face,
+                &mut checks,
+            );
+            assert_eq!(
+                checks.iter().any(|c| c.code == "chamfer_severs_tabs"),
+                blocked,
+                "{checks:?}"
+            );
+            assert_eq!(passes.is_empty(), blocked);
+        }
+    }
+
+    #[test]
+    fn narrow_chamfer_warns_on_collapsed_face() {
+        let mut p = part();
+        p.outline = vec![[10., 10.], [13., 10.], [13., 80.], [10., 80.]];
+        let cfg = ChamferConfig {
+            enabled: true,
+            tool_id: "vbit_90_12".into(),
+            width_mm: 2.,
+        };
+        let mut checks = Vec::new();
+        generate_chamfer_checked(
+            &test_sheet(vec![p]),
+            "top",
+            &default_tools(),
+            "mdf",
+            &cfg,
+            5.,
+            &mut checks,
+        );
+        assert!(
+            checks
+                .iter()
+                .any(|c| c.code == "chamfer_exceeds_part_width" && c.level == "warning")
+        );
+    }
+
+    #[test]
+    fn acute_bit_signage_respects_cusp_and_segment_limits() {
+        let mut p = part();
+        for i in 0..10 {
+            let x = 20. + 50. * i as f64;
+            p.v_carve_contours
+                .push(vec![[x, 20.], [x + 30., 20.], [x + 30., 160.], [x, 160.]]);
+        }
+        let cfg = VCarveConfig {
+            enabled: true,
+            tool_id: "vbit_90_12".into(),
+            flat_depth_mm: 1.,
+        };
+        let mut tools = default_tools();
+        for angle in [15_f64, 30.] {
+            tools
+                .iter_mut()
+                .find(|t| t.id == cfg.tool_id)
+                .unwrap()
+                .v_angle_deg = angle;
+            let mut checks = Vec::new();
+            let mut passes = generate_vcarve_checked(
+                &test_sheet(vec![p.clone()]),
+                "top",
+                &tools,
+                "mdf",
+                &cfg,
+                5.,
+                &mut checks,
+            );
+            assert_eq!(passes.len(), 1, "{checks:?}");
+            assert!(
+                crate::post_processor::prepare_toolpaths(&mut passes, &tools, "mdf", 5.).is_empty()
+            );
+            let segs = &passes[0].segments;
+            assert!(segs.len() < 200_000, "{}", segs.len());
+            let mut ys: Vec<_> = segs
+                .iter()
+                .filter(|s| s.move_kind == "cut" && s.from[1] == s.to[1])
+                .map(|s| s.from[1])
+                .collect();
+            ys.sort_by(f64::total_cmp);
+            assert!(ys.len() > 10000);
+            assert!(
+                ys.windows(2)
+                    .all(|w| (w[1] - w[0]) * 0.5 / (angle.to_radians() * 0.5).tan() <= 0.080001)
+            );
+        }
+    }
+
+    #[test]
+    fn vcarve_work_budget_is_not_unreachable_geometry() {
+        let mut p = part();
+        p.v_carve_contours
+            .push(vec![[0., 0.], [10., 0.], [10., 20000.], [0., 20000.]]);
+        let cfg = VCarveConfig {
+            enabled: true,
+            tool_id: "vbit_90_12".into(),
+            flat_depth_mm: 1.,
+        };
+        let mut checks = Vec::new();
+        assert!(
+            generate_vcarve_checked(
+                &test_sheet(vec![p]),
+                "top",
+                &default_tools(),
+                "mdf",
+                &cfg,
+                5.,
+                &mut checks
+            )
+            .is_empty()
+        );
+        assert_eq!(checks[0].code, "vcarve_geometry_too_large");
+    }
+
+    #[test]
+    fn surface_probes_follow_perimeter_and_filled_letter_only() {
+        let mut p = part();
+        p.outline = vec![[0., 0.], [100., 0.], [100., 100.], [0., 100.]];
+        p.v_carve_contours = vec![p.outline.clone()];
+        p.surface_triangles = vec![
+            [[18., 18., -6.], [26., 18., -6.], [18., 26., -6.]],
+            [[40., 40., -6.], [70., 40., -6.], [40., 70., -6.]],
+        ];
+        let surface = Surface3dConfig {
+            enabled: true,
+            roughing_tool_id: "endmill_6".into(),
+            finishing_tool_id: "ball_6".into(),
+            stock_to_leave_mm: 0.8,
+            finishing_stepover_pct: 15.,
+            raster_angle_deg: 0.,
+        };
+        let vc = VCarveConfig {
+            enabled: true,
+            tool_id: "vbit_90_12".into(),
+            flat_depth_mm: 1.,
+        };
+        let ch = ChamferConfig {
+            enabled: true,
+            tool_id: vc.tool_id.clone(),
+            width_mm: 1.,
+        };
+        let mut checks = Vec::new();
+        check_surface_3d_cuts(
+            &test_sheet(vec![p.clone()]),
+            "top",
+            Some(&surface),
+            None,
+            Some(&ch),
+            &default_tools(),
+            "mdf",
+            &mut checks,
+        );
+        assert!(checks.is_empty());
+        p.surface_triangles.pop();
+        check_surface_3d_cuts(
+            &test_sheet(vec![p.clone()]),
+            "top",
+            Some(&surface),
+            Some(&vc),
+            None,
+            &default_tools(),
+            "mdf",
+            &mut checks,
+        );
+        assert_eq!(checks[0].code, "air_cut_below_surface_3d");
+        p.surface_triangles
+            .push([[18., 18., 0.], [26., 18., 0.], [18., 26., 0.]]);
+        assert_eq!(approx_surface_z(&p.surface_triangles, [20., 20.]), Some(0.));
+    }
+
+    #[test]
+    fn o_flute_can_bore_a_wider_registration_pin_helically() {
+        let mut cutter = default_tools()
+            .into_iter()
+            .find(|t| t.id == "endmill_6")
+            .unwrap();
+        cutter.tool_type = "o_flute".into();
+        cutter.flute_length_mm = 25.;
+        let (pins, pass) = build_registration_pins(
+            &test_sheet(vec![part()]),
+            &pin_cfg("x", 8.),
+            &[cutter],
+            "mdf",
+            5.,
+        )
+        .unwrap();
+        assert!(!pass.segments.is_empty());
+        assert!(pins.iter().all(|pin| pin.depth_mm == 20.));
+    }
+
+    #[test]
+    fn chamfer_rejects_excessive_segment_budget_before_allocating() {
+        let mut tools = default_tools();
+        tools
+            .iter_mut()
+            .find(|t| t.id == "vbit_90_12")
+            .unwrap()
+            .pass_depth_mm = 0.0001;
+        let cfg = ChamferConfig {
+            enabled: true,
+            tool_id: "vbit_90_12".into(),
+            width_mm: 1.5,
+        };
+        let mut checks = Vec::new();
+        let passes = generate_chamfer_checked(
+            &test_sheet(vec![part()]),
+            "top",
+            &tools,
+            "mdf",
+            &cfg,
+            5.0,
+            &mut checks,
+        );
+        assert!(passes.is_empty());
+        assert!(checks.iter().any(|c| c.code == "job_too_large"));
+    }
+
+    #[test]
+    fn pin_drill_8mm_cone_tip_cannot_peck_within_spoilboard_limit() {
+        let d8 = vec![tools_with_drill_6()[7].clone()]; // drill_8 only (tip_h ~ 2.403 > 2.0)
+        let err =
+            build_registration_pins(&test_sheet(vec![part()]), &pin_cfg("x", 8.0), &d8, "mdf", 5.0)
+                .unwrap_err();
+        assert_eq!(err.code, "pin_tool_unavailable");
     }
 }

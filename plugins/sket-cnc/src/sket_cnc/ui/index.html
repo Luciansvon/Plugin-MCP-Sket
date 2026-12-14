@@ -204,10 +204,10 @@
               <summary>Ukuran lembaran papan standar (opsional, bawaan 1220 × 2440 mm)</summary>
               <div class="form-grid compact">
                 <label for="beg-sheet-w">Lebar lembaran (mm)
-                  <input id="beg-sheet-w" class="num" type="number" min="50" step="10" value="1220">
+                  <input id="beg-sheet-w" class="num" type="number" min="50" max="10000" step="10" value="1220">
                 </label>
                 <label for="beg-sheet-h">Panjang lembaran (mm)
-                  <input id="beg-sheet-h" class="num" type="number" min="50" step="10" value="2440">
+                  <input id="beg-sheet-h" class="num" type="number" min="50" max="10000" step="10" value="2440">
                 </label>
               </div>
             </details>
@@ -320,16 +320,16 @@
           </div>
           <div class="form-grid">
             <label for="sheet-w">Lebar lembaran (mm)
-              <input id="sheet-w" class="num" type="number" min="50" step="10" value="1220">
+              <input id="sheet-w" class="num" type="number" min="50" max="10000" step="10" value="1220">
             </label>
             <label for="sheet-h">Panjang lembaran (mm)
-              <input id="sheet-h" class="num" type="number" min="50" step="10" value="2440">
+              <input id="sheet-h" class="num" type="number" min="50" max="10000" step="10" value="2440">
             </label>
             <label for="sheet-gap">Celah antar keping (mm)
-              <input id="sheet-gap" class="num" type="number" min="0" step="0.5" value="8">
+              <input id="sheet-gap" class="num" type="number" min="0" max="100" step="0.5" value="8">
             </label>
             <label for="sheet-margin">Margin pinggir papan (mm)
-              <input id="sheet-margin" class="num" type="number" min="0" step="1" value="10">
+              <input id="sheet-margin" class="num" type="number" min="0" max="500" step="1" value="10">
             </label>
             <label for="relief-mode">Coakan sudut dalam
               <select id="relief-mode">
@@ -339,7 +339,7 @@
               </select>
             </label>
             <label for="relief-dia">Diameter pisau coakan (mm)
-              <input id="relief-dia" class="num" type="number" min="1" step="0.5" value="6">
+              <input id="relief-dia" class="num" type="number" min="1" max="100" step="0.5" value="6">
             </label>
           </div>
           <div id="nest-summary" class="summary-strip num" hidden></div>
@@ -434,6 +434,7 @@
               <label for="tool-type">Jenis mata pisau
                 <select id="tool-type">
                   <option value="end_mill">Pisau Rata (Up-cut)</option>
+                  <option value="o_flute">O-Flute (Akrilik / Plastik)</option>
                   <option value="compression">Compression (HPL/Plywood)</option>
                   <option value="down_cut">Down-cut (Dado/Alur)</option>
                   <option value="drill">Mata Bor (Dowel/Pin)</option>
@@ -447,13 +448,13 @@
                 </select>
               </label>
               <label for="tool-dia">Diameter potong Ø (mm)
-                <input id="tool-dia" class="num" type="number" min="0.5" step="0.1" value="4" required>
+                <input id="tool-dia" class="num" type="number" min="0.5" max="100" step="any" value="4" required>
               </label>
               <label for="tool-shank">Diameter gagang / shank (mm)
-                <input id="tool-shank" class="num" type="number" min="2" step="0.5" value="6" required>
+                <input id="tool-shank" class="num" type="number" min="2" max="100" step="any" value="6" required>
               </label>
               <label for="tool-flute">Panjang pisau / flute (mm)
-                <input id="tool-flute" class="num" type="number" min="1" step="any" value="22" required>
+                <input id="tool-flute" class="num" type="number" min="1" max="200" step="any" value="22" required>
               </label>
               <label for="tool-cut-dir">Arah spiral potong
                 <select id="tool-cut-dir">
@@ -464,25 +465,25 @@
                 </select>
               </label>
               <label for="tool-vangle">Sudut ujung V / Bor (derajat)
-                <input id="tool-vangle" class="num" type="number" min="0" max="180" step="1" value="0">
+                <input id="tool-vangle" class="num" type="number" min="0" max="180" step="any" value="0">
               </label>
               <label for="tool-tip-radius">Radius ujung R (mm)
-                <input id="tool-tip-radius" class="num" type="number" min="0" step="0.5" value="0">
+                <input id="tool-tip-radius" class="num" type="number" min="0" max="50" step="any" value="0">
               </label>
               <label for="tool-pass">Kikisan per lapis (mm)
-                <input id="tool-pass" class="num" type="number" min="0.2" step="0.1" value="2.5" required>
+                <input id="tool-pass" class="num" type="number" min="0.2" max="100" step="any" value="2.5" required>
               </label>
               <label for="tool-stepover">Jarak geser lintasan (%)
-                <input id="tool-stepover" class="num" type="number" min="5" max="100" step="1" value="40" required>
+                <input id="tool-stepover" class="num" type="number" min="5" max="100" step="any" value="40" required>
               </label>
               <label for="tool-feed">Kecepatan gerak (mm/menit)
-                <input id="tool-feed" class="num" type="number" min="50" step="50" value="1100" required>
+                <input id="tool-feed" class="num" type="number" min="50" max="10000" step="1" value="1100" required>
               </label>
               <label for="tool-plunge">Kecepatan turun (mm/menit)
-                <input id="tool-plunge" class="num" type="number" min="50" step="25" value="350" required>
+                <input id="tool-plunge" class="num" type="number" min="50" max="3000" step="1" value="350" required>
               </label>
               <label for="tool-rpm">Putaran motor (RPM)
-                <input id="tool-rpm" class="num" type="number" min="1000" max="30000" step="500" value="15000" required>
+                <input id="tool-rpm" class="num" type="number" min="1000" max="30000" step="1" value="15000" required>
               </label>
               <div class="full-row">
                 <button type="submit" class="primary">Terapkan ke daftar</button>
@@ -530,22 +531,22 @@
             </select>
           </label>
           <label for="ops-peck-step">Langkah bor bertahap (mm)
-            <input id="ops-peck-step" class="num" type="number" min="0.5" step="0.5" value="3">
+            <input id="ops-peck-step" class="num" type="number" min="0.5" max="100" step="0.5" value="3">
           </label>
           <label for="ops-tab-count">Jumlah jembatan penahan
             <input id="ops-tab-count" class="num" type="number" min="0" max="12" step="1" value="4">
           </label>
           <label for="ops-tab-width">Lebar jembatan penahan (mm)
-            <input id="ops-tab-width" class="num" type="number" min="2" step="1" value="10">
+            <input id="ops-tab-width" class="num" type="number" min="2" max="200" step="1" value="10">
           </label>
           <label for="ops-tab-height">Tinggi jembatan penahan (mm)
-            <input id="ops-tab-height" class="num" type="number" min="0.5" step="0.5" value="2.5">
+            <input id="ops-tab-height" class="num" type="number" min="0.5" max="100" step="0.5" value="2.5">
           </label>
           <label for="ops-ramp-len">Panjang masuk landai (mm)
-            <input id="ops-ramp-len" class="num" type="number" min="0" step="1" value="12">
+            <input id="ops-ramp-len" class="num" type="number" min="0" max="500" step="1" value="12">
           </label>
           <label for="ops-safe-z">Tinggi angkat aman Z (mm)
-            <input id="ops-safe-z" class="num" type="number" min="2" step="1" value="5">
+            <input id="ops-safe-z" class="num" type="number" min="2" max="200" step="1" value="5">
           </label>
           <label for="ops-overcut">Kelebihan potong tembus (mm)
             <input id="ops-overcut" class="num" type="number" min="0" max="1" step="0.1" value="0.3">
@@ -580,13 +581,13 @@
                 <select id="vcarve-tool-id"></select>
               </label>
               <label for="vcarve-flat-depth">Kedalaman rata maksimal (mm)
-                <input id="vcarve-flat-depth" class="num" type="number" min="0.5" step="0.5" value="4">
+                <input id="vcarve-flat-depth" class="num" type="number" min="0.5" max="100" step="0.5" value="4">
               </label>
             </div>
             <label class="check-row"><input id="chamfer-enabled" type="checkbox"> Tambahkan talang tepi miring</label>
             <div class="form-grid">
               <label for="chamfer-width">Lebar talang tepi (mm)
-                <input id="chamfer-width" class="num" type="number" min="0.5" step="0.5" value="2">
+                <input id="chamfer-width" class="num" type="number" min="0.5" max="50" step="0.5" value="2">
               </label>
             </div>
           </fieldset>
@@ -601,10 +602,10 @@
                 </select>
               </label>
               <label for="ds-pin-dia">Diameter pasak posisi (mm)
-                <input id="ds-pin-dia" class="num" type="number" min="2" step="0.5" value="6">
+                <input id="ds-pin-dia" class="num" type="number" min="2" max="50" step="0.5" value="6">
               </label>
               <label for="ds-pin-depth">Kedalaman minimum pasak (mm)
-                <input id="ds-pin-depth" class="num" type="number" min="2" step="1" value="2">
+                <input id="ds-pin-depth" class="num" type="number" min="2" max="100" step="1" value="2">
               </label>
             </div>
           </fieldset>
@@ -629,7 +630,7 @@
                 <select id="s3d-finish-tool"></select>
               </label>
               <label for="s3d-stock-leave">Sisa bahan untuk perapian (mm)
-                <input id="s3d-stock-leave" class="num" type="number" min="0.1" step="0.1" value="0.8">
+                <input id="s3d-stock-leave" class="num" type="number" min="0.1" max="20" step="0.1" value="0.8">
               </label>
               <label for="s3d-stepover">Jarak geser perapian akhir (%)
                 <input id="s3d-stepover" class="num" type="number" min="5" max="50" step="1" value="15">

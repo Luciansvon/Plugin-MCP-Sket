@@ -97,8 +97,9 @@ module BimaPlugin_sket_cnc
         return response['result'] if response['state'] == 'succeeded' && response['result'].is_a?(Hash)
 
         err = response['error']
-        if response['state'] == 'failed' && err.is_a?(Hash)
-          raise Error.new(err['code'].to_s, err['message'].to_s)
+        if response['state'] == 'failed' && err.is_a?(Hash) &&
+           err['code'].is_a?(String) && !err['code'].empty? && err['message'].is_a?(String)
+          raise Error.new(err['code'], err['message'])
         end
       end
       raise Error.new('invalid_response', 'Respons dari proses Rust tidak cocok.')
@@ -250,6 +251,9 @@ module BimaPlugin_sket_cnc
         raise Error.new('response_too_large', 'Respons penghitungan melebihi batas backend.')
       end
 
+      raw.force_encoding(Encoding::UTF_8)
+      raise Error.new('invalid_response', 'Respons dari proses Rust bukan UTF-8 yang valid.') unless raw.valid_encoding?
+
       raw
     end
 
@@ -317,7 +321,7 @@ module BimaPlugin_sket_cnc
         end
         error = response['error']
         if response['state'] == 'failed' && error.is_a?(Hash) &&
-           error['code'].is_a?(String) && error['message'].is_a?(String)
+           error['code'].is_a?(String) && !error['code'].empty? && error['message'].is_a?(String)
           failed!(error['code'], error['message'])
           return
         end
@@ -345,15 +349,20 @@ module BimaPlugin_sket_cnc
       directories = directory ? [directory] : @cleanup_attempts.keys
       directories.each do |candidate|
         attempts = @cleanup_attempts[candidate] || 0
-        next if attempts >= CLEANUP_ATTEMPTS
+        if attempts >= CLEANUP_ATTEMPTS
+          @cleanup_attempts.delete(candidate)
+          next
+        end
 
         if cleanup(candidate)
+          @cleanup_attempts.delete(candidate)
+        elsif attempts + 1 >= CLEANUP_ATTEMPTS
           @cleanup_attempts.delete(candidate)
         else
           @cleanup_attempts[candidate] = attempts + 1
         end
       end
-      stop_timer unless @cleanup_attempts.any? { |_path, attempts| attempts < CLEANUP_ATTEMPTS }
+      stop_timer if @cleanup_attempts.empty?
     end
 
     def ensure_timer
@@ -389,10 +398,13 @@ module BimaPlugin_sket_cnc
 
     def cleanup(directory)
       return unless directory
+      return false if File.symlink?(directory)
 
       names = JOB_FILES.dup
       begin
-        names.concat(Dir.children(directory).grep(/\Aresponse\.json\.[a-f0-9-]+\.tmp(?:\.\d+-\d+\.tmp)?\z/i))
+        names.concat(Dir.children(directory).grep(/\Aresponse\.json\.[a-f0-9]+\.tmp(?:\.\d+-\d+\.tmp)?\z/i))
+      rescue Errno::ENOENT
+        return true
       rescue SystemCallError
         return false
       end

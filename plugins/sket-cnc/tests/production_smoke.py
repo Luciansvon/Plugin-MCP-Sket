@@ -65,6 +65,9 @@ def check_motion(entry, toolpaths):
     position = {}
     for raw in entry["content"].splitlines():
         words = re.sub(r"^N\d+ ", "", raw).split()
+        if "M6" in words or words[0] == "M0":
+            position.clear()
+            continue
         if words[0] not in ("G0","G1"):
             continue
         motion = {w[0]:float(w[1:]) for w in words[1:]}

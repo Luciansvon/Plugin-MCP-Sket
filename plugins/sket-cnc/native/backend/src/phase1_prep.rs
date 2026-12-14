@@ -84,11 +84,15 @@ fn param_on_segment(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
 // removes part of its floor. Intersect the relieved outline with the relieved
 // floor using even-odd clipping so an L-shaped (concave) floor is handled as
 // well as a rectangle. Never add material outside that floor.
-fn clip_open_floor(outline: &[[f64; 2]], floor: &[[f64; 2]]) -> Vec<[f64; 2]> {
+fn clip_open_floor(outline: &[[f64; 2]], floor: &[[f64; 2]]) -> Result<Vec<[f64; 2]>, JobError> {
+    let invalid = || JobError {
+        code: "invalid_geometry",
+        message: "Relief membelah atau meruntuhkan lantai kantong terbuka.",
+    };
     let a = ensure_ccw(outline);
     let b = ensure_ccw(floor);
     if a.len() < 3 || b.len() < 3 {
-        return Vec::new();
+        return Err(invalid());
     }
     let mut cuts_a: Vec<Vec<f64>> = vec![Vec::new(); a.len()];
     let mut cuts_b: Vec<Vec<f64>> = vec![Vec::new(); b.len()];
@@ -122,7 +126,10 @@ fn clip_open_floor(outline: &[[f64; 2]], floor: &[[f64; 2]]) -> Vec<[f64; 2]> {
         }
     }
     let mut pieces: Vec<[[f64; 2]; 2]> = Vec::new();
-    let collect = |poly: &[[f64; 2]], cuts: &[Vec<f64>], other: &[[f64; 2]], pieces: &mut Vec<[[f64; 2]; 2]>| {
+    let collect = |poly: &[[f64; 2]],
+                   cuts: &[Vec<f64>],
+                   other: &[[f64; 2]],
+                   pieces: &mut Vec<[[f64; 2]; 2]>| {
         for i in 0..poly.len() {
             let (p, q) = (poly[i], poly[(i + 1) % poly.len()]);
             let mut ts = vec![0.0, 1.0];
@@ -140,11 +147,10 @@ fn clip_open_floor(outline: &[[f64; 2]], floor: &[[f64; 2]]) -> Vec<[f64; 2]> {
                 if !point_in_or_on(mid, other) {
                     continue;
                 }
-                if pieces
-                    .iter()
-                    .any(|&[s, e]| (dist(s, a0) <= 1e-7 && dist(e, a1) <= 1e-7)
-                        || (dist(s, a1) <= 1e-7 && dist(e, a0) <= 1e-7))
-                {
+                if pieces.iter().any(|&[s, e]| {
+                    (dist(s, a0) <= 1e-7 && dist(e, a1) <= 1e-7)
+                        || (dist(s, a1) <= 1e-7 && dist(e, a0) <= 1e-7)
+                }) {
                     continue;
                 }
                 pieces.push([a0, a1]);
@@ -175,13 +181,17 @@ fn clip_open_floor(outline: &[[f64; 2]], floor: &[[f64; 2]]) -> Vec<[f64; 2]> {
                 && signed_area(&cleaned).abs() > 1e-6
             {
                 rings.push(cleaned);
+            } else {
+                return Err(invalid());
             }
+        } else {
+            return Err(invalid());
         }
     }
-    rings
-        .into_iter()
-        .max_by(|x, y| signed_area(x).total_cmp(&signed_area(y)))
-        .unwrap_or_default()
+    if rings.len() != 1 {
+        return Err(invalid());
+    }
+    rings.pop().ok_or_else(invalid)
 }
 
 fn relieve_corners(
@@ -240,16 +250,18 @@ fn relieve_corners(
         let sign = if is_internal_cutout { 1.0 } else { -1.0 };
         let n1 = [-u1[1] * sign, u1[0] * sign];
         let n2 = [-u2[1] * sign, u2[0] * sign];
+        let radius = r + 0.05;
         let shift = if mode == "dogbone" {
             let bis = [n1[0] + n2[0], n1[1] + n2[1]];
             let scale = 0.98 * r / bis[0].hypot(bis[1]);
             [bis[0] * scale, bis[1] * scale]
         } else {
             let n = if l1 >= l2 { n2 } else { n1 };
-            [n[0] * 0.8 * r, n[1] * 0.8 * r]
+            // Tangency to the outer wall gives a semicircle at a square notch.
+            let offset = if is_internal_cutout { 0.8 * r } else { radius };
+            [n[0] * offset, n[1] * offset]
         };
         let center = [curr[0] + shift[0], curr[1] + shift[1]];
-        let radius = r + 0.05;
         // Select the farther intersection on each adjacent edge, then follow
         // the exposed part of the circle between them in boundary order.
         let intersect_edge = |dir: [f64; 2]| {
@@ -295,6 +307,62 @@ struct NormalizedInstance {
     v_carve_contours: Vec<Vec<[f64; 2]>>,
     surface_triangles: Vec<[[f64; 3]; 3]>,
     reliefs_added: usize,
+}
+
+fn features_overlap(
+    holes: &[Vec<[f64; 2]>],
+    pockets: &[PocketFeature],
+    drills: &[DrillFeature],
+    thickness: f64,
+) -> bool {
+    let features: Vec<_> = holes
+        .iter()
+        .map(|ring| (ring, "", thickness))
+        .chain(
+            pockets
+                .iter()
+                .map(|pk| (&pk.points, pk.side.as_str(), pk.depth_mm)),
+        )
+        .collect();
+    for (i, &(ring, side, depth)) in features.iter().enumerate() {
+        if ring.len() < 3 {
+            return true;
+        }
+        let shares_depth = |other_side: &str, other_depth: f64| {
+            side == other_side || depth + other_depth >= thickness - 1e-6
+        };
+        let edges = || ring.iter().zip(ring.iter().cycle().skip(1));
+        for d in drills.iter().filter(|d| shares_depth(&d.side, d.depth_mm)) {
+            if point_in_or_on(d.center, ring)
+                || edges().any(|(&a, &b)| {
+                    let t = param_on_segment(d.center, a, b);
+                    dist(
+                        d.center,
+                        [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])],
+                    ) <= d.diameter_mm * 0.5
+                })
+            {
+                return true;
+            }
+        }
+        for &(other, other_side, other_depth) in &features[..i] {
+            if !shares_depth(other_side, other_depth) {
+                continue;
+            }
+            if point_in_or_on(ring[0], other)
+                || point_in_or_on(other[0], ring)
+                || edges().any(|(&a, &b)| {
+                    other
+                        .iter()
+                        .zip(other.iter().cycle().skip(1))
+                        .any(|(&u, &v)| crate::geom2d::segments_intersect(a, b, u, v))
+                })
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn shift_instance_to_origin(
@@ -373,23 +441,23 @@ fn shift_instance_to_origin(
             );
             let mut rel = translate_poly(&raw, final_dx, final_dy);
             if relief.mode != "none"
-                && add == 0
-                && (3..=32).contains(&rel.len())
-                && pk.points.iter().all(|&v| on_boundary(v, &part.outline))
+                && ((matches!(pk.kind.as_str(), "open" | "rabbet" | "slot")
+                    && pk.points.iter().any(|&v| on_boundary(v, &part.outline)))
+                    || (add == 0 && pk.points.iter().all(|&v| on_boundary(v, &part.outline))))
                 && crate::validation::ring_inside(&part.outline, &pk.points)
                 && !crate::validation::ring_inside(&final_outline, &rel)
             {
-                rel = clip_open_floor(&final_outline, &rel);
+                rel = clip_open_floor(&final_outline, &rel)?;
             }
             reliefs_added += add;
-            PocketFeature {
+            Ok(PocketFeature {
                 points: rel,
                 depth_mm: pk.depth_mm,
                 side: pk.side.clone(),
                 kind: pk.kind.clone(),
-            }
+            })
         })
-        .collect();
+        .collect::<Result<_, JobError>>()?;
 
     let drills: Vec<DrillFeature> = part
         .drills
@@ -421,21 +489,19 @@ fn shift_instance_to_origin(
         .collect();
 
     if relief.mode != "none"
-        && (through_holes
-            .iter()
-            .chain(pockets.iter().map(|p| &p.points))
-            .any(|ring| {
+        && (features_overlap(&through_holes, &pockets, &drills, part.thickness_mm)
+            || through_holes.iter().any(|ring| {
+                !is_simple_polygon(ring)
+                    || !crate::validation::ring_strictly_inside(&final_outline, ring)
+            })
+            || pockets.iter().map(|p| &p.points).any(|ring| {
                 !is_simple_polygon(ring) || !crate::validation::ring_inside(&final_outline, ring)
             })
             || v_carve_contours.iter().any(|ring| {
                 !is_simple_polygon(ring) || !crate::validation::ring_inside(&final_outline, ring)
             })
             || drills.iter().any(|d| {
-                !crate::validation::contains_bore(
-                    &final_outline,
-                    d.center,
-                    d.diameter_mm * 0.5,
-                )
+                !crate::validation::contains_bore(&final_outline, d.center, d.diameter_mm * 0.5)
             }))
     {
         return Err(JobError {
@@ -709,12 +775,33 @@ fn align_to_fit(part: &PartSpec, w: f64, h: f64) -> Option<PartSpec> {
     }
     let mut best = None;
     let mut area = f64::INFINITY;
-    for (a, b) in part.outline.iter().zip(part.outline.iter().cycle().skip(1)) {
+    // Monotone chain includes supporting edges across concavities.
+    let mut points = part.outline.clone();
+    points.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    points.dedup();
+    let mut hull: Vec<[f64; 2]> = Vec::new();
+    for _ in 0..2 {
+        let base = hull.len();
+        for &p in &points {
+            while hull.len() >= base + 2 {
+                let a = hull[hull.len() - 2];
+                let b = hull[hull.len() - 1];
+                if (b[0] - a[0]) * (p[1] - a[1]) > (b[1] - a[1]) * (p[0] - a[0]) {
+                    break;
+                }
+                hull.pop();
+            }
+            hull.push(p);
+        }
+        hull.pop();
+        points.reverse();
+    }
+    for (a, b) in hull.iter().zip(hull.iter().cycle().skip(1)) {
         let angle = (b[1] - a[1]).atan2(b[0] - a[0]);
         let (s, c) = angle.sin_cos();
         let mut low = [f64::INFINITY; 2];
         let mut high = [f64::NEG_INFINITY; 2];
-        for &[x, y] in &part.outline {
+        for &[x, y] in &hull {
             for (i, val) in [c * x + s * y, c * y - s * x].iter().enumerate() {
                 low[i] = low[i].min(*val);
                 high[i] = high[i].max(*val);
@@ -1024,7 +1111,7 @@ pub fn build_dxf(sheets: &[SheetPlacement]) -> String {
 /// caller explicitly supplies `x` or `y`; invalid axes deliberately do not
 /// transform the geometry and remain visible in the layer naming as bottom.
 pub fn build_dxf_with_flip(sheets: &[SheetPlacement], flip_axis: Option<&str>) -> String {
-    let axis = flip_axis.and_then(|s| match s.to_ascii_lowercase().as_str() {
+    let requested_axis = flip_axis.and_then(|s| match s.to_ascii_lowercase().as_str() {
         "x" => Some('x'),
         "y" => Some('y'),
         _ => None,
@@ -1036,7 +1123,9 @@ pub fn build_dxf_with_flip(sheets: &[SheetPlacement], flip_axis: Option<&str>) -
     }
     layers.insert("PART_LABEL".to_string());
 
+    let any_bottom_sheet = sheets.iter().any(crate::sheet_needs_flip);
     for sheet in sheets {
+        let axis = requested_axis.filter(|_| crate::sheet_should_flip(sheet, any_bottom_sheet));
         for piece in &sheet.pieces {
             let prefix_for =
                 |side: &str| format!("S{}_{}_", sheet.sheet_index + 1, side.to_ascii_uppercase());
@@ -1050,10 +1139,11 @@ pub fn build_dxf_with_flip(sheets: &[SheetPlacement], flip_axis: Option<&str>) -
                 prefix,
                 fmt_num(piece.thickness_mm)
             ));
+            let hole_side = if axis.is_some() { "top" } else { &piece.side };
             if !piece.through_holes.is_empty() {
                 layers.insert(format!(
                     "{}CUT_INSIDE_Z{}",
-                    prefix_for("top"),
+                    prefix_for(hole_side),
                     fmt_num(piece.thickness_mm)
                 ));
             }
@@ -1081,7 +1171,7 @@ pub fn build_dxf_with_flip(sheets: &[SheetPlacement], flip_axis: Option<&str>) -
     let mut out = String::with_capacity(8192);
     let _ = write!(
         out,
-        "0\r\nSECTION\r\n2\r\nHEADER\r\n9\r\n$ACADVER\r\n1\r\nAC1015\r\n9\r\n$INSUNITS\r\n70\r\n4\r\n0\r\nENDSEC\r\n"
+        "0\r\nSECTION\r\n2\r\nHEADER\r\n9\r\n$ACADVER\r\n1\r\nAC1015\r\n9\r\n$INSUNITS\r\n70\r\n4\r\n9\r\n$HANDSEED\r\n5\r\n@NEXT@\r\n0\r\nENDSEC\r\n"
     );
     let _ = write!(
         out,
@@ -1092,7 +1182,8 @@ pub fn build_dxf_with_flip(sheets: &[SheetPlacement], flip_axis: Option<&str>) -
         "0\r\nTABLE\r\n2\r\nLAYER\r\n5\r\n3\r\n330\r\n0\r\n100\r\nAcDbSymbolTable\r\n70\r\n{}\r\n",
         layers.len()
     );
-    let mut handle = 16usize;
+    // Fixed table/block/dictionary handles are below 0x20.
+    let mut handle = 0x20usize;
     for (idx, layer) in layers.iter().enumerate() {
         let color = if layer.contains("CUT_OUTSIDE") {
             1
@@ -1113,13 +1204,73 @@ pub fn build_dxf_with_flip(sheets: &[SheetPlacement], flip_axis: Option<&str>) -
             color
         );
     }
-    handle += layers.len() + 1;
-    let _ = write!(
-        out,
-        "0\r\nENDTAB\r\n0\r\nENDSEC\r\n0\r\nSECTION\r\n2\r\nENTITIES\r\n"
-    );
+    handle += layers.len();
+    out.push_str("0\r\nENDTAB\r\n");
+    for (name, owner, rows) in [
+        ("VPORT", "4", 1),
+        ("STYLE", "5", 1),
+        ("VIEW", "6", 0),
+        ("UCS", "7", 0),
+        ("APPID", "8", 1),
+        ("DIMSTYLE", "9", 1),
+        ("BLOCK_RECORD", "A", 2),
+    ] {
+        let _ = write!(
+            out,
+            "0\r\nTABLE\r\n2\r\n{name}\r\n5\r\n{owner}\r\n330\r\n0\r\n100\r\nAcDbSymbolTable\r\n70\r\n{rows}\r\n"
+        );
+        let record = |out: &mut String, id: &str, class: &str, key: &str| {
+            let code = if name == "DIMSTYLE" { 105 } else { 5 };
+            let _ = write!(
+                out,
+                "0\r\n{name}\r\n{code}\r\n{id}\r\n330\r\n{owner}\r\n100\r\nAcDbSymbolTableRecord\r\n100\r\nAcDb{class}TableRecord\r\n2\r\n{key}\r\n"
+            );
+        };
+        match name {
+            "VPORT" => {
+                record(&mut out, "B", "Viewport", "*Active");
+                out.push_str("70\r\n0\r\n10\r\n0\r\n20\r\n0\r\n11\r\n1\r\n21\r\n1\r\n16\r\n0\r\n26\r\n0\r\n36\r\n1\r\n40\r\n1000\r\n41\r\n1\r\n");
+            }
+            "STYLE" => {
+                record(&mut out, "C", "TextStyle", "STANDARD");
+                out.push_str("70\r\n0\r\n40\r\n0\r\n41\r\n1\r\n50\r\n0\r\n71\r\n0\r\n42\r\n2.5\r\n3\r\ntxt\r\n4\r\n\r\n");
+            }
+            "APPID" => {
+                record(&mut out, "D", "RegApp", "ACAD");
+                out.push_str("70\r\n0\r\n");
+            }
+            "DIMSTYLE" => {
+                out.push_str("100\r\nAcDbDimStyleTable\r\n71\r\n1\r\n");
+                record(&mut out, "E", "DimStyle", "STANDARD");
+                out.push_str("70\r\n0\r\n340\r\nC\r\n");
+            }
+            "BLOCK_RECORD" => {
+                record(&mut out, "F", "Block", "*Model_Space");
+                record(&mut out, "10", "Block", "*Paper_Space");
+            }
+            _ => {}
+        }
+        out.push_str("0\r\nENDTAB\r\n");
+    }
+    out.push_str("0\r\nENDSEC\r\n0\r\nSECTION\r\n2\r\nBLOCKS\r\n");
+    for (name, owner, begin, end) in [
+        ("*Model_Space", "F", "11", "12"),
+        ("*Paper_Space", "10", "13", "14"),
+    ] {
+        let _ = write!(
+            out,
+            "0\r\nBLOCK\r\n5\r\n{begin}\r\n330\r\n{owner}\r\n100\r\nAcDbEntity\r\n8\r\n0\r\n100\r\nAcDbBlockBegin\r\n2\r\n{name}\r\n70\r\n0\r\n10\r\n0\r\n20\r\n0\r\n30\r\n0\r\n3\r\n{name}\r\n1\r\n\r\n"
+        );
+        let _ = write!(
+            out,
+            "0\r\nENDBLK\r\n5\r\n{end}\r\n330\r\n{owner}\r\n100\r\nAcDbEntity\r\n8\r\n0\r\n100\r\nAcDbBlockEnd\r\n"
+        );
+    }
+    out.push_str("0\r\nENDSEC\r\n0\r\nSECTION\r\n2\r\nENTITIES\r\n");
 
+    let any_bottom_sheet = sheets.iter().any(crate::sheet_needs_flip);
     for sheet in sheets {
+        let axis = requested_axis.filter(|_| crate::sheet_should_flip(sheet, any_bottom_sheet));
         let sheet_offset_x = sheet.sheet_index as f64 * (sheet.width_mm + 120.0);
         // Sheet boundary
         let border = [
@@ -1170,13 +1321,14 @@ pub fn build_dxf_with_flip(sheets: &[SheetPlacement], flip_axis: Option<&str>) -
                 handle += 1;
             }
 
+            let hole_side = if axis.is_some() { "top" } else { &piece.side };
             let in_layer = format!(
                 "{}CUT_INSIDE_Z{}",
-                prefix_for("top"),
+                prefix_for(hole_side),
                 fmt_num(piece.thickness_mm)
             );
             for hole in &piece.through_holes {
-                let hole = map_poly(hole, "top");
+                let hole = map_poly(hole, hole_side);
                 if let Some(c) = fit_circle(&hole) {
                     write_circle(
                         &mut out,
@@ -1232,8 +1384,10 @@ pub fn build_dxf_with_flip(sheets: &[SheetPlacement], flip_axis: Option<&str>) -
         }
     }
 
-    let _ = write!(out, "0\r\nENDSEC\r\n0\r\nEOF\r\n");
-    out
+    out.push_str("0\r\nENDSEC\r\n0\r\nSECTION\r\n2\r\nOBJECTS\r\n");
+    out.push_str("0\r\nDICTIONARY\r\n5\r\n15\r\n330\r\n0\r\n100\r\nAcDbDictionary\r\n281\r\n1\r\n3\r\nACAD_GROUP\r\n350\r\n16\r\n");
+    out.push_str("0\r\nDICTIONARY\r\n5\r\n16\r\n330\r\n15\r\n100\r\nAcDbDictionary\r\n281\r\n1\r\n0\r\nENDSEC\r\n0\r\nEOF\r\n");
+    out.replacen("@NEXT@", &format!("{handle:X}"), 1)
 }
 
 fn write_lwpolyline(out: &mut String, layer: &str, pts: &[[f64; 2]], handle: usize) {
@@ -1242,7 +1396,7 @@ fn write_lwpolyline(out: &mut String, layer: &str, pts: &[[f64; 2]], handle: usi
     }
     let _ = write!(
         out,
-        "0\r\nLWPOLYLINE\r\n5\r\n{:X}\r\n100\r\nAcDbEntity\r\n8\r\n{}\r\n100\r\nAcDbPolyline\r\n90\r\n{}\r\n70\r\n1\r\n",
+        "0\r\nLWPOLYLINE\r\n5\r\n{:X}\r\n330\r\nF\r\n100\r\nAcDbEntity\r\n8\r\n{}\r\n100\r\nAcDbPolyline\r\n90\r\n{}\r\n70\r\n1\r\n",
         handle,
         layer,
         pts.len()
@@ -1263,7 +1417,7 @@ fn write_circle(out: &mut String, layer: &str, center: [f64; 2], radius: f64, ha
     }
     let _ = write!(
         out,
-        "0\r\nCIRCLE\r\n5\r\n{:X}\r\n100\r\nAcDbEntity\r\n8\r\n{}\r\n100\r\nAcDbCircle\r\n10\r\n{}\r\n20\r\n{}\r\n30\r\n0\r\n40\r\n{}\r\n",
+        "0\r\nCIRCLE\r\n5\r\n{:X}\r\n330\r\nF\r\n100\r\nAcDbEntity\r\n8\r\n{}\r\n100\r\nAcDbCircle\r\n10\r\n{}\r\n20\r\n{}\r\n30\r\n0\r\n40\r\n{}\r\n",
         handle,
         layer,
         fmt_num(center[0]),
@@ -1277,6 +1431,93 @@ mod audit_tests {
     use super::*;
     use crate::geom2d::dist;
     use crate::model::{CornerReliefConfig, DrillFeature, PartSpec, SheetConfig, SheetPlacement};
+
+    #[test]
+    fn disconnected_rebate_returns_geometry_error() {
+        let u = [
+            [0., 0.],
+            [100., 0.],
+            [100., 100.],
+            [70., 100.],
+            [70., 30.],
+            [30., 30.],
+            [30., 100.],
+            [0., 100.],
+        ];
+        let floor = [[0., 60.], [100., 60.], [100., 80.], [0., 80.]];
+        assert_eq!(
+            clip_open_floor(&u, &floor).unwrap_err().code,
+            "invalid_geometry"
+        );
+    }
+
+    #[test]
+    fn outer_t_bone_slot_retains_a_valid_cutter_path() {
+        let panel = [
+            [0., 0.],
+            [120., 0.],
+            [120., 80.],
+            [75., 80.],
+            [75., 45.],
+            [45., 45.],
+            [45., 80.],
+            [0., 80.],
+        ];
+        let (relieved, added) = apply_corner_reliefs(&panel, "t_bone", 6., false);
+        assert_eq!(added, 2);
+        assert!(is_simple_polygon(&relieved));
+        assert!(crate::geom2d::offset_polygon(&relieved, 3.).is_some());
+    }
+
+    #[test]
+    fn hull_edge_aligns_concave_bracket() {
+        let part: PartSpec = serde_json::from_str(
+            r#"{"id":"L","name":"L","thickness_mm":18,"grain":"none",
+            "outline":[[0,0],[100,0],[100,10],[10,10],[10,100],[0,100]]}"#,
+        )
+        .unwrap();
+        let rotated = align_to_fit(&part, 142., 78.).unwrap();
+        let (lo, hi) = bbox_2d(&rotated.outline);
+        assert!((hi[0] - lo[0]).min(hi[1] - lo[1]) < 78.);
+    }
+
+    #[test]
+    fn relief_rejects_thin_dividers_and_drill_breakthrough() {
+        let mut p: PartSpec = serde_json::from_str(
+            r#"{"id":"p","name":"p","thickness_mm":18,
+            "outline":[[0,0],[100,0],[100,100],[0,100]],
+            "pockets":[{"points":[[20,20],[40,20],[40,40],[20,40]],"depth_mm":5},
+            {"points":[[41,20],[61,20],[61,40],[41,40]],"depth_mm":5}]}"#,
+        )
+        .unwrap();
+        let cfg = CornerReliefConfig {
+            mode: "dogbone".into(),
+            tool_diameter_mm: 6.,
+        };
+        let rejected = |p: &PartSpec| {
+            assert!(matches!(
+                shift_instance_to_origin(p, &cfg, 1),
+                Err(JobError {
+                    code: "invalid_geometry",
+                    ..
+                })
+            ))
+        };
+        rejected(&p);
+        p.pockets[1].side = "bottom".into();
+        assert!(shift_instance_to_origin(&p, &cfg, 1).is_ok());
+        let other = p.pockets.pop().unwrap();
+        p.through_holes.push(other.points);
+        rejected(&p);
+        p.through_holes.clear();
+        p.drills.push(DrillFeature {
+            center: [41.5, 22.],
+            diameter_mm: 2.,
+            depth_mm: 5.,
+            side: "top".into(),
+        });
+        rejected(&p);
+    }
 
     #[test]
     fn dogbone_relief_uses_full_tool_radius_arc() {
@@ -1353,6 +1594,56 @@ mod audit_tests {
     }
 
     #[test]
+    fn grazing_through_relief_needs_strict_perimeter_clearance() {
+        let mut p: PartSpec = serde_json::from_str(
+            r#"{"id":"p","name":"p","thickness_mm":18,
+            "outline":[[0,0],[100,0],[100,100],[0,100]],
+            "through_holes":[[[10,20],[40,20],[40,50],[10,50]]]}"#,
+        )
+        .unwrap();
+        let cfg = CornerReliefConfig {
+            mode: "dogbone".into(),
+            tool_diameter_mm: 6.,
+        };
+        let (relieved, _) = apply_corner_reliefs(&p.through_holes[0], "dogbone", 6., true);
+        let (lo, _) = bbox_2d(&relieved);
+        let dx = 0.00001 - lo[0];
+        p.through_holes[0] = translate_poly(&p.through_holes[0], dx, 0.);
+        assert!(crate::validation::ring_strictly_inside(
+            &p.outline,
+            &p.through_holes[0]
+        ));
+        assert!(crate::validation::ring_inside(
+            &p.outline,
+            &translate_poly(&relieved, dx, 0.)
+        ));
+        assert!(matches!(
+            shift_instance_to_origin(&p, &cfg, 1),
+            Err(JobError {
+                code: "invalid_geometry",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn clip_rebate_with_interior_vertices_and_relief() {
+        let p: PartSpec = serde_json::from_str(r#"{"id":"rebate","name":"p","thickness_mm":18,
+            "outline":[[0,0],[100,0],[100,100],[60,100],[60,40],[40,40],[40,100],[0,100]],
+            "pockets":[{"points":[[0,0],[90,0],[90,40],[40,40],[40,95],[0,95]],"depth_mm":9,"kind":"rabbet"}]}"#).unwrap();
+        let cfg = CornerReliefConfig {
+            mode: "dogbone".into(),
+            tool_diameter_mm: 6.,
+        };
+        let inst = shift_instance_to_origin(&p, &cfg, 1).unwrap();
+        assert!(inst.reliefs_added > 2);
+        assert!(crate::validation::ring_inside(
+            &inst.outline,
+            &inst.pockets[0].points
+        ));
+    }
+
+    #[test]
     fn open_l_shaped_rebate_floor_is_clipped_without_collapse() {
         let p: PartSpec = serde_json::from_str(
             r#"{"id":"lrebate","name":"l","thickness_mm":18,
@@ -1366,7 +1657,10 @@ mod audit_tests {
         };
         let inst = shift_instance_to_origin(&p, &cfg, 1).expect("L rebate harus tetap valid");
         assert!(inst.pockets[0].points.len() >= 3);
-        assert!(crate::validation::ring_inside(&inst.outline, &inst.pockets[0].points));
+        assert!(crate::validation::ring_inside(
+            &inst.outline,
+            &inst.pockets[0].points
+        ));
     }
 
     #[test]
@@ -1509,9 +1803,66 @@ mod audit_tests {
                 [10.0, 20.0],
             ])],
         };
+        let mut sheet = sheet;
+        sheet.pieces[0]
+            .through_holes
+            .push(vec![[12., 12.], [16., 12.], [16., 16.], [12., 16.]]);
         let plain = build_dxf(&[sheet.clone()]);
         let flipped = build_dxf_with_flip(&[sheet], Some("X"));
         assert!(plain.contains("S1_BOTTOM_CUT_OUTSIDE_Z18"));
+        assert_eq!(plain.matches("S1_BOTTOM_CUT_INSIDE_Z18").count(), 2);
+        assert_eq!(flipped.matches("S1_TOP_CUT_INSIDE_Z18").count(), 2);
+        for table in [
+            "VPORT",
+            "LTYPE",
+            "LAYER",
+            "STYLE",
+            "VIEW",
+            "UCS",
+            "APPID",
+            "DIMSTYLE",
+            "BLOCK_RECORD",
+        ] {
+            assert!(plain.contains(&format!("0\r\nTABLE\r\n2\r\n{table}\r\n")));
+        }
+        for tag in [
+            "AC1015",
+            "$HANDSEED",
+            "BLOCKS",
+            "*Model_Space",
+            "*Paper_Space",
+            "OBJECTS",
+            "ACAD_GROUP",
+        ] {
+            assert!(plain.lines().any(|line| line == tag));
+        }
+        let entities = plain
+            .split("2\r\nENTITIES\r\n")
+            .nth(1)
+            .unwrap()
+            .split("0\r\nENDSEC")
+            .next()
+            .unwrap();
+        assert_eq!(
+            entities.matches("AcDbEntity").count(),
+            entities.matches("330\r\nF\r\n").count()
+        );
+        let seed = plain
+            .split("$HANDSEED\r\n5\r\n")
+            .nth(1)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap();
+        let seed = usize::from_str_radix(seed, 16).unwrap();
+        let mut ids = BTreeSet::new();
+        let lines: Vec<_> = plain.lines().collect();
+        for pair in lines.chunks_exact(2) {
+            if matches!(pair[0], "5" | "105") {
+                let id = usize::from_str_radix(pair[1], 16).unwrap();
+                assert!(id <= seed && ids.insert(id));
+            }
+        }
         assert!(plain.contains("10\r\n10\r\n20\r\n10\r\n"));
         assert!(flipped.contains("10\r\n70\r\n20\r\n10\r\n"));
     }

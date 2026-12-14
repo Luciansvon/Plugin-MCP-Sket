@@ -362,7 +362,7 @@
     var pb = streamBuffer(gl, p, cache, 'linePosition'), cb = streamBuffer(gl, c, cache, 'lineColor');
     gl.useProgram(prog);
     var posLoc = gl.getAttribLocation(prog, 'aPos'), colLoc = gl.getAttribLocation(prog, 'aCol');
-    var maxAttribs = Math.min(8, gl.getParameter(gl.MAX_VERTEX_ATTRIBS) || 8);
+    var maxAttribs = (cache && cache.maxVertexAttribs) || 8;
     for (var ai = 0; ai < maxAttribs; ai++) {
       if (ai !== posLoc && ai !== colLoc) gl.disableVertexAttribArray(ai);
     }
@@ -577,6 +577,7 @@
       return overlay;
     }
     function useFallback() {
+      clearDetail();
       if (state.mode === 'canvas2d') return;
       state.mode = 'canvas2d';
       if (glUsed) ensureOverlay();
@@ -636,6 +637,7 @@
         } else {
           initError = '';
           state.mode = 'webgl';
+          buffers.maxVertexAttribs = Math.min(8, gl.getParameter(gl.MAX_VERTEX_ATTRIBS) || 8);
           if (overlay && overlay.parentNode) {
             overlay.parentNode.removeChild(overlay);
             overlay = null;
@@ -1407,9 +1409,10 @@
       if (achievableCell >= Math.max(k.cellW, k.cellH) * 0.72) return;
 
       var seek = typeof k.getSeekState === 'function' ? k.getSeekState() : { index: k.totalSegments - 1, frac: 1 };
-      var activeIdx = frame.currentSegIndex !== undefined
-        ? clamp(finite(frame.currentSegIndex, seek.index) | 0, 0, Math.max(0, k.totalSegments - 1))
+      var rawIdx = frame.currentSegIndex !== undefined
+        ? (finite(frame.currentSegIndex, seek.index) | 0)
         : seek.index;
+      var activeIdx = rawIdx < 0 ? -1 : Math.min(rawIdx, k.totalSegments - 1);
       var frac = frame.fraction !== undefined
         ? clamp(finite(frame.fraction, 1), 0, 1)
         : (activeIdx === seek.index && seek.index >= 0 ? seek.frac : 1);
@@ -1432,7 +1435,16 @@
             y1 = y0 + (y1 - y0) * frac;
             z1 = z0 + (z1 - z0) * frac;
           }
-          var rPad = (s.tool && s.tool.diameter_mm ? s.tool.diameter_mm * 0.6 : 4) + achievableCell * 3;
+          var toolDiaPad = 4;
+          if (s.tool) {
+            var ttPad = String(s.tool.tool_type || s.tool.type || s.tool.kind || '').toLowerCase().replace(/[\s-]+/g, '_');
+            if (ttPad === 'tapered_ball' || ttPad === 'taperedball') {
+              toolDiaPad = Math.max(s.tool.diameter_mm || 0, s.tool.shank_diameter_mm || 0) * 0.6 || 4;
+            } else if (s.tool.diameter_mm) {
+              toolDiaPad = s.tool.diameter_mm * 0.6;
+            }
+          }
+          var rPad = toolDiaPad + achievableCell * 3;
           if (Math.max(x0, x1) + rPad < sheetPadMinX || Math.min(x0, x1) - rPad > sheetPadMaxX ||
               Math.max(y0, y1) + rPad < sheetPadMinY || Math.min(y0, y1) - rPad > sheetPadMaxY) {
             continue;
@@ -1526,7 +1538,8 @@
       var snapFrame = Object.assign({}, frame);
       detail.timer = setTimeout(function () {
         detail.timer = null;
-        if (state.disposed || state.dragging || state.panning) return;
+        if (state.disposed || state.dragging || state.panning || state.mode !== 'webgl' ||
+            state.measuring || (state.frame && state.frame.layers && state.frame.layers.stock === false)) return;
         rebuildDetail(snapFrame, worldBoundsForView(lastWorldMvp, state.kernel), flip);
         if (detail.active) renderFrame(state.frame);
       }, DETAIL_DEBOUNCE_MS);
@@ -1658,6 +1671,7 @@
       lastWorldMvp = stockMvp;
       state.projection = mvp;
       if (state.measuring || layers.stock !== false) drawStock(k, mat, mvp, flip, stockMvp, frame, forceOnce);
+      else cancelDetailTimer();
       if (state.measuring) return;
       var segs = state.segments;
       if (segs.length) {
@@ -1845,6 +1859,7 @@
 
     function setData(kernel, collisions) {
       clearDetail();
+      state.scrap = { offsetX: 0, offsetY: 0, offsetZ: 0, hidden: false, dragMode: false, mask: null };
       state.kernel = kernel || null;
       state.collisions = Array.isArray(collisions) ? collisions : [];
       state.segments = collectSegments(kernel);
@@ -1881,11 +1896,18 @@
         if (input.panX !== undefined) state.panX = finite(input.panX, state.panX);
         if (input.panY !== undefined) state.panY = finite(input.panY, state.panY);
       }
+      if (!isFinite(state.yaw)) state.yaw = PRESETS.iso[0];
+      state.pitch = clamp(isFinite(state.pitch) ? state.pitch : PRESETS.iso[1], -Math.PI / 2, Math.PI / 2);
+      state.zoom = clamp(isFinite(state.zoom) ? state.zoom : 1, 0.1, 80.0);
+      if (!isFinite(state.panX)) state.panX = 0;
+      if (!isFinite(state.panY)) state.panY = 0;
       renderFrame(state.frame);
     }
     function inspectStock(x, y) {
       var m = state.projection, k = state.kernel;
       if (!state.measuring || !m || !k || state.mode !== 'webgl') return null;
+      if (typeof x !== 'number' || typeof y !== 'number' || !isFinite(x) || !isFinite(y) ||
+          !canvas || !(canvas.clientWidth > 0) || !(canvas.clientHeight > 0)) return null;
       var u = 2 * x / canvas.clientWidth - 1 - m[12], v = 1 - 2 * y / canvas.clientHeight - m[13];
       var det = m[0] * m[5] - m[1] * m[4];
       if (Math.abs(det) < 1e-14) return null;

@@ -274,4 +274,238 @@ class ScannerRegressionTest < Minitest::Test
     singular.transformation = Geom::Transformation.new(Array.new(16, 0.0))
     refute BimaPlugin_sket_cnc::ModelScanner.diagnostic(singular, 'scan_failed', 'Err').key?('size_mm')
   end
+
+  def test_scanner_picks_thick_axis_after_nonuniform_scaling_s50k_19
+    model = Sketchup::Model.new
+    group = model.entities.add_group
+    group.name = 'NonUniform_Scale'
+    w = 10.0 / 25.4
+    h = 20.0 / 25.4
+    t = 30.0 / 25.4
+    group.entities.add(Sketchup::Face.new(normal: [0, 0, 1], outer_pts: [[0, 0, t], [w, 0, t], [w, h, t], [0, h, t]]))
+    group.entities.add(Sketchup::Face.new(normal: [0, 0, -1], outer_pts: [[0, 0, 0], [w, 0, 0], [w, h, 0], [0, h, 0]]))
+    group.transformation = Geom::Transformation.new([
+      60.0, 0, 0, 0,
+      0, 15.0, 0, 0,
+      0, 0, 0.6, 0,
+      0, 0, 0, 1.0
+    ])
+    model.selection = Sketchup::Selection.new([group])
+
+    part = BimaPlugin_sket_cnc::ModelScanner.scan(model, scope: 'selection').fetch('parts').fetch(0)
+    assert_in_delta 18.0, part.fetch('thickness_mm'), 0.05
+    assert_in_delta 600.0, part.fetch('width_mm'), 0.1
+    assert_in_delta 300.0, part.fetch('height_mm'), 0.1
+  end
+
+  def test_scanner_rejects_nonuniform_scale_on_tilted_obb_s50k_42
+    s = Math.sqrt(0.5)
+    u = [1.0, 0.0, 0.0]
+    v = [0.0, s, -s]
+    w = [0.0, s, s]
+    point = ->(x, y, z) { [u[0] * x + v[0] * y + w[0] * z, u[1] * x + v[1] * y + w[1] * z, u[2] * x + v[2] * y + w[2] * z] }
+    quad = ->(corners) { corners.map { |x, y, z| point.call(x / 25.4, y / 25.4, z / 25.4) } }
+    width = 200.0
+    height = 100.0
+    thick = 18.0
+
+    model = Sketchup::Model.new
+    group = model.entities.add_group
+    group.name = 'Tilted_Sheared'
+    [
+      [w, [[0, 0, thick], [width, 0, thick], [width, height, thick], [0, height, thick]]],
+      [w.map { |n| -n }, [[0, 0, 0], [width, 0, 0], [width, height, 0], [0, height, 0]]],
+      [v.map { |n| -n }, [[0, 0, 0], [width, 0, 0], [width, 0, thick], [0, 0, thick]]],
+      [v, [[0, height, 0], [width, height, 0], [width, height, thick], [0, height, thick]]],
+      [u.map { |n| -n }, [[0, 0, 0], [0, height, 0], [0, height, thick], [0, 0, thick]]],
+      [u, [[width, 0, 0], [width, height, 0], [width, height, thick], [width, 0, thick]]]
+    ].each { |normal, corners| group.entities.add(Sketchup::Face.new(normal: normal, outer_pts: quad.call(corners))) }
+    group.transformation = Geom::Transformation.new([
+      1, 0, 0, 0,
+      0, 2, 0, 0,
+      0, 0, 1, 0,
+      0, 0, 0, 1
+    ])
+    model.selection = Sketchup::Selection.new([group])
+
+    result = BimaPlugin_sket_cnc::ModelScanner.scan(model, scope: 'selection')
+    assert_empty result.fetch('parts')
+    assert_equal 'scan_failed', result.fetch('diagnostics').first.fetch('code')
+  end
+
+  def test_scanner_ranks_largest_face_by_3d_area_s50k_43
+    s = Math.sqrt(0.5)
+    u = [1.0, 0.0, 0.0]
+    v = [0.0, s, -s]
+    w = [0.0, s, s]
+    point = ->(x, y, z) { [u[0] * x + v[0] * y + w[0] * z, u[1] * x + v[1] * y + w[1] * z, u[2] * x + v[2] * y + w[2] * z] }
+    quad = ->(corners) { corners.map { |x, y, z| point.call(x / 25.4, y / 25.4, z / 25.4) } }
+
+    model = Sketchup::Model.new
+    group = model.entities.add_group
+    group.name = 'Tilted_3D_Area'
+    # Tilted 200x100 = 20,000 mm2 3D area (2D projection is 14,142 mm2).
+    group.entities.add(Sketchup::Face.new(normal: w, outer_pts: quad.call([[0, 0, 75], [200, 0, 75], [200, 100, 75], [0, 100, 75]])))
+    group.entities.add(Sketchup::Face.new(normal: w.map { |n| -n }, outer_pts: quad.call([[0, 0, 0], [200, 0, 0], [200, 100, 0], [0, 100, 0]])))
+    # Flat 160x100 = 16,000 mm2 face inside the tilted bounds (beats 14,142 in 2D, loses to 20,000 in 3D).
+    p0 = point.call(0, 0, 0)
+    group.entities.add(Sketchup::Face.new(normal: [0, 0, 1], outer_pts: [
+      p0, [p0[0] + 160.0 / 25.4, p0[1], p0[2]], [p0[0] + 160.0 / 25.4, p0[1] + 100.0 / 25.4, p0[2]], [p0[0], p0[1] + 100.0 / 25.4, p0[2]]
+    ]))
+    model.selection = Sketchup::Selection.new([group])
+
+    part = BimaPlugin_sket_cnc::ModelScanner.scan(model, scope: 'selection').fetch('parts').fetch(0)
+    assert_in_delta 200.0, part.fetch('width_mm'), 0.1
+    assert_in_delta 100.0, part.fetch('height_mm'), 0.1
+    assert_in_delta 75.0, part.fetch('thickness_mm'), 0.1
+  end
+
+  def test_scanner_accounts_for_negative_homogeneous_w_in_determinant_s50k_44
+    fixture = SketCncTest.new('test_setup')
+    model = fixture.build_box_model(inner_ring: true, floor_z: 10.0)
+    panel = model.entities.to_a.first
+    # diag(-1, -1, -1, -1) represents +I in homogeneous coordinates.
+    panel.transformation = Geom::Transformation.new([
+      -1, 0, 0, 0,
+      0, -1, 0, 0,
+      0, 0, -1, 0,
+      0, 0, 0, -1
+    ])
+    model.selection = Sketchup::Selection.new([panel])
+
+    part = BimaPlugin_sket_cnc::ModelScanner.scan(model, scope: 'selection').fetch('parts').fetch(0)
+    pocket_xs = part.fetch('pockets').first.fetch('points').map(&:first)
+    assert_in_delta 20.0, pocket_xs.min, 0.1
+    assert_in_delta 60.0, pocket_xs.max, 0.1
+  end
+
+  def test_scanner_in_plane_45deg_obb_and_axis_aligned_width_height_s50k_57
+    c = Math.sqrt(0.5)
+    rot_pt = ->(x, y, z) { [(c * x - c * y) / 25.4, (c * x + c * y) / 25.4, z / 25.4] }
+
+    model = Sketchup::Model.new
+    rotated = model.entities.add_group
+    rotated.name = 'XY_45_Deg'
+    rotated.entities.add(Sketchup::Face.new(
+      normal: [0, 0, 1],
+      outer_pts: [rot_pt.call(0, 0, 18), rot_pt.call(600, 0, 18), rot_pt.call(600, 300, 18), rot_pt.call(0, 300, 18)]
+    ))
+    rotated.entities.add(Sketchup::Face.new(
+      normal: [0, 0, -1],
+      outer_pts: [rot_pt.call(0, 0, 0), rot_pt.call(600, 0, 0), rot_pt.call(600, 300, 0), rot_pt.call(0, 300, 0)]
+    ))
+
+    # Axis-aligned 100x200x18 must preserve width=100, height=200 (longest edge along Y).
+    aligned = model.entities.add_group
+    aligned.name = 'Axis_Aligned_Tall'
+    aligned.entities.add(Sketchup::Face.new(
+      normal: [0, 0, 1],
+      outer_pts: [[0, 0, 18.0 / 25.4], [100.0 / 25.4, 0, 18.0 / 25.4], [100.0 / 25.4, 200.0 / 25.4, 18.0 / 25.4], [0, 200.0 / 25.4, 18.0 / 25.4]]
+    ))
+    aligned.entities.add(Sketchup::Face.new(
+      normal: [0, 0, -1],
+      outer_pts: [[0, 0, 0], [100.0 / 25.4, 0, 0], [100.0 / 25.4, 200.0 / 25.4, 0], [0, 200.0 / 25.4, 0]]
+    ))
+
+    model.selection = Sketchup::Selection.new([rotated, aligned])
+    parts = BimaPlugin_sket_cnc::ModelScanner.scan(model, scope: 'selection').fetch('parts')
+
+    assert_in_delta 600.0, parts[0].fetch('width_mm'), 0.1
+    assert_in_delta 300.0, parts[0].fetch('height_mm'), 0.1
+    assert_in_delta 18.0, parts[0].fetch('thickness_mm'), 0.05
+
+    assert_in_delta 100.0, parts[1].fetch('width_mm'), 0.1
+    assert_in_delta 200.0, parts[1].fetch('height_mm'), 0.1
+    assert_in_delta 18.0, parts[1].fetch('thickness_mm'), 0.05
+  end
+
+  def test_viewport_preview_sheet_layout_and_safety_s100k_67_95
+    passes = [
+      { 'sheet_index' => 0, 'side' => 'top', 'segments' => [] },
+      { 'sheet_index' => 0, 'side' => 'top', 'segments' => [{ 'from' => [100, 0, 0], 'to' => [250, 0, 0] }] },
+      { 'sheet_index' => 0, 'side' => 'bottom', 'segments' => [{ 'from' => [300, 0, 0], 'to' => [450, 0, 0] }] }
+    ]
+    layout = BimaPlugin_sket_cnc::ViewportPreview.sheet_layout(passes)
+    assert_in_delta 100.0, layout[0][:min_x], 1e-6
+    assert_in_delta 350.0, layout[0][:width], 1e-6
+
+    empty_first = [
+      { 'sheet_index' => 0, 'side' => 'top', 'segments' => [] },
+      { 'sheet_index' => 0, 'side' => 'bottom', 'segments' => [{ 'from' => [200, 0, 0], 'to' => [500, 0, 0] }] }
+    ]
+    layout_empty = BimaPlugin_sket_cnc::ViewportPreview.sheet_layout(empty_first)
+    assert_in_delta 200.0, layout_empty[0][:min_x], 1e-6
+    assert_in_delta 300.0, layout_empty[0][:width], 1e-6
+
+    assert_nil BimaPlugin_sket_cnc::ViewportPreview.valid_sheet_index(Float::NAN)
+    assert_nil BimaPlugin_sket_cnc::ViewportPreview.valid_sheet_index(Float::INFINITY)
+
+    # sheet_layout must run before erasing existing preview or adding a new group.
+    model = Sketchup::Model.new
+    existing = model.entities.add_group
+    existing.name = BimaPlugin_sket_cnc::ViewportPreview::GROUP_NAME
+    existing.set_attribute('sket_cnc', 'preview', true)
+    BimaPlugin_sket_cnc::ViewportPreview.stub(:sheet_layout, ->(*) { raise ArgumentError, 'boom' }) do
+      assert_raises(ArgumentError) do
+        BimaPlugin_sket_cnc::ViewportPreview.show(model, passes, manage_operation: false)
+      end
+    end
+    assert existing.valid?
+    assert_equal 1, model.entities.to_a.length
+  end
+
+  def test_scanner_tilted_boards_and_d_shape_hole_r02_r04
+    # R02: boards tilted 1, 2, 10, 22, and 45 degrees inside their definition
+    # must measure true ~18 mm thickness via face-normal OBB (not inflated axis AABB).
+    [1.0, 2.0, 10.0, 22.0, 45.0].each do |deg|
+      rad = deg * Math::PI / 180.0
+      c = Math.cos(rad)
+      s = Math.sin(rad)
+      tilt = ->(x, y, z) { [(c * x - s * z) / 25.4, y / 25.4, (s * x + c * z) / 25.4] }
+      normal = [-s, 0.0, c]
+
+      model = Sketchup::Model.new
+      group = model.entities.add_group
+      group.name = "Tilt_#{deg.to_i}"
+      group.entities.add(Sketchup::Face.new(
+        normal: normal,
+        outer_pts: [tilt.call(0, 0, 18), tilt.call(600, 0, 18), tilt.call(600, 300, 18), tilt.call(0, 300, 18)]
+      ))
+      group.entities.add(Sketchup::Face.new(
+        normal: normal.map { |v| -v },
+        outer_pts: [tilt.call(0, 0, 0), tilt.call(600, 0, 0), tilt.call(600, 300, 0), tilt.call(0, 300, 0)]
+      ))
+      model.selection = Sketchup::Selection.new([group])
+      parts = BimaPlugin_sket_cnc::ModelScanner.scan(model, scope: 'selection').fetch('parts')
+      assert_in_delta 18.0, parts.first.fetch('thickness_mm'), 0.05, "#{deg} deg tilt inflated thickness"
+    end
+
+    # R04: 180-deg D-shape (13 arc points) must NOT become a circular drill.
+    model = Sketchup::Model.new
+    panel = model.entities.add_group
+    panel.name = 'D_Hole_Panel'
+    t = 18.0 / 25.4
+    d_loop = (0..12).map do |i|
+      a = -0.5 * Math::PI + Math::PI * i / 12.0
+      [(150.0 + 4.0 * Math.cos(a)) / 25.4, (150.0 + 4.0 * Math.sin(a)) / 25.4, t]
+    end
+    full_circle = (0...24).map do |i|
+      a = 2.0 * Math::PI * i / 24.0
+      [(300.0 + 4.0 * Math.cos(a)) / 25.4, (150.0 + 4.0 * Math.sin(a)) / 25.4, t]
+    end
+    panel.entities.add(Sketchup::Face.new(
+      normal: [0, 0, 1],
+      outer_pts: [[0, 0, t], [500.0 / 25.4, 0, t], [500.0 / 25.4, 300.0 / 25.4, t], [0, 300.0 / 25.4, t]],
+      inner_loops: [d_loop, full_circle]
+    ))
+    panel.entities.add(Sketchup::Face.new(
+      normal: [0, 0, -1],
+      outer_pts: [[0, 0, 0], [500.0 / 25.4, 0, 0], [500.0 / 25.4, 300.0 / 25.4, 0], [0, 300.0 / 25.4, 0]]
+    ))
+    model.selection = Sketchup::Selection.new([panel])
+    scanned = BimaPlugin_sket_cnc::ModelScanner.scan(model, scope: 'selection').fetch('parts').first
+    assert_equal 1, scanned['drills'].length, "Expected only the full circle to become a drill, got #{scanned['drills']}"
+    assert_equal 1, scanned['through_holes'].length, 'D-shape must stay a polygon through_hole'
+    assert_in_delta 8.0, scanned['drills'].first['diameter_mm'], 0.05
+  end
 end

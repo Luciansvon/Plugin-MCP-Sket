@@ -35,6 +35,7 @@
 
   const TOOL_TYPE_PLAIN = {
     end_mill: 'Pisau Rata (Up-cut)',
+    o_flute: 'O-Flute (Akrilik / Plastik)',
     compression: 'Pisau Kompresi (Rapi Atas-Bawah)',
     down_cut: 'Pisau Down-cut (Atas Rapi)',
     drill: 'Mata Bor Pasak/Lubang'
@@ -60,7 +61,7 @@
   function isValidCuttingTool(tool) {
     if (!tool || typeof tool !== 'object') return false;
     if (tool.catalog_only === true || tool.cam_supported === false) return false;
-    if (!['end_mill', 'down_cut', 'compression'].includes(tool.tool_type)) return false;
+    if (!['end_mill', 'down_cut', 'compression', 'o_flute'].includes(tool.tool_type)) return false;
     const dia = Number(tool.diameter_mm);
     const flute = effectiveFluteMm(tool);
     const passD = Number(tool.pass_depth_mm);
@@ -90,6 +91,11 @@
     const material = (opts && opts.material) || 'softwood';
     const requiredDepthMm = Number((opts && opts.requiredDepthMm) || 0);
     const minPocketDepthMm = opts && opts.minPocketDepthMm !== undefined ? opts.minPocketDepthMm : null;
+    const rawMinThickness = opts && opts.minThicknessMm;
+    const minThicknessMm = rawMinThickness !== undefined && rawMinThickness !== null
+      && Number.isFinite(Number(rawMinThickness)) && Number(rawMinThickness) > 0
+      ? Number(rawMinThickness)
+      : null;
     if (!isValidCuttingTool(tool)) {
       return { ok: false, reason: 'Jenis atau parameter pisau ini belum didukung CAM 2.5D.' };
     }
@@ -126,6 +132,12 @@
         return {
           ok: false,
           reason: `Kikisan efektif (${fmt(effPass, 1)} mm) di bawah syarat masuk HPL (${fmt(entry, 1)} mm).`
+        };
+      }
+      if (minThicknessMm !== null && minThicknessMm + 1e-6 < entry) {
+        return {
+          ok: false,
+          reason: `Ada papan tipis (${fmt(minThicknessMm, 1)} mm) di bawah zona masuk kompresi (${fmt(entry, 1)} mm).`
         };
       }
       if (minPocketDepthMm !== null && minPocketDepthMm + 1e-6 < entry) {
@@ -299,7 +311,7 @@
       else if (t.tool_type === 'down_cut') score += 24;
       else score += 18;
     } else if (material === 'acrylic') {
-      if (Number(t.flutes) === 1 || /o-?flute/i.test(String(t.name))) score += 26;
+      if (tool_is_oflute(t)) score += 26;
       else if (t.tool_type === 'end_mill') score += 18;
       else score += 12;
     } else {
@@ -402,11 +414,15 @@
     }
   }
 
-  const HELIX_TOOL_TYPES = ['end_mill', 'down_cut', 'compression'];
+  function tool_is_oflute(t) {
+    return t && (t.tool_type === 'o_flute' || Number(t.flutes) === 1 || /o-?flute/i.test(String(t.name)));
+  }
+
+  const HELIX_TOOL_TYPES = ['end_mill', 'down_cut', 'compression', 'o_flute'];
 
   // A drill hole is solvable by a matching precision bit/Forstner or a smaller helical endmill with enough flute.
   function hasDrillSolution(tool, need) {
-    if (!tool) return false;
+    if (!tool || tool.catalog_only === true || tool.cam_supported === false) return false;
     const dia = Number(tool.diameter_mm);
     if (!Number.isFinite(dia) || dia <= 0) return false;
     const flute = effectiveFluteMm(tool);
@@ -433,6 +449,8 @@
     const catalog = Array.isArray(opts && opts.catalog) ? opts.catalog : [];
     const overcutMm = Number.isFinite(Number(opts && opts.overcutMm)) ? Math.max(0, Number(opts.overcutMm)) : 0.3;
     const doubleSided = Boolean(opts && opts.doubleSided);
+    const rawPinDia = Number(opts && opts.pinDiaMm);
+    const pinDiaMm = Number.isFinite(rawPinDia) && rawPinDia > 0 ? rawPinDia : 6.0;
 
     const analysis = analyzeBoards(parts);
     const baseDepth = analysis.maxThicknessMm > 0 ? analysis.maxThicknessMm : 18.0;
@@ -462,7 +480,8 @@
       const check = checkToolEligibility(entry.tool, {
         material,
         requiredDepthMm,
-        minPocketDepthMm: analysis.minPocketDepthMm
+        minPocketDepthMm: analysis.minPocketDepthMm,
+        minThicknessMm: analysis.minThicknessMm
       });
       if (!check.ok) return;
       eligible.push({
@@ -488,7 +507,7 @@
         .filter((e) => e.tool.tool_type === 'drill'
           && e.tool.catalog_only !== true
           && e.tool.cam_supported !== false
-          && Number(e.tool.diameter_mm) >= 2.0
+          && Math.abs(Number(e.tool.diameter_mm) - pinDiaMm) <= 0.05 + 1e-9
           && effectiveFluteMm(e.tool) + 1e-6 >= needPinDepth)
         .map((e) => ({
           id: e.tool.id,
@@ -497,7 +516,7 @@
           fluteMm: effectiveFluteMm(e.tool),
           source: e.source
         }))
-        .sort((a, b) => Math.abs(a.diameterMm - 6.0) - Math.abs(b.diameterMm - 6.0))
+        .sort((a, b) => Math.abs(a.diameterMm - pinDiaMm) - Math.abs(b.diameterMm - pinDiaMm))
         .slice(0, 3);
     }
 
@@ -561,6 +580,46 @@
         title: 'Kedalaman masuk pisau kompresi ini untuk HPL belum terverifikasi',
         explanation: 'Untuk melindungi lapisan HPL dari gompal, pisau kompresi katalog perlu data kedalaman masuk dari produsen.',
         actionHint: 'Pilih pisau rata/down-cut dari daftar Langkah 2, atau minta operator PT memverifikasinya.'
+      },
+      compression_entry_too_shallow: {
+        title: 'Papan atau kantong terlalu dangkal untuk pisau kompresi HPL',
+        explanation: 'Pisau kompresi membutuhkan kedalaman masuk melewati panjang bilah up-cut agar lapisan atas HPL tidak gompal, sedangkan papan atau kantong ini lebih dangkal.',
+        actionHint: 'Gunakan pisau down-cut atau pisau rata di Langkah 2, atau perdalam kantong melewati zona masuk pisau kompresi.'
+      },
+      S3D_GRID_BUDGET: {
+        title: 'Resolusi ukiran 3D terlalu padat dan melewati batas hitungan',
+        explanation: 'Kombinasi ukuran bidang 3D dan jarak geser perapian yang terlalu rapat menghasilkan titik grid melebihi batas kerja sistem.',
+        actionHint: 'Perbesar jarak geser perapian akhir (%) di tab Lanjutan & 3D, atau gunakan pisau perapian berdiameter lebih besar.'
+      },
+      chamfer_severs_tabs: {
+        title: 'Talang tepi miring memotong habis jembatan penahan (tab)',
+        explanation: 'Lebar atau kedalaman talang tepi menembus ke zona jembatan penahan sehingga kepingan papan berisiko terlepas saat dipotong.',
+        actionHint: 'Kurangi lebar talang tepi, tambah tinggi jembatan penahan, atau matikan talang tepi pada pemotongan dua sisi.'
+      },
+      pocket_partial_unreachable: {
+        title: 'Sebagian area kantong terlalu sempit untuk diameter pisau',
+        explanation: 'Ada sudut atau celah sempit di dalam kantong yang tidak dapat dimasuki oleh pisau pilihan saat ini sehingga sebagian bahan tersisa.',
+        actionHint: 'Gunakan mata pisau berdiameter lebih kecil atau lebarkan celah kantong di model SketchUp.'
+      },
+      air_cut_below_surface_3d: {
+        title: 'Operasi lanjutan memotong di udara di bawah permukaan ukiran 3D',
+        explanation: 'Jalur ukir V atau talang tepi berada pada area yang sudah dikikis lebih dalam oleh permukaan 3D sehingga pisau berisiko bergerak di udara atau menabrak tepi.',
+        actionHint: 'Periksa batas ukiran 3D dan area ukir V/talang di model, atau pisahkan pengerjaannya.'
+      },
+      low_chipload: {
+        title: 'Kikisan per gigi (chipload) terlalu tipis, pisau berisiko menggesek panas',
+        explanation: 'Kecepatan gerak terlalu lambat dibanding putaran spindel sehingga pisau hanya menggesek bahan dan menimbulkan panas berlebih atau gosong.',
+        actionHint: 'Naikkan kecepatan gerak (feed rate) atau turunkan putaran spindel (RPM) di pustaka mata pisau.'
+      },
+      unsafe_tool_cut_parameters: {
+        title: 'Parameter kecepatan atau putaran mata pisau tidak aman',
+        explanation: 'Kombinasi diameter pisau, kecepatan gerak, atau putaran spindel (RPM) melampaui batas aman fisik mesin dan mata pisau.',
+        actionHint: 'Sesuaikan RPM, kecepatan gerak, atau diameter pisau di tab Pisau sesuai spesifikasi produsen alat.'
+      },
+      chamfer_exceeds_part_width: {
+        title: 'Lebar talang tepi melebihi lebar bagian papan yang sempit',
+        explanation: 'Lebar talang tepi terlalu besar untuk bagian papan yang ramping sehingga berisiko mengikis habis permukaan atas papan.',
+        actionHint: 'Perkecil lebar talang tepi agar menyisakan bidang atas yang cukup pada seluruh papan.'
       },
       empty_operation: {
         title: 'Ada operasi yang tidak menghasilkan jalur potong',
@@ -681,6 +740,8 @@
       lines.push(`- Sisi potong: DUA SISI (${axisText}, pasak posisi Ø${fmt(ctx.pinDiaMm, 1)} mm)`);
       if (ctx.pinDrills && ctx.pinDrills.length) {
         lines.push(`- Mata bor pasak yang cocok: ${ctx.pinDrills.map((d) => `${d.name} (Ø${fmt(d.diameterMm, 1)} mm, jangkauan ${fmt(d.fluteMm, 0)} mm)`).join('; ')}`);
+      } else {
+        lines.push(`- Peringatan bor pasak: belum ada mata bor Ø${fmt(ctx.pinDiaMm || 6, 1)} mm yang cukup panjang di pustaka atau katalog.`);
       }
     } else {
       lines.push('- Sisi potong: SATU SISI (dari permukaan atas)');

@@ -178,6 +178,7 @@
         pos: lastResult ? lastResult.machinePos : [0, 0, 0],
         activeSegment: lastResult ? lastResult.activeSegment : null,
         collisionsUpToNow: lastResult ? lastResult.collisionsUpToNow : 0,
+        aborted: !!(lastResult && lastResult.aborted),
         collisions: normalizeCollisions(kernel ? kernel.collisions : []),
         simReports: cam ? cam.sim_reports : [],
         initError: initError,
@@ -309,7 +310,13 @@
     function rebuild() {
       if (!kernel) { syncScrapToRenderer(true); renderFrame(); return; }
       try { lastResult = kernel.seekToSegment(index, frac); }
-      catch (e) { lastResult = { pos: [0, 0, 0], activeSegment: null, collisionsUpToNow: 0, dirtyRect: null }; }
+      catch (e) { lastResult = { pos: [0, 0, 0], activeSegment: null, collisionsUpToNow: 0, dirtyRect: null, aborted: false }; }
+      if (lastResult && lastResult.aborted) {
+        playing = false;
+        index = finite(lastResult.appliedIndex, index);
+        frac = finite(lastResult.appliedFrac, frac);
+        progress = total > 0 ? clamp((index + frac) / total, 0, 1) : 0;
+      }
       syncScrapToRenderer(true);
       renderFrame();
     }
@@ -423,11 +430,14 @@
       });
       if (cam && Array.isArray(cam.sim_reports)) cam.sim_reports.forEach(function (report) {
         if (report && report.sheet_index != null && Number(report.sheet_index) !== sheetIndex) return;
+        var reportSide = report && report.side ? (isBottom(report.side) ? 'bottom' : 'top') : null;
+        if (!combined && reportSide && reportSide !== side) return;
         var reports = report && Array.isArray(report.collisions) ? report.collisions : [];
         reports.forEach(function (c) {
           if (!c || typeof c !== 'object') return;
           var passId = String(c.pass_id || c.passId || '');
           var cSide = String(c.side || (report && report.side) || 'top').toLowerCase().indexOf('bot') >= 0 ? 'bottom' : 'top';
+          if (!combined && cSide !== side) return;
           var localIdx = finite(c.seg_index, finite(c.segIndex, finite(c.segment_index, NaN)));
           var globalIdx = NaN;
           if (passId && isFinite(localIdx) && localIdx >= 0) {
@@ -439,8 +449,17 @@
                 if (cand <= p.endIndex) { globalIdx = cand; break; }
               }
             }
-          } else if (!passId) {
-            globalIdx = localIdx;
+          } else if (!passId && isFinite(localIdx) && localIdx >= 0) {
+            var rem = localIdx;
+            for (var si = 0; si < passes.length; si++) {
+              var sp = passes[si];
+              if (!sp || sp.side !== cSide || (sp.sheetIndex != null && sp.sheetIndex !== sheetIndex)) continue;
+              var count = sp.endIndex - sp.startIndex + 1;
+              if (count > 0) {
+                if (rem < count) { globalIdx = sp.startIndex + rem; break; }
+                rem -= count;
+              }
+            }
           }
           pushMapped(c, globalIdx, passId);
         });
@@ -582,6 +601,7 @@
           widthMm: widthMm, lengthMm: lengthMm, thicknessMm: thicknessMm,
           originX: originX, originY: originY, material: material,
           sheetWidthMm: widthMm, sheetLengthMm: lengthMm,
+          sheetIndex: sheetIndex,
           side: side,
           pieces: Array.isArray(sheet.pieces) ? sheet.pieces : [],
           toolpaths: selectedToolpaths, tools: tools,

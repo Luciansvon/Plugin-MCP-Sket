@@ -2,7 +2,7 @@ use crate::model::{
     SafetyCheck, SheetPlacement, Surface3dConfig, ToolSpec, ToolpathPass, ToolpathSegment,
 };
 use crate::phase2_cam25d::effective_tool;
-use crate::sim_engine::tool_z_offset;
+use crate::sim_engine::{cutter_radius, tool_z_offset};
 
 fn append_finish_row(
     segments: &mut Vec<ToolpathSegment>,
@@ -61,7 +61,7 @@ fn append_finish_layer(
     for (i, &p) in points.iter().enumerate().skip(1) {
         let dz = p[2] - points[anchor][2];
         let slope = dz / length(points[anchor], p);
-        if slope < min_slope || slope > max_slope {
+        if slope < min_slope - 1e-10 || slope > max_slope + 1e-10 {
             push_cut(points[anchor], points[i - 1]);
             anchor = i - 1;
             min_slope = f64::NEG_INFINITY;
@@ -82,6 +82,44 @@ fn append_finish_layer(
         move_kind: "rapid".to_string(),
         feed_mm_min: 3000.0,
     });
+}
+
+// Clip in XY before indexing raster cells. Interpolate Z on the original
+// triangle plane, so out-of-domain vertices cannot raise the border cells.
+fn clip_triangle(tri: [[f64; 3]; 3], lo: [f64; 2], hi: [f64; 2], out: &mut Vec<[[f64; 3]; 3]>) {
+    if tri
+        .iter()
+        .all(|p| (0..2).all(|i| p[i] >= lo[i] && p[i] <= hi[i]))
+    {
+        out.push(tri);
+        return;
+    }
+    let mut poly = tri.to_vec();
+    for axis in 0..2 {
+        for (limit, sign) in [(lo[axis], 1.), (hi[axis], -1.)] {
+            let mut clipped = Vec::with_capacity(poly.len() + 1);
+            for (&a, &b) in poly.iter().zip(poly.iter().cycle().skip(1)) {
+                let inside_a = (a[axis] - limit) * sign >= 0.;
+                let inside_b = (b[axis] - limit) * sign >= 0.;
+                if inside_a {
+                    clipped.push(a);
+                }
+                if inside_a != inside_b {
+                    let t = (limit - a[axis]) / (b[axis] - a[axis]);
+                    let mut q = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t);
+                    q[axis] = limit;
+                    clipped.push(q);
+                }
+            }
+            if clipped.len() < 3 {
+                return;
+            }
+            poly = clipped;
+        }
+    }
+    for pair in poly[1..].windows(2) {
+        out.push([poly[0], pair[0], pair[1]]);
+    }
 }
 
 fn barycentric_z(p: [f64; 2], tri: &[[f64; 3]; 3]) -> Option<f64> {
@@ -196,8 +234,10 @@ fn footprint_segment_inside(
 /// follow that radius instead of the full shank diameter (which leaves ridges).
 fn rough_stepover_mm(tool: &ToolSpec) -> f64 {
     if tool.tool_type == "tapered_ball" && tool.tip_radius_mm > 0.0 {
-        (2.0 * tool.tip_radius_mm * (tool.stepover_pct / 100.0))
-            .clamp(0.1, 2.0 * tool.tip_radius_mm)
+        let max_step = 2.0 * tool.tip_radius_mm;
+        (max_step * tool.stepover_pct / 100.)
+            .min(max_step)
+            .max(0.01_f64.min(max_step))
     } else {
         (tool.diameter_mm * (tool.stepover_pct / 100.0).clamp(0.01, 1.0)).min(tool.diameter_mm)
     }
@@ -244,6 +284,7 @@ pub fn generate_3d_checked(
             level: "error".to_string(),
             code: code.to_string(),
             message,
+            part_id: None,
         });
     };
     if !safe_z.is_finite() || !cfg.stock_to_leave_mm.is_finite() || cfg.stock_to_leave_mm < 0.0 {
@@ -343,13 +384,19 @@ pub fn generate_3d_checked(
                         "part {} has surface Z outside stock [-{:.3}, 0] mm; values were clamped",
                         piece.part_id, piece.thickness_mm
                     ),
+                    part_id: Some(piece.part_id.clone()),
                 });
             }
             let mut out = *tri;
             for v in &mut out {
                 v[2] = v[2].clamp(-piece.thickness_mm, 0.0);
             }
-            tris.push(out);
+            clip_triangle(
+                out,
+                [piece.x_mm, piece.y_mm],
+                [piece.x_mm + piece.width_mm, piece.y_mm + piece.height_mm],
+                &mut tris,
+            );
         }
 
         // Limit both requested stepover and spacing along each raster. Do not cap a
@@ -455,7 +502,6 @@ pub fn generate_3d_checked(
             .iter_mut()
             .filter(|z| !z.is_finite())
             .for_each(|z| *z = 0.0);
-        let min_surf_z = raw_z.iter().copied().fold(0.0f64, f64::min);
 
         let fallback_outline = [
             [piece.x_mm, piece.y_mm],
@@ -480,16 +526,55 @@ pub fn generate_3d_checked(
             return Vec::new();
         }
 
-        let extra = 0.5 * dx.hypot(dy) + dx.max(dy) * 0.5;
-        let largest = rough_tool.diameter_mm.max(finish_tool.diameter_mm) * 0.5
-            + extra
-            + cfg.stock_to_leave_mm;
-        let work =
-            cells as f64 * (2.0 * (largest / dx).ceil() + 1.) * (2.0 * (largest / dy).ceil() + 1.);
+        let in_material: Vec<bool> = (0..cells)
+            .map(|i| {
+                let point = [
+                    piece.x_mm + (i % nx) as f64 * dx,
+                    piece.y_mm + (i / nx) as f64 * dy,
+                ];
+                inside_polygon(point, outline)
+                    && !piece
+                        .through_holes
+                        .iter()
+                        .any(|hole| inside_polygon(point, hole))
+            })
+            .collect();
+        let min_surf_z = raw_z
+            .iter()
+            .zip(&in_material)
+            .filter_map(|(&z, &inside)| inside.then_some(z))
+            .fold(0_f64, f64::min);
+        if min_surf_z >= -0.001 {
+            safety.push(SafetyCheck {
+                level: "warning".into(),
+                code: "S3D_FLAT_SURFACE".into(),
+                message: format!(
+                    "Relief '{}' datar pada permukaan stok. Lintasan 3D dilewati.",
+                    piece.name
+                ),
+                part_id: Some(piece.part_id.clone()),
+            });
+            continue;
+        }
+
+        let angle = cfg.raster_angle_deg.rem_euclid(180.);
+        let along_y = (angle - 90.).abs() <= 25.;
+        if angle > 25. && !along_y {
+            fail(
+                safety,
+                "S3D_RASTER_ANGLE_UNSUPPORTED",
+                format!(
+                    "part {} requests {:.2} degree raster; only 0 or 90 degree rasters are supported",
+                    piece.part_id, angle
+                ),
+            );
+            return Vec::new();
+        }
+
         let layers = (-min_surf_z / finish_tool.pass_depth_mm.min(rough_tool.pass_depth_mm))
             .ceil()
             .max(1.);
-        if work > 500_000_000. || layers > 4096. || cells as f64 * layers > 40_000_000. {
+        if layers > 4096. || cells as f64 * layers > 40_000_000. {
             fail(
                 safety,
                 "S3D_GRID_BUDGET",
@@ -497,48 +582,73 @@ pub fn generate_3d_checked(
             );
             return Vec::new();
         }
-        // Apply tool tip radius compensation (ball-nose or end-mill gouge avoidance)
-        let compensate = |tool: &ToolSpec, stock: f64| -> Vec<f64> {
-            let rad = tool.diameter_mm * 0.5;
+        // Charge only raster rows that will actually be used. Keep every source
+        // cell for roughing too: thin ridges between two rows still matter.
+        let mut remaining = 500_000_000usize;
+        let mut compensate = |tool: &ToolSpec, stock: f64, stride: usize| -> Option<Vec<f64>> {
+            let rad = cutter_radius(tool);
+            let extra = 0.5 * dx.hypot(dy);
             let cell_r_x = (((rad + extra + stock) / dx).ceil() as isize).min(nx as isize - 1);
             let cell_r_y = (((rad + extra + stock) / dy).ceil() as isize).min(ny as isize - 1);
+            let area = ((2 * cell_r_x + 1) as usize).saturating_mul((2 * cell_r_y + 1) as usize);
+            if area > 1_000_000 {
+                return None;
+            }
             let mut kernel = Vec::new();
             for oy in -cell_r_y..=cell_r_y {
                 for ox in -cell_r_x..=cell_r_x {
-                    // A grid sample stands for its whole cell. Include its cell half-diagonal
-                    // in the footprint test, then use the nearest possible radius for a
-                    // conservative tool-height offset.
-                    let center_distance = (ox as f64 * dx).hypot(oy as f64 * dy);
-                    let nearest = (center_distance - extra - stock).max(0.0);
+                    let nearest = ((ox as f64 * dx).hypot(oy as f64 * dy) - extra - stock).max(0.);
                     if nearest <= rad {
-                        if let Some(offset) = tool_z_offset(tool, nearest) {
+                        let offset = tool_z_offset(tool, nearest)?;
+                        // No stock is higher than zero. A higher part of the
+                        // cutter can never affect even the deepest sample.
+                        if offset < -min_surf_z && offset <= tool.flute_length_mm {
                             kernel.push((ox, oy, offset));
                         }
                     }
                 }
             }
-            let mut out = vec![0.0f64; nx * ny];
-            for iy in 0..ny {
+            kernel.sort_unstable_by(|a, b| a.2.total_cmp(&b.2));
+            let mut out = vec![0.0f64; cells];
+            for iy in (0..ny).step_by(stride) {
                 for ix in 0..nx {
-                    let mut z_safe = raw_z[iy * nx + ix];
+                    let index = iy * nx + ix;
+                    if !in_material[index] {
+                        continue;
+                    }
+                    let mut z_safe = raw_z[index];
                     for &(ox, oy, offset) in &kernel {
+                        if offset >= -z_safe {
+                            break;
+                        }
+                        remaining = remaining.checked_sub(1)?;
                         let sx = ix as isize + ox;
                         let sy = iy as isize + oy;
                         if sx < 0 || sy < 0 || sx >= nx as isize || sy >= ny as isize {
                             continue;
                         }
-                        let sample_z = raw_z[(sy as usize) * nx + (sx as usize)];
-                        z_safe = z_safe.max(sample_z - offset);
+                        let source = sy as usize * nx + sx as usize;
+                        if in_material[source] {
+                            z_safe = z_safe.max(raw_z[source] - offset);
+                        }
                     }
-                    out[iy * nx + ix] = z_safe.clamp(-piece.thickness_mm, 0.0);
+                    out[index] = z_safe;
                 }
             }
-            out
+            Some(out)
         };
 
         // 1. 3D Roughing Pass
         if min_surf_z < -0.2 {
-            let rough_grid = compensate(&rough_tool, cfg.stock_to_leave_mm);
+            let stride = ((rough_stepover_mm(&rough_tool) / dy.max(1e-9)).floor() as usize).max(1);
+            let Some(rough_grid) = compensate(&rough_tool, cfg.stock_to_leave_mm, stride) else {
+                fail(
+                    safety,
+                    "S3D_GRID_BUDGET",
+                    "Beban kompensasi kasar terlalu besar.".into(),
+                );
+                return Vec::new();
+            };
             let mut rough_segs = Vec::new();
             let step_z = rough_tool.pass_depth_mm;
             let min_rough_z = rough_grid.iter().copied().fold(0.0f64, f64::min);
@@ -546,9 +656,6 @@ pub fn generate_3d_checked(
             // not degenerate to a plunge at an isolated mesh sample.
             let max_depth = (-min_rough_z - cfg.stock_to_leave_mm - 0.05).max(0.0);
             let levels = (max_depth / step_z).ceil() as usize;
-            let rough_stepover = rough_stepover_mm(&rough_tool);
-            let stride = ((rough_stepover / dy.max(1e-9)).floor() as usize).max(1);
-
             for lvl in 1..=levels {
                 if rough_segs.len() > 250_000 {
                     fail(
@@ -574,7 +681,7 @@ pub fn generate_3d_checked(
                             [px, py],
                             outline,
                             &piece.through_holes,
-                            rough_tool.diameter_mm * 0.5,
+                            cutter_radius(&rough_tool),
                         );
                         if inside && target_z <= z_lvl + 1e-6 {
                             if span_start.is_none() {
@@ -594,7 +701,7 @@ pub fn generate_3d_checked(
                                 [x1, py],
                                 outline,
                                 &piece.through_holes,
-                                rough_tool.diameter_mm * 0.5,
+                                cutter_radius(&rough_tool),
                             );
                             if segments_inside && (x1 - x0).abs() > 0.2 {
                                 rough_segs.push(ToolpathSegment {
@@ -627,7 +734,7 @@ pub fn generate_3d_checked(
                             [x1, py],
                             outline,
                             &piece.through_holes,
-                            rough_tool.diameter_mm * 0.5,
+                            cutter_radius(&rough_tool),
                         );
                         if segments_inside && (x1 - x0).abs() > 0.2 {
                             rough_segs.push(ToolpathSegment {
@@ -688,23 +795,15 @@ pub fn generate_3d_checked(
         }
 
         // 2. 3D Finishing Pass (raster along X or Y depending on raster_angle_deg)
-        let fin_grid = compensate(&finish_tool, 0.);
-        let mut fin_segs = Vec::new();
-        let along_y = (cfg.raster_angle_deg - 90.0).abs() < 25.0;
-        // Only axis-aligned rasters are currently implemented. A non-cardinal angle
-        // is not silently interpreted as horizontal: make the chosen axis explicit.
-        let angle = cfg.raster_angle_deg.rem_euclid(180.0);
-        if angle > 25.0 && (angle - 90.0).abs() > 25.0 {
+        let Some(fin_grid) = compensate(&finish_tool, 0., 1) else {
             fail(
                 safety,
-                "S3D_RASTER_ANGLE_UNSUPPORTED",
-                format!(
-                    "part {} requests {:.2} degree raster; only 0 or 90 degree rasters are supported",
-                    piece.part_id, angle
-                ),
+                "S3D_GRID_BUDGET",
+                "Beban kompensasi akhir terlalu besar.".into(),
             );
             return Vec::new();
-        }
+        };
+        let mut fin_segs = Vec::new();
         if along_y {
             for ix in 0..nx {
                 let px = piece.x_mm + (ix as f64) * dx;
@@ -720,7 +819,7 @@ pub fn generate_3d_checked(
                         [point[0], point[1]],
                         outline,
                         &piece.through_holes,
-                        finish_tool.diameter_mm * 0.5,
+                        cutter_radius(&finish_tool),
                     ) {
                         if run.last().is_none_or(|last: &[f64; 3]| {
                             footprint_segment_inside(
@@ -728,7 +827,7 @@ pub fn generate_3d_checked(
                                 [point[0], point[1]],
                                 outline,
                                 &piece.through_holes,
-                                finish_tool.diameter_mm * 0.5,
+                                cutter_radius(&finish_tool),
                             )
                         }) {
                             run.push(point);
@@ -765,7 +864,7 @@ pub fn generate_3d_checked(
                         [point[0], point[1]],
                         outline,
                         &piece.through_holes,
-                        finish_tool.diameter_mm * 0.5,
+                        cutter_radius(&finish_tool),
                     ) {
                         if run.last().is_none_or(|last: &[f64; 3]| {
                             footprint_segment_inside(
@@ -773,7 +872,7 @@ pub fn generate_3d_checked(
                                 [point[0], point[1]],
                                 outline,
                                 &piece.through_holes,
-                                finish_tool.diameter_mm * 0.5,
+                                cutter_radius(&finish_tool),
                             )
                         }) {
                             run.push(point);
@@ -1094,5 +1193,180 @@ mod tests {
                 .any(|c| c.code == "S3D_FLUTE_REACH_INSUFFICIENT" && c.level == "error"),
             "expected S3D_FLUTE_REACH_INSUFFICIENT, got: {checks:?}"
         );
+    }
+
+    fn plane(w: f64, h: f64, z: f64) -> SheetPlacement {
+        fixture(
+            w,
+            h,
+            vec![
+                [[0., 0., z], [w, 0., z], [w, h, z]],
+                [[0., 0., z], [w, h, z], [0., h, z]],
+            ],
+        )
+    }
+
+    #[test]
+    fn tiny_taper_rough_step_is_positive_and_never_exceeds_tip() {
+        let mut tool = default_tools()
+            .into_iter()
+            .find(|t| t.id == "taper_ball_r1")
+            .unwrap();
+        for r in [0.04, 0.001] {
+            tool.tip_radius_mm = r;
+            let step = rough_stepover_mm(&tool);
+            assert!(step > 0. && step <= 2. * r);
+        }
+    }
+
+    #[test]
+    fn chair_seat_with_taper_and_roughing_stays_in_budget() {
+        let sh = fixture(
+            440.,
+            420.,
+            vec![
+                [[0., 0., 0.], [440., 0., 0.], [220., 210., -8.]],
+                [[440., 0., 0.], [440., 420., 0.], [220., 210., -8.]],
+                [[440., 420., 0.], [0., 420., 0.], [220., 210., -8.]],
+                [[0., 420., 0.], [0., 0., 0.], [220., 210., -8.]],
+            ],
+        );
+        let cfg = Surface3dConfig {
+            finishing_tool_id: "taper_ball_r1".into(),
+            ..config()
+        };
+        let mut checks = Vec::new();
+        let paths = generate_3d_checked(&sh, "top", &default_tools(), "mdf", &cfg, 5., &mut checks);
+        assert!(checks.is_empty(), "{checks:?}");
+        assert_eq!(paths.len(), 2);
+        assert!(paths.iter().map(|p| p.segments.len()).sum::<usize>() < 250_000);
+        assert!(paths[1].segments.iter().any(|s| s.to[2] < -7.8));
+    }
+
+    #[test]
+    fn tip_diameter_catalog_still_compensates_steep_taper_walls() {
+        let mut tools = default_tools();
+        let taper = tools.iter_mut().find(|t| t.id == "taper_ball_r1").unwrap();
+        taper.diameter_mm = 2.;
+        taper.shank_diameter_mm = 6.;
+        let cfg = Surface3dConfig {
+            finishing_tool_id: "taper_ball_r1".into(),
+            ..config()
+        };
+        let mut sh = plane(24., 18., -14.);
+        sh.pieces[0].surface_triangles.extend([
+            [[0., 0., 0.], [12., 0., 0.], [12., 18., 0.]],
+            [[0., 0., 0.], [12., 18., 0.], [0., 18., 0.]],
+        ]);
+        let paths = generate_3d_surface_passes(&sh, "top", &tools, "mdf", &cfg, 5.);
+        let finish = paths.last().unwrap();
+        let z = finish
+            .segments
+            .iter()
+            .filter(|s| {
+                s.move_kind == "cut"
+                    && s.from[0].min(s.to[0]) <= 13.5
+                    && s.from[0].max(s.to[0]) >= 13.5
+            })
+            .map(|s| s.from[2] + (s.to[2] - s.from[2]) * (13.5 - s.from[0]) / (s.to[0] - s.from[0]))
+            .fold(0_f64, f64::min);
+        assert!(z > -6.5 && z < -2., "wall z={z}");
+    }
+
+    #[test]
+    fn flat_surface_is_a_warning_and_no_empty_operation() {
+        let mut checks = Vec::new();
+        let paths = generate_3d_checked(
+            &plane(30., 30., 0.),
+            "top",
+            &default_tools(),
+            "mdf",
+            &config(),
+            5.,
+            &mut checks,
+        );
+        assert!(paths.is_empty());
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].level, "warning");
+    }
+
+    #[test]
+    fn outside_triangles_do_not_lift_the_edge() {
+        let mut sh = plane(36., 36., -4.);
+        sh.pieces[0]
+            .surface_triangles
+            .push([[-4., 0., 0.], [-1., 0., 0.], [-1., 36., 0.]]);
+        sh.pieces[0]
+            .surface_triangles
+            .push([[-8., 5., 0.], [0., 5., -4.], [1., 6., -5.]]);
+        let paths = generate_3d_surface_passes(&sh, "top", &default_tools(), "mdf", &config(), 5.);
+        let edge = paths
+            .last()
+            .unwrap()
+            .segments
+            .iter()
+            .filter(|s| s.move_kind == "cut" && (s.from[0] == 0. || s.to[0] == 0.));
+        assert!(edge.clone().count() > 10);
+        assert!(edge.into_iter().all(|s| s.from[2] < -1. && s.to[2] < -1.));
+    }
+
+    #[test]
+    fn cutout_and_hole_do_not_create_phantom_stock() {
+        let mut sh = plane(36., 36., -4.);
+        sh.pieces[0].outline = vec![
+            [0., 0.],
+            [36., 0.],
+            [36., 18.],
+            [18., 18.],
+            [18., 36.],
+            [0., 36.],
+        ];
+        sh.pieces[0]
+            .through_holes
+            .push(vec![[6., 6.], [12., 6.], [12., 12.], [6., 12.]]);
+        sh.pieces[0].surface_triangles.extend([
+            [[19., 19., 0.], [35., 19., 0.], [19., 35., 0.]],
+            [[6., 6., 0.], [11., 6., 0.], [6., 11., 0.]],
+        ]);
+        let paths = generate_3d_surface_passes(&sh, "top", &default_tools(), "mdf", &config(), 5.);
+        let finish = paths.last().unwrap();
+        let border = finish
+            .segments
+            .iter()
+            .filter(|s| s.move_kind == "cut" && s.from[1] > 21. && s.from[1] < 26.);
+        assert!(border.clone().count() > 0);
+        assert!(border.map(|s| s.from[2].max(s.to[2])).all(|z| z < -1.));
+    }
+
+    #[test]
+    fn raster_orientation_uses_normalized_angle() {
+        let sh = plane(36., 36., -2.);
+        for angle in [-90., 270., 170., -10.] {
+            let cfg = Surface3dConfig {
+                raster_angle_deg: angle,
+                ..config()
+            };
+            let mut checks = Vec::new();
+            let paths =
+                generate_3d_checked(&sh, "top", &default_tools(), "mdf", &cfg, 5., &mut checks);
+            if angle == 170. || angle == -10. {
+                assert!(
+                    paths.is_empty()
+                        && checks
+                            .iter()
+                            .any(|c| c.code == "S3D_RASTER_ANGLE_UNSUPPORTED")
+                );
+            } else {
+                assert!(
+                    paths
+                        .last()
+                        .unwrap()
+                        .segments
+                        .iter()
+                        .filter(|s| s.move_kind == "cut")
+                        .all(|s| s.from[0] == s.to[0])
+                );
+            }
+        }
     }
 }

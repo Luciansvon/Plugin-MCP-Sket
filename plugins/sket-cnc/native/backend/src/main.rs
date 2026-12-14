@@ -70,6 +70,20 @@ fn measure_bounds(points_mm: &[[f64; 3]]) -> Result<Bounds, JobError> {
     })
 }
 
+fn sheet_needs_flip(sh: &model::SheetPlacement) -> bool {
+    sh.pieces.iter().any(|p| {
+        p.side == "bottom"
+            || p.pockets.iter().any(|pk| pk.side == "bottom")
+            || p.drills.iter().any(|d| d.side == "bottom")
+    })
+}
+
+pub(crate) fn sheet_should_flip(sh: &model::SheetPlacement, any_bottom_sheet: bool) -> bool {
+    // Mixed-thickness jobs with explicit bottom features keep single-sided
+    // sheets unflipped, while top-only flip-and-release jobs still flip when requested.
+    !any_bottom_sheet || sheet_needs_flip(sh)
+}
+
 fn generate_cam(request_cmd: &Command) -> Result<GenerateCamResult, JobError> {
     validate_generate_command(request_cmd)?;
     let Command::GenerateCam {
@@ -101,7 +115,11 @@ fn generate_cam(request_cmd: &Command) -> Result<GenerateCamResult, JobError> {
     let cam_sheet = validation::planning_sheet(request_cmd, &tool_list)?;
     let (sheets, unplaced, _) = nest_parts(parts, &cam_sheet, corner_relief)?;
     let flip = double_sided.as_ref().filter(|cfg| cfg.enabled);
-    let ds_enabled = flip.is_some();
+    let any_bottom_sheet = sheets.iter().any(sheet_needs_flip);
+    let ds_enabled = flip.is_some()
+        && sheets
+            .iter()
+            .any(|sh| sheet_should_flip(sh, any_bottom_sheet));
     let dxf_content = build_dxf_with_flip(&sheets, flip.map(|cfg| cfg.flip_axis.as_str()));
     let mut safety_checks = Vec::new();
     let mut review = model::CamReview::default();
@@ -110,6 +128,7 @@ fn generate_cam(request_cmd: &Command) -> Result<GenerateCamResult, JobError> {
     let mut segment_count = 0usize;
 
     for sh in &sheets {
+        let flip = flip.filter(|_| sheet_should_flip(sh, any_bottom_sheet));
         let mirrored = flip.map(|cfg| mirror_sheet_for_bottom(sh, &cfg.flip_axis));
         if let Some(cfg) = flip {
             match build_registration_pins_checked(
@@ -136,7 +155,7 @@ fn generate_cam(request_cmd: &Command) -> Result<GenerateCamResult, JobError> {
                 &tool_list,
                 material,
                 ops_25d,
-                !ds_enabled || side == "bottom",
+                flip.is_none() || side == "bottom",
                 &mut safety_checks,
                 &mut review,
             ));
@@ -159,7 +178,7 @@ fn generate_cam(request_cmd: &Command) -> Result<GenerateCamResult, JobError> {
                     material,
                     cfg,
                     ops_25d,
-                    !ds_enabled || side == "bottom",
+                    flip.is_none() || side == "bottom",
                     &mut safety_checks,
                 ));
             }
@@ -217,6 +236,7 @@ fn generate_cam(request_cmd: &Command) -> Result<GenerateCamResult, JobError> {
                 unplaced.len(),
                 unplaced.join(", ")
             ),
+            part_id: None,
         });
     }
 
@@ -225,7 +245,23 @@ fn generate_cam(request_cmd: &Command) -> Result<GenerateCamResult, JobError> {
     let mut est_min = 0.0;
     let mut min_z = 0.0f64;
 
+    let mut spindle = None;
+    let mut checked_tools = std::collections::HashSet::new();
     for pass in &all_passes {
+        if checked_tools.insert(&pass.tool_id) && pass.tool_id != ops_25d.profile_tool_id {
+            let effective = phase2_cam25d::effective_tool(&tool_list, &pass.tool_id, material);
+            phase2_cam25d::check_chipload(&effective, &mut safety_checks);
+        }
+        let state = (
+            pass.sheet_index,
+            pass.side.as_str(),
+            pass.tool_number,
+            pass.spindle_rpm,
+        );
+        if spindle != Some(state) {
+            est_min += 3.0 / 60.0; // G4 P3 on each spindle start, including new files.
+            spindle = Some(state);
+        }
         for seg in &pass.segments {
             let d = dist3(seg.from, seg.to);
             min_z = min_z.min(seg.from[2]).min(seg.to[2]);
@@ -252,12 +288,13 @@ fn generate_cam(request_cmd: &Command) -> Result<GenerateCamResult, JobError> {
     };
 
     let mut sim_reports = Vec::new();
-    let sides: &[_] = if ds_enabled {
-        &["top", "bottom"]
-    } else {
-        &["top"]
-    };
     for sheet in &sheets {
+        let flip = flip.filter(|_| sheet_should_flip(sheet, any_bottom_sheet));
+        let sides: &[_] = if flip.is_some() {
+            &["top", "bottom"]
+        } else {
+            &["top"]
+        };
         for &side in sides {
             let report = sim_engine::simulate_sheet(
                 sheet,
@@ -281,6 +318,7 @@ fn generate_cam(request_cmd: &Command) -> Result<GenerateCamResult, JobError> {
                         collision.position_mm[1],
                         collision.position_mm[2]
                     ),
+                    part_id: None,
                 });
             }
             sim_reports.push(report);
@@ -359,7 +397,10 @@ fn generate_cam(request_cmd: &Command) -> Result<GenerateCamResult, JobError> {
             let mut alt = cfg.clone();
             alt.pin_diameter_mm = t.diameter_mm;
             if !sheets.is_empty()
-                && sheets.iter().all(|sh| {
+                && sheets
+                    .iter()
+                    .filter(|sh| sheet_should_flip(sh, any_bottom_sheet))
+                    .all(|sh| {
                     build_registration_pins_checked(
                         sh,
                         &alt,
@@ -473,14 +514,28 @@ fn run(input: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
             },
         );
     }
-    let request: Request = serde_json::from_slice(&bytes)?;
+    let (job_id, outcome) = match serde_json::from_slice::<Request>(&bytes) {
+        Ok(request) => {
+            let outcome = solve(&request);
+            (request.job_id, outcome)
+        }
+        Err(_) => (
+            header.job_id,
+            Outcome::Failed {
+                error: JobError {
+                    code: "invalid_request",
+                    message: "Format permintaan tidak valid. Periksa nama dan tipe kolom.",
+                },
+            },
+        ),
+    };
 
     write_response(
         output,
         &Response {
             schema_version: SCHEMA_VERSION,
-            job_id: &request.job_id,
-            outcome: solve(&request),
+            job_id: &job_id,
+            outcome,
         },
     )
 }
@@ -590,6 +645,171 @@ mod tests {
             surface_triangles: vec![],
             has_3d_surface: None,
         }
+    }
+
+    #[test]
+    fn malformed_command_returns_structured_error_with_job_id() {
+        let tmp = std::env::temp_dir().join(format!("sket-cnc-request-{}", std::process::id()));
+        std::fs::create_dir(&tmp).unwrap();
+        let input = tmp.join("request.json");
+        let output = tmp.join("response.json");
+        let req = serde_json::json!({
+            "schema_version":SCHEMA_VERSION, "job_id":"a".repeat(32),
+            "command":{"operation":"measure_bounds","points_mm":[],"typo":true}
+        });
+        std::fs::write(&input, req.to_string()).unwrap();
+        run(&input, &output).unwrap();
+        let res: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&output).unwrap()).unwrap();
+        std::fs::remove_file(input).unwrap();
+        std::fs::remove_file(output).unwrap();
+        std::fs::remove_dir(tmp).unwrap();
+        assert_eq!(res["job_id"], req["job_id"]);
+        assert_eq!(res["schema_version"], SCHEMA_VERSION);
+        assert_eq!(res["state"], "failed");
+        assert_eq!(res["error"]["code"], "invalid_request");
+        assert!(res["error"]["message"].is_string());
+    }
+
+    fn small_panel() -> PartSpec {
+        serde_json::from_str(
+            r#"{"id":"p","name":"p","thickness_mm":18,
+            "outline":[[0,0],[100,0],[100,100],[0,100]]}"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn rejects_single_tabs_and_invalid_enabled_pin_config() {
+        for input in [
+            serde_json::json!({"ops_25d":{"tab_count":1}}),
+            serde_json::json!({"ops_25d":{"part_tab_counts":{"p":1}}}),
+            serde_json::json!({"double_sided":{"enabled":true,"flip_axis":"z"}}),
+            serde_json::json!({"double_sided":{"enabled":true,"pin_diameter_mm":0.0001}}),
+            serde_json::json!({"double_sided":{"enabled":true,"pin_depth_mm":-2.}}),
+        ] {
+            let mut data = input;
+            data["operation"] = "generate_cam".into();
+            data["parts"] = serde_json::json!([small_panel()]);
+            let cmd: Command = serde_json::from_value(data).unwrap();
+            assert_eq!(
+                validate_generate_command(&cmd).unwrap_err().code,
+                "invalid_parameter"
+            );
+        }
+    }
+
+    #[test]
+    fn mixed_stock_only_flips_the_sheet_with_bottom_features() {
+        let top = small_panel();
+        let mut two = small_panel();
+        two.id = "two".into();
+        two.thickness_mm = 15.;
+        two.drills.push(DrillFeature {
+            center: [50., 50.],
+            diameter_mm: 5.,
+            depth_mm: 5.,
+            side: "bottom".into(),
+        });
+        let cmd: Command = serde_json::from_value(serde_json::json!({
+            "operation":"generate_cam","parts":[top,two],
+            "double_sided":{"enabled":true,"pin_diameter_mm":5.}
+        }))
+        .unwrap();
+        let result = generate_cam(&cmd).unwrap();
+        assert_eq!(result.registration_pins.len(), 3);
+        assert_eq!(result.sim_reports.len(), 3);
+        let top_index = result
+            .sheets
+            .iter()
+            .find(|sh| !sheet_needs_flip(sh))
+            .unwrap()
+            .sheet_index;
+        let top_passes: Vec<_> = result
+            .toolpaths
+            .iter()
+            .filter(|p| p.sheet_index == top_index)
+            .collect();
+        assert_eq!(top_passes.len(), 1);
+        assert_eq!(top_passes[0].side, "top");
+        assert_eq!(top_passes[0].operation, "profile_outside");
+        assert!(
+            result
+                .dxf_content
+                .contains(&format!("S{}_TOP_CUT_OUTSIDE_Z18", top_index + 1))
+        );
+    }
+
+    #[test]
+    fn o_flute_profiles_report_side_and_low_chipload() {
+        let mut bit = default_tools()[1].clone();
+        bit.tool_type = "o_flute".into();
+        bit.feed_rate_mm_min = 400.;
+        bit.plunge_rate_mm_min = 100.;
+        bit.spindle_rpm = 18000;
+        for side in ["outside", "on", "inside"] {
+            let cmd:Command = serde_json::from_value(serde_json::json!({
+                "operation":"generate_cam","parts":[small_panel()],"tools":[bit],"material":"hardwood",
+                "ops_25d":{"profile_cut_side":side,"tab_count":0}
+            })).unwrap();
+            let r = generate_cam(&cmd).unwrap();
+            assert_eq!(r.toolpaths[0].operation, format!("profile_{side}"));
+            for code in ["no_tabs", "low_chipload"] {
+                assert!(
+                    r.safety_checks
+                        .iter()
+                        .any(|c| c.level == "warning" && c.code == code)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn helical_preference_overcut_and_shallow_compression_entry() {
+        let bore = |dia: f64, depth: f64, id: &str, material: &str| {
+            let mut p = small_panel();
+            p.drills.push(DrillFeature {
+                center: [50., 50.],
+                diameter_mm: dia,
+                depth_mm: depth,
+                side: "top".into(),
+            });
+            let cmd: Command = serde_json::from_value(serde_json::json!({
+                "operation":"generate_cam","parts":[p],"material":material,
+                "ops_25d":{"drill_mode":"helical","profile_tool_id":id,"overcut_mm":0.4}
+            }))
+            .unwrap();
+            generate_cam(&cmd).unwrap()
+        };
+        let through = bore(8., 18., "endmill_6", "softwood");
+        let pass = through
+            .toolpaths
+            .iter()
+            .find(|p| p.operation == "drill")
+            .unwrap();
+        assert_eq!(pass.tool_id, "endmill_6");
+        assert!(pass.segments.iter().any(|s| (s.to[2] + 18.4).abs() < 1e-6));
+        let fallback = bore(5., 10., "endmill_6", "softwood");
+        assert_eq!(fallback.toolpaths[0].tool_id, "drill_5");
+        let shallow = bore(9., 3., "comp_6", "plywood_hpl");
+        assert!(
+            shallow
+                .safety_checks
+                .iter()
+                .any(|s| s.code == "compression_entry_too_shallow")
+        );
+        assert!(!shallow.toolpaths.iter().any(|p| p.operation == "drill"));
+    }
+
+    #[test]
+    fn tab_repair_searches_beyond_four_decrements() {
+        let cmd: Command = serde_json::from_value(serde_json::json!({
+            "operation":"generate_cam","parts":[small_panel()],"ops_25d":{"tab_count":100}
+        }))
+        .unwrap();
+        let r = generate_cam(&cmd).unwrap();
+        assert_eq!(r.review.tab_options.get("p"), Some(&11));
+        assert!(r.gcode_files.is_empty());
     }
 
     #[test]
@@ -899,6 +1119,26 @@ mod tests {
         assert!(res.safety_checks.iter().any(|c| c.code == "no_tabs"));
         assert!(!res.gcode_files.is_empty(), "{:?}", res.safety_checks);
         assert!(res.gcode_files[0].content.contains("T2 M6"));
+        assert!(res.gcode_files[0].content.contains("G43 H2"));
+        let starts = res.gcode_files[0].content.matches("G4 P3").count();
+        assert_eq!(starts, 2);
+        let travel: f64 = res
+            .toolpaths
+            .iter()
+            .flat_map(|p| &p.segments)
+            .map(|s| {
+                dist3(s.from, s.to)
+                    / if s.move_kind == "rapid" {
+                        3000.
+                    } else {
+                        s.feed_mm_min
+                    }
+            })
+            .sum();
+        assert_eq!(
+            res.summary.estimated_minutes,
+            ((travel + starts as f64 * 0.05) * 10.).round() / 10.
+        );
         assert!(res.gcode_files[0].content.contains("M30"));
     }
 
@@ -918,7 +1158,13 @@ mod tests {
             corner_relief: CornerReliefConfig::default(),
             tools: default_tools(),
             material: "mdf".to_string(),
-            ops_25d: Ops25dConfig::default(),
+            // No holding tabs: the top V-carve in this fixture otherwise
+            // reaches the mirrored bottom tab bridges and (correctly) trips
+            // opposing_blind_cuts, which is outside this test's scope.
+            ops_25d: Ops25dConfig {
+                tab_count: 0,
+                ..Default::default()
+            },
             v_carve: Some(VCarveConfig {
                 enabled: true,
                 tool_id: "vbit_90_12".to_string(),

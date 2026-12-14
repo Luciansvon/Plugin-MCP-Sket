@@ -294,42 +294,80 @@ module BimaPlugin_sket_cnc
       # parallel to a local axis the panel is tilted inside its own definition
       # frame, so an OBB basis (u, v, w) replaces the local axis bounding box.
       largest_face = faces.max_by do |face|
-        normal = local_normals.fetch(face.object_id)
-        plane_axis = (0..2).max_by { |ax| normal[ax].abs }
-        others = [0, 1, 2] - [plane_axis]
         outer = face.outer_loop.vertices.map { |v| v.position.to_a.first(3).map { |n| Float(n) } }
-        polygon_area(outer.map { |p| [p[others[0]], p[others[1]]] }).abs
+        polygon_area_3d(outer)
       end
       largest_normal = local_normals.fetch(largest_face.object_id)
-      tilted = largest_normal.none? { |component| component.abs >= 0.92 }
+      # Treat any tilt larger than numerical precision from a local axis as tilted
+      # so 1-22 degree boards use the face-normal OBB rather than an axis AABB.
+      tilted = largest_normal.none? { |component| component.abs >= 1.0 - 1e-7 }
 
       axes = if tilted
                w_axis = orient_axis(largest_normal)
                outer = largest_face.outer_loop.vertices.map { |v| v.position.to_a.first(3).map { |n| Float(n) } }
-               edges = outer.each_with_index.map do |point, i|
-                 outer[(i + 1) % outer.length].zip(point).map { |a, b| a - b }
+               projected_edges = outer.each_with_index.map do |point, i|
+                 edge = outer[(i + 1) % outer.length].zip(point).map { |a, b| a - b }
+                 depth = dot(edge, w_axis)
+                 edge.zip(w_axis).map { |value, w| value - depth * w }
                end
-               longest = edges.max_by { |edge| Math.sqrt(edge.sum { |value| value * value }) }
-               depth = dot(longest, w_axis)
-               projected = longest.zip(w_axis).map { |value, w| value - depth * w }
-               u_axis = orient_axis(projected)
+               longest = projected_edges.max_by { |edge| Math.sqrt(edge.sum { |value| value * value }) }
+               longest_len = longest ? Math.sqrt(longest.sum { |value| value * value }) : 0.0
+               if longest_len <= 1e-9
+                 fallback = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].min_by { |ax| dot(ax, w_axis).abs }
+                 depth = dot(fallback, w_axis)
+                 longest = fallback.zip(w_axis).map { |value, w| value - depth * w }
+               end
+               u_axis = orient_axis(longest)
                v_axis = normalize_vector(cross_product(w_axis, u_axis))
                [u_axis, v_axis, w_axis]
              else
                axis_dims = 3.times.map do |ax|
                  values = local_pts.map { |pt| pt[ax] }
-                 values.max - values.min
+                 (values.max - values.min) * axis_scale[ax]
                end
                thick = (0..2).min_by { |ax| axis_dims[ax] }
                u, v = [0, 1, 2] - [thick]
-               [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].values_at(u, v, thick)
+               unit_axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+               w_axis = unit_axes[thick]
+               outer = largest_face.outer_loop.vertices.map { |pt| pt.position.to_a.first(3).map { |n| Float(n) } }
+               projected_edges = outer.each_with_index.map do |point, i|
+                 edge = outer[(i + 1) % outer.length].zip(point).map { |a, b| a - b }
+                 depth = dot(edge, w_axis)
+                 edge.zip(w_axis).map { |value, w| value - depth * w }
+               end
+               longest = projected_edges.max_by { |edge| Math.sqrt(edge.sum { |value| value * value }) }
+               longest_len = longest ? Math.sqrt(longest.sum { |value| value * value }) : 0.0
+               if longest_len > 1e-9
+                 dir = longest.map { |value| value / longest_len }
+                 aligned = [unit_axes[u], unit_axes[v]].any? { |ax_vec| dot(dir, ax_vec).abs >= 1.0 - 1e-6 }
+                 if aligned
+                   unit_axes.values_at(u, v, thick)
+                 else
+                   u_vec = orient_axis(longest)
+                   v_vec = normalize_vector(cross_product(w_axis, u_vec))
+                   [u_vec, v_vec, w_axis]
+                 end
+               else
+                 unit_axes.values_at(u, v, thick)
+               end
              end
 
       frame_mins = axes.map { |axis| local_pts.map { |pt| dot(axis, pt) }.min }
       frame_maxs = axes.map { |axis| local_pts.map { |pt| dot(axis, pt) }.max }
       # Length of a unit board-axis vector after the parent world transform.
-      frame_scales = axes.map do |axis|
-        Math.sqrt(axis.each_with_index.sum { |value, i| (value * axis_scale[i])**2 })
+      scaled_axes = axes.map do |axis|
+        axis.each_with_index.map { |value, i| value * axis_scale[i] }
+      end
+      frame_scales = scaled_axes.map { |vec| Math.sqrt(vec.sum { |value| value * value }) }
+      if frame_scales.any? { |s| !s.finite? || s <= 1e-12 }
+        raise ArgumentError, 'Transformasi papan singular atau terlalu kecil.'
+      end
+
+      normalized_scaled = scaled_axes.each_with_index.map do |vec, i|
+        vec.map { |value| value / frame_scales[i] }
+      end
+      if normalized_scaled.combination(2).any? { |a, b| dot(a, b).abs > 1e-6 }
+        raise ArgumentError, 'Transformasi papan miring atau singular. Periksa skala grup bertingkat.'
       end
       dims = 3.times.map { |ax| (frame_maxs[ax] - frame_mins[ax]) * frame_scales[ax] * MM_PER_INCH }
       return nil if dims.any? { |d| d <= 0.1 }
@@ -346,6 +384,7 @@ module BimaPlugin_sket_cnc
       # A reflection reverses one projection axis; keep its sign instead of
       # collapsing the world basis to magnitudes.
       determinant = matrix_determinant(matrix)
+      determinant *= -1.0 if homogeneous_w < 0
       world_dirs = axes.map do |axis|
         3.times.map { |world_ax| axis.each_with_index.sum { |value, i| value * basis[i][world_ax] } }
       end
@@ -637,6 +676,28 @@ module BimaPlugin_sket_cnc
       polygon_area(ring).negative? ? ring.reverse : ring
     end
 
+    def polygon_area_3d(pts)
+      return 0.0 if pts.length < 3
+
+      origin = pts.first
+      sx = 0.0
+      sy = 0.0
+      sz = 0.0
+      pts.each_with_index do |a, i|
+        b = pts[(i + 1) % pts.length]
+        ax = a[0] - origin[0]
+        ay = a[1] - origin[1]
+        az = a[2] - origin[2]
+        bx = b[0] - origin[0]
+        by = b[1] - origin[1]
+        bz = b[2] - origin[2]
+        sx += ay * bz - az * by
+        sy += az * bx - ax * bz
+        sz += ax * by - ay * bx
+      end
+      0.5 * Math.sqrt(sx * sx + sy * sy + sz * sz)
+    end
+
     def polygon_area(pts)
       return 0.0 if pts.length < 3
 
@@ -664,11 +725,42 @@ module BimaPlugin_sket_cnc
       cx = (sq1 * (p2[1] - p3[1]) + sq2 * (p3[1] - p1[1]) + sq3 * (p1[1] - p2[1])) / d
       cy = (sq1 * (p3[0] - p2[0]) + sq2 * (p1[0] - p3[0]) + sq3 * (p2[0] - p1[0])) / d
       r = Math.hypot(p1[0] - cx, p1[1] - cy)
-      return nil if r <= 0.1
+      return nil if !r.finite? || r <= 0.1
 
-      tol = [[r * 0.02, 0.05].max, 0.35].min
-      ok = pts.all? { |p| (Math.hypot(p[0] - cx, p[1] - cy) - r).abs <= tol }
-      ok ? { center: [cx.round(4), cy.round(4)], radius: r } : nil
+      tol = [[r * 0.015, 0.05].max, 0.35].min
+      return nil unless pts.all? { |p| (Math.hypot(p[0] - cx, p[1] - cy) - r).abs <= tol }
+
+      # Verify each chord matches circular sagitta and reject flat closing sides (e.g. D-shapes).
+      n.times do |i|
+        a = pts[i]
+        b = pts[(i + 1) % n]
+        chord = Math.hypot(b[0] - a[0], b[1] - a[1])
+        return nil if chord > r * 1.1
+
+        sagitta = r - Math.sqrt([0.0, r * r - (chord * 0.5)**2].max)
+        mid_dist = Math.hypot((a[0] + b[0]) * 0.5 - cx, (a[1] + b[1]) * 0.5 - cy)
+        return nil if (mid_dist - (r - sagitta)).abs > tol
+      end
+
+      # Verify full 2*pi monotone angular progression and evenly spaced vertices.
+      angles = pts.map { |p| Math.atan2(p[1] - cy, p[0] - cx) }
+      deltas = n.times.map do |i|
+        step = angles[(i + 1) % n] - angles[i]
+        step -= 2.0 * Math::PI while step > Math::PI
+        step += 2.0 * Math::PI while step <= -Math::PI
+        step
+      end
+      return nil if deltas.any? { |g| g.abs <= 1e-9 }
+      return nil if deltas.any?(&:positive?) && deltas.any?(&:negative?)
+      return nil if (deltas.sum.abs - 2.0 * Math::PI).abs > 0.15
+
+      abs_gaps = deltas.map(&:abs).sort
+      median_gap = (abs_gaps[(n - 1) / 2] + abs_gaps[n / 2]) * 0.5
+      max_gap = abs_gaps.last
+      return nil if max_gap > (Math::PI / 4.0) + 0.05 || max_gap > median_gap * 1.6 + 0.05
+      return nil if polygon_area(pts).abs < 0.85 * Math::PI * r * r
+
+      { center: [cx.round(4), cy.round(4)], radius: r }
     end
   end
 end

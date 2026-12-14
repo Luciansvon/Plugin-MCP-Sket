@@ -490,7 +490,7 @@ class SketCncTest < Minitest::Test
     assert_equal 3.175, tools.first['shank_diameter_mm']
     assert_equal 'compression', tools[3]['cut_direction']
     assert_equal 3.0, tools[10]['tip_radius_mm']
-    assert_equal 3.0, tools[15]['tip_radius_mm']
+    assert_equal 3.175, tools[15]['tip_radius_mm']
 
     ply = BimaPlugin_sket_cnc::ToolLibrary.fallback_materials.find { |m| m['id'] == 'plywood_hpl' }
     refute_nil ply
@@ -1210,5 +1210,211 @@ class SketCncTest < Minitest::Test
   ensure
     controller&.cancel_panel_job
     controller&.remember_cam(nil)
+  end
+
+  def test_invalidate_results_cancels_panel_job_and_epoch_fences_s50k_20
+    controller = BimaPlugin_sket_cnc::DialogController
+    backend = BimaPlugin_sket_cnc::Backend
+    model = Sketchup::Model.new(title: 'Epoch')
+    cancelled = []
+    backend.stub(:start, ->(_owner, _cmd) { { 'job_id' => 'ep-1', 'state' => 'running' } }) do
+      controller.dispatch(model, 'generate_cam', {})
+    end
+    backend.stub(:cancel, ->(_owner, id) { cancelled << id; { 'job_id' => id, 'state' => 'cancelled' } }) do
+      controller.invalidate_results!
+    end
+    assert_equal ['ep-1'], cancelled
+    assert_raises(ArgumentError) { controller.dispatch(model, 'cnc_job_status', { 'job_id' => 'ep-1' }) }
+  ensure
+    controller&.instance_variable_set(:@panel_job, nil)
+    controller&.remember_cam(nil)
+    controller&.remember_nest(nil)
+  end
+
+  def test_panel_ready_zero_does_not_downgrade_revision_and_validation_keeps_cache_s100k_82_108
+    controller = BimaPlugin_sket_cnc::DialogController
+    model = Sketchup::Model.new(title: 'Revisi')
+    key = controller.model_key(model)
+    controller.instance_variable_set(:@panel_revisions, { key => 5 })
+    controller.dispatch(model, 'panel_ready', { 'revision' => 0, 'model_key' => key })
+    assert_equal 5, controller.instance_variable_get(:@panel_revisions)[key]
+    assert_raises(ArgumentError) do
+      controller.dispatch(model, 'save_tools', { 'revision' => 2, 'model_key' => key, 'tools' => [] })
+    end
+
+    cam = { 'gcode_files' => [] }
+    nest = { 'dxf_content' => "0\nNEST\n" }
+    controller.remember_cam(cam, model: model, revision: 5, source: 'panel')
+    controller.remember_nest(nest, model: model, revision: 5, source: 'panel')
+    BimaPlugin_sket_cnc::Backend.stub(:start, ->(*) { raise BimaPlugin_sket_cnc::Backend::Error.new('backend_busy', 'busy') }) do
+      assert_raises(BimaPlugin_sket_cnc::Backend::Error) do
+        controller.dispatch(model, 'generate_cam', { 'revision' => 5, 'model_key' => key })
+      end
+    end
+    assert_same cam, controller.last_cam
+    assert_same nest, controller.last_nest
+  ensure
+    controller&.instance_variable_set(:@panel_revisions, {})
+    controller&.remember_cam(nil)
+    controller&.remember_nest(nil)
+  end
+
+  def test_model_key_uses_guid_and_path_when_available_s100k_83
+    controller = BimaPlugin_sket_cnc::DialogController
+    model = Sketchup::Model.new(title: 'SDI')
+    model.path = 'C:/tmp/a.skp'
+    key_a = controller.model_key(model)
+    model.path = 'C:/tmp/b.skp'
+    key_b = controller.model_key(model)
+    refute_equal key_a, key_b
+
+    model.define_singleton_method(:guid) { @test_guid }
+    model.instance_variable_set(:@test_guid, 'guid-1')
+    key_g1 = controller.model_key(model)
+    model.instance_variable_set(:@test_guid, 'guid-2')
+    key_g2 = controller.model_key(model)
+    refute_equal key_g1, key_g2
+  end
+
+  def test_ecosystem_bridge_dxf_autoresolve_cancel_job_keyerror_and_tools_schema_s100k_80_81_107_110
+    unless defined?(Luciansvon::SketchUpMcp::CommandError)
+      eval <<~RUBY, TOPLEVEL_BINDING, __FILE__, __LINE__ + 1
+        module ::Luciansvon
+          module SketchUpMcp
+            class CommandError < StandardError
+              attr_reader :code
+              def initialize(code, message)
+                super(message)
+                @code = code
+              end
+            end
+          end
+        end
+      RUBY
+    end
+
+    BimaPlugin_sket_cnc::EcosystemBridge.register!
+    spec = $BIMA_SKETCHUP_MCP_REGISTRY_QUEUE.find { |item| item[:id] == 'sket_cnc' }
+    export_tool = spec[:tools].find { |t| t[:name] == 'export_files' }
+    cam_tool = spec[:tools].find { |t| t[:name] == 'generate_cam' }
+    save_tool = spec[:tools].find { |t| t[:name] == 'save_tools' }
+    assert export_tool[:parameters].key?(:result_kind)
+    assert cam_tool[:parameters].key?(:tools)
+
+    model = Sketchup::Model.new
+    err_key = assert_raises(Luciansvon::SketchUpMcp::CommandError) { save_tool[:handler].call(model, {}) }
+    assert_equal 'invalid_arguments', err_key.code
+
+    err_tools = assert_raises(Luciansvon::SketchUpMcp::CommandError) do
+      cam_tool[:handler].call(model, { 'tools' => 'not-an-array' })
+    end
+    assert_equal 'invalid_arguments', err_tools.code
+
+    controller = BimaPlugin_sket_cnc::DialogController
+    cancelled = []
+    BimaPlugin_sket_cnc::Backend.stub(:start, ->(_owner, _cmd) { { 'job_id' => 'ui-job', 'state' => 'running' } }) do
+      controller.dispatch(model, 'generate_cam', {})
+    end
+    BimaPlugin_sket_cnc::Backend.stub(:cancel, ->(_owner, id) { cancelled << id; { 'job_id' => id, 'state' => 'cancelled' } }) do
+      BimaPlugin_sket_cnc::Backend.stub(:run_sync, ->(cmd) {
+        cmd['operation'] == 'default_tool_library' ? { 'tools' => BimaPlugin_sket_cnc::ToolLibrary.fallback_tools, 'materials' => BimaPlugin_sket_cnc::ToolLibrary.fallback_materials } : { 'dxf_content' => "0\nCAM_DXF\n", 'gcode_files' => [{ 'content' => "G21\n" }], 'safety_checks' => [] }
+      }) do
+        cam_res = cam_tool[:handler].call(model, { 'parts' => [{ 'id' => 'p1' }] })
+        assert_equal ['ui-job'], cancelled
+        Dir.mktmpdir('sket-cnc-autoresolve-') do |dir|
+          out = File.join(dir, 'cam.dxf')
+          UI.savepanel_result = out
+          BimaPlugin_sket_cnc::EcosystemBridge.export_files({ 'kind' => 'dxf', 'result_id' => cam_res['result_id'] }, model: model)
+          assert_includes File.binread(out), 'CAM_DXF'
+        end
+      end
+    end
+  ensure
+    controller&.instance_variable_set(:@panel_job, nil)
+    controller&.remember_cam(nil)
+    controller&.remember_nest(nil)
+  end
+
+  def test_main_reload_guard_skips_duplicate_ui_registration_s100k_125
+    toolbar_calls = 0
+    UI::Toolbar.stub(:new, ->(*args) { toolbar_calls += 1; UI::Toolbar.allocate.tap { |t| t.send(:initialize, *args) } }) do
+      load File.join(SRC_DIR, 'sket_cnc', 'main.rb')
+    end
+    assert_equal 0, toolbar_calls
+  end
+
+  def test_backend_utf8_error_validation_and_cleanup_hardening_s100k_96_123_124_s50k_64
+    Dir.mktmpdir('sket-cnc-backend-hardening-') do |dir|
+      bad_utf8 = File.join(dir, 'bad.json')
+      File.binwrite(bad_utf8, "{\"ok\": \"\xFF\xFE\"}".b)
+      err = assert_raises(BimaPlugin_sket_cnc::Backend::Error) do
+        BimaPlugin_sket_cnc::Backend.read_response_file(bad_utf8)
+      end
+      assert_equal 'invalid_response', err.code
+
+      # S100K-123: malformed failed error hash must be rejected as invalid_response.
+      job_dir = File.join(dir, 'job')
+      Dir.mkdir(job_dir)
+      resp = File.join(job_dir, 'response.json')
+      File.binwrite(resp, JSON.generate({ 'schema_version' => 1, 'job_id' => 'j1', 'state' => 'failed', 'error' => { 'code' => '', 'message' => 'x' } }))
+      job = BimaPlugin_sket_cnc::Backend::Job.new(id: 'j1', directory: job_dir, response_path: resp, pid: 1234, state: 'running')
+      BimaPlugin_sket_cnc::Backend.instance_variable_set(:@job, job)
+      BimaPlugin_sket_cnc::Backend.finish(true)
+      assert_equal 'invalid_response', job.detail['code']
+
+      # S100K-123 (run_sync): malformed error hash must raise invalid_response.
+      BimaPlugin_sket_cnc::Backend.stub(:worker_image!, 'MZ') do
+        SecureRandom.stub(:hex, ->(n) { n == 16 ? 'deadbeef' * 4 : '0011223344556677' }) do
+          Process.stub(:spawn, 99_999) do
+            Process.stub(:waitpid2, ->(_pid, _flags) { [99_999, Struct.new(:success?).new(true)] }) do
+              BimaPlugin_sket_cnc::Backend.stub(:read_response_file, JSON.generate({
+                'schema_version' => 1, 'job_id' => 'deadbeef' * 4, 'state' => 'failed',
+                'error' => { 'code' => '', 'message' => 'x' }
+              })) do
+                sync_err = assert_raises(BimaPlugin_sket_cnc::Backend::Error) do
+                  BimaPlugin_sket_cnc::Backend.run_sync({ 'operation' => 'default_tool_library' })
+                end
+                assert_equal 'invalid_response', sync_err.code
+              end
+            end
+          end
+        end
+      end
+
+      # S50K-64: symlink directory rejected & dashed non-hex temp file ignored.
+      clean_dir = File.join(dir, 'clean')
+      Dir.mkdir(clean_dir)
+      File.stub(:symlink?, ->(p) { p == clean_dir }) do
+        assert_equal false, BimaPlugin_sket_cnc::Backend.cleanup(clean_dir)
+      end
+      dashed = File.join(clean_dir, 'response.json.abc-def.tmp')
+      hex_tmp = File.join(clean_dir, 'response.json.0123abcd.tmp')
+      File.binwrite(dashed, 'keep')
+      File.binwrite(hex_tmp, 'remove')
+      BimaPlugin_sket_cnc::Backend.cleanup(clean_dir)
+      assert File.exist?(dashed)
+      refute File.exist?(hex_tmp)
+
+      # S100K-124: missing directory returns true; exhausted cleanup keys evicted.
+      assert_equal true, BimaPlugin_sket_cnc::Backend.cleanup(File.join(dir, 'missing'))
+      BimaPlugin_sket_cnc::Backend.instance_variable_set(:@cleanup_attempts, { 'exhausted' => BimaPlugin_sket_cnc::Backend::CLEANUP_ATTEMPTS - 1 })
+      BimaPlugin_sket_cnc::Backend.stub(:cleanup, ->(*) { false }) do
+        BimaPlugin_sket_cnc::Backend.send(:retry_cleanup_unlocked)
+      end
+      assert_empty BimaPlugin_sket_cnc::Backend.instance_variable_get(:@cleanup_attempts)
+    end
+  end
+
+  def test_panel_ready_exposes_server_revision_after_reopen_r08
+    controller = BimaPlugin_sket_cnc::DialogController
+    model = build_sample_model
+    controller.instance_variable_set(:@panel_revisions, {})
+    controller.dispatch(model, 'scan_parts', { 'scope' => 'auto', 'revision' => 5 })
+    reopened = controller.dispatch(model, 'panel_ready', { 'revision' => 0 })
+    assert_equal 5, reopened['panel_revision']
+    scanned = controller.dispatch(model, 'scan_parts', { 'scope' => 'auto', 'revision' => 6 })
+    assert_equal 1, scanned['parts'].length
+  ensure
+    controller.instance_variable_set(:@panel_revisions, {})
   end
 end

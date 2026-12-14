@@ -125,11 +125,7 @@ module BimaPlugin_sket_cnc
         key = model_key(model)
         previous = revisions[key]
         raise ArgumentError, 'Permintaan panel sudah usang. Muat ulang panel lalu coba lagi.' if action != 'panel_ready' && previous && revision < previous
-        revisions[key] = revision
-      end
-      if %w[nest_and_dxf generate_cam].include?(action)
-        remember_cam(nil)
-        remember_nest(nil)
+        revisions[key] = action == 'panel_ready' ? [previous || 0, revision].max : revision
       end
       case action
       when 'panel_ready'
@@ -139,6 +135,7 @@ module BimaPlugin_sket_cnc
         {
           'model_title' => model ? ModelScanner.model_label(model) : nil,
           'model_key' => model_key(model),
+          'panel_revision' => (@panel_revisions || {})[model_key(model)] || 0,
           'selection_count' => model&.selection ? model.selection.length : 0,
           'backend' => caps,
           'library' => lib
@@ -242,7 +239,11 @@ module BimaPlugin_sket_cnc
     end
 
     def model_key(model)
-      model ? "model:#{model.object_id}" : 'model:none'
+      return 'model:none' unless model
+
+      guid = model.respond_to?(:guid) ? model.guid.to_s : ''
+      path = model.respond_to?(:path) ? model.path.to_s : ''
+      "model:#{model.object_id}:#{guid}:#{path}"
     end
 
     def optional_tool_catalog(active_tools)
@@ -264,8 +265,12 @@ module BimaPlugin_sket_cnc
       cancel_panel_job
       # UI bookkeeping is not part of the strict worker command schema.
       status = Backend.start(owner, command.reject { |key, _| %w[revision model_key].include?(key) })
+      remember_cam(nil)
+      remember_nest(nil)
+      epoch = (@job_epoch ||= 0)
       @panel_job = { id: status.fetch('job_id'), owner: owner, operation: command.fetch('operation'),
-                     model_key: command['model_key'] || model_key(model), revision: command['revision'] }
+                     model_key: command['model_key'] || model_key(model), revision: command['revision'],
+                     epoch: epoch }
       status
     end
 
@@ -298,12 +303,10 @@ module BimaPlugin_sket_cnc
 
         result = status.fetch('result')
         if job[:operation] == 'generate_cam'
-          current = job[:model_key] == model_key(model) &&
-                    (job[:revision].nil? || @panel_revisions&.fetch(job[:model_key], job[:revision]) == job[:revision])
+          current = panel_job_current?(job, model)
           remember_cam(result, model: model, revision: job[:revision], source: 'panel', job_id: id) if current
         else
-          current = job[:model_key] == model_key(model) &&
-                    (job[:revision].nil? || @panel_revisions&.fetch(job[:model_key], job[:revision]) == job[:revision])
+          current = panel_job_current?(job, model)
           remember_nest(result, model: model, revision: job[:revision], source: 'panel', job_id: id) if current
         end
         preview = result.reject { |key| %w[dxf_content gcode_files sim_reports].include?(key) }
@@ -335,6 +338,7 @@ module BimaPlugin_sket_cnc
 
     def panel_job_current?(job, model)
       return false unless job[:model_key] == model_key(model)
+      return false if job.key?(:epoch) && job[:epoch] != @job_epoch
       return true if job[:revision].nil?
 
       @panel_revisions&.fetch(job[:model_key], job[:revision]) == job[:revision]
@@ -345,6 +349,7 @@ module BimaPlugin_sket_cnc
       return if id && (!job || job[:id] != id)
 
       @panel_job = nil
+      @job_epoch = (@job_epoch || 0) + 1
       Backend.cancel(job[:owner], job[:id]) if job && !job[:preview]
     rescue Backend::Error
       nil
@@ -360,6 +365,8 @@ module BimaPlugin_sket_cnc
 
     # A new scan or tool list makes any cached nest/CAM result stale.
     def invalidate_results!
+      cancel_panel_job
+      @job_epoch = (@job_epoch || 0) + 1
       remember_cam(nil)
       remember_nest(nil)
     end

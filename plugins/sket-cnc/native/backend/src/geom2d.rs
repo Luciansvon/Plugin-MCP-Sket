@@ -155,7 +155,7 @@ pub fn is_simple_polygon(pts: &[[f64; 2]]) -> bool {
     true
 }
 
-fn segments_intersect(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
+pub(crate) fn segments_intersect(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
     let orient = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| {
         (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
     };
@@ -186,6 +186,39 @@ pub fn dist3(a: [f64; 3], b: [f64; 3]) -> f64 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
 
+fn point_in_ring(point: [f64; 2], ring: &[[f64; 2]]) -> bool {
+    let mut inside = false;
+    for i in 0..ring.len() {
+        let a = ring[i];
+        let b = ring[(i + 1) % ring.len()];
+        let ab = [b[0] - a[0], b[1] - a[1]];
+        let ap = [point[0] - a[0], point[1] - a[1]];
+        let cross = ab[0] * ap[1] - ab[1] * ap[0];
+        let dot = ap[0] * ab[0] + ap[1] * ab[1];
+        if cross.abs() <= 1e-7 && dot >= -1e-7 && dot <= ab[0] * ab[0] + ab[1] * ab[1] + 1e-7 {
+            return true;
+        }
+        if (a[1] > point[1]) != (b[1] > point[1]) {
+            let x = (b[0] - a[0]) * (point[1] - a[1]) / (b[1] - a[1]) + a[0];
+            if point[0] < x {
+                inside = !inside;
+            }
+        }
+    }
+    inside
+}
+
+fn point_segment_distance_2d(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let vx = b[0] - a[0];
+    let vy = b[1] - a[1];
+    let len_sq = vx * vx + vy * vy;
+    if len_sq <= 1e-12 {
+        return dist(p, a);
+    }
+    let t = (((p[0] - a[0]) * vx + (p[1] - a[1]) * vy) / len_sq).clamp(0.0, 1.0);
+    dist(p, [a[0] + vx * t, a[1] + vy * t])
+}
+
 pub fn bbox_2d(pts: &[[f64; 2]]) -> ([f64; 2], [f64; 2]) {
     let mut min_p = [f64::INFINITY, f64::INFINITY];
     let mut max_p = [f64::NEG_INFINITY, f64::NEG_INFINITY];
@@ -211,7 +244,7 @@ pub fn rotate_poly_90_cw_shifted(pts: &[[f64; 2]]) -> Vec<[f64; 2]> {
 
 /// Fit a circle to a closed polygon (>= 12 vertices) like OpenCutList::CircleFinder.
 pub fn fit_circle(pts: &[[f64; 2]]) -> Option<CircleFit> {
-    let cleaned = clean_polygon(pts);
+    let cleaned = ensure_ccw(pts);
     if cleaned.len() < 12 || !is_simple_polygon(&cleaned) {
         return None;
     }
@@ -242,19 +275,6 @@ pub fn fit_circle(pts: &[[f64; 2]]) -> Option<CircleFit> {
     }) {
         return None;
     }
-    // Account for the expected chord sagitta sqrt(R^2 - (c/2)^2) so large
-    // valid inscribed polygons (e.g. 24-seg Ø100 mm) are not rejected while
-    // non-circular flat chords fail the angular-gap and chord checks.
-    for i in 0..n {
-        let a = local(cleaned[i]);
-        let b = local(cleaned[(i + 1) % n]);
-        let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
-        let half_chord = (dist(a, b) * 0.5).min(radius);
-        let expected_mid_r = (radius * radius - half_chord * half_chord).max(0.0).sqrt();
-        if (dist([cx, cy], mid) - expected_mid_r).abs() > tol {
-            return None;
-        }
-    }
     // Vertices must wrap the centre in small, evenly spaced angular steps.
     // A flat closing edge leaves one huge gap and fails this test.
     let angles: Vec<f64> = cleaned
@@ -273,12 +293,12 @@ pub fn fit_circle(pts: &[[f64; 2]]) -> Option<CircleFit> {
         gaps.push(gap);
     }
     let angle_sum: f64 = gaps.iter().sum();
+    gaps.sort_unstable_by(f64::total_cmp);
+    let median_gap = (gaps[(n - 1) / 2] + gaps[n / 2]) * 0.5;
+    let max_gap = gaps[n - 1];
     if (angle_sum - std::f64::consts::TAU).abs() > 1e-3
-        || gaps
-            .iter()
-            .copied()
-            .fold(0.0_f64, f64::max)
-            > std::f64::consts::FRAC_PI_4 + 0.05
+        || max_gap > std::f64::consts::FRAC_PI_4 + 0.05
+        || max_gap > 1.5 * median_gap
     {
         return None;
     }
@@ -294,7 +314,14 @@ pub fn offset_polygon(pts: &[[f64; 2]], delta_mm: f64) -> Option<Vec<[f64; 2]>> 
     if !delta_mm.is_finite() || pts.iter().any(|p| !p[0].is_finite() || !p[1].is_finite()) {
         return None;
     }
-    let ccw = ensure_ccw(pts);
+    // Collapse sub-5 micron bevels only when generating an offset.
+    let mut ccw = ensure_ccw(pts);
+    if delta_mm.abs() > EPS {
+        ccw.dedup_by(|a, b| dist(*a, *b) < 0.005);
+        while ccw.len() > 1 && dist(ccw[0], ccw[ccw.len() - 1]) < 0.005 {
+            ccw.pop();
+        }
+    }
     let n = ccw.len();
     if n < 3 || !is_simple_polygon(&ccw) {
         return None;
@@ -331,7 +358,7 @@ pub fn offset_polygon(pts: &[[f64; 2]], delta_mm: f64) -> Option<Vec<[f64; 2]>> 
         if dot < -0.999_999 {
             return None;
         }
-        if cross * delta_mm > EPS {
+        if cross * delta_mm.signum() > 1e-9 {
             let angle = (delta_mm * n1[1]).atan2(delta_mm * n1[0]);
             let turn = cross.atan2(dot);
             let steps = (turn.abs() / arc_step).ceil().max(1.0) as usize;
@@ -343,7 +370,17 @@ pub fn offset_polygon(pts: &[[f64; 2]], delta_mm: f64) -> Option<Vec<[f64; 2]>> 
                 out.push([curr[0] + radius * a.cos(), curr[1] + radius * a.sin()]);
             }
         } else {
-            let miter = delta_mm / (1.0 + dot);
+            let normal_sum = (n1[0] + n2[0]).hypot(n1[1] + n2[1]);
+            if 1.0 + dot <= 1e-6 || normal_sum <= EPS {
+                return None;
+            }
+            // Inward acute miters must stay exact: clamping toward 4R pulls the
+            // vertex outward toward the boundary and overcuts the wall.
+            let miter = if delta_mm < 0.0 {
+                delta_mm / (1.0 + dot)
+            } else {
+                delta_mm * (1.0 / (1.0 + dot)).min(4.0 / normal_sum)
+            };
             let point = [
                 curr[0] + (n1[0] + n2[0]) * miter,
                 curr[1] + (n1[1] + n2[1]) * miter,
@@ -389,6 +426,26 @@ pub fn offset_polygon(pts: &[[f64; 2]], delta_mm: f64) -> Option<Vec<[f64; 2]>> 
         if (b_max[0] - b_min[0]) <= 0.2 || (b_max[1] - b_min[1]) <= 0.2 {
             return None;
         }
+        // Reject any inward vertex or edge midpoint that lies outside the source
+        // boundary or closer than the requested inset radius (e.g. clamped acute corners).
+        let min_clearance = delta_mm.abs() - 1e-3;
+        for i in 0..out.len() {
+            let a = out[i];
+            let b = out[(i + 1) % out.len()];
+            let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+            for sample in [a, mid] {
+                if !point_in_ring(sample, &ccw) {
+                    return None;
+                }
+                for j in 0..ccw.len() {
+                    if point_segment_distance_2d(sample, ccw[j], ccw[(j + 1) % ccw.len()])
+                        < min_clearance
+                    {
+                        return None;
+                    }
+                }
+            }
+        }
     }
     Some(out)
 }
@@ -399,12 +456,62 @@ mod audit_tests {
     use super::*;
 
     #[test]
+    fn mirrored_discs_fit_but_missing_arc_and_micro_edges_are_distinguished() {
+        let disc: Vec<_> = (0..32)
+            .map(|i| {
+                let a = -std::f64::consts::TAU * i as f64 / 32.;
+                [50. * a.cos(), 50. * a.sin()]
+            })
+            .collect();
+        assert!(fit_circle(&disc).is_some());
+        assert!(fit_circle(&disc[1..]).is_none());
+        let panel = [
+            [0., 0.],
+            [199.9999, 0.],
+            [200., 0.0001],
+            [200., 200.],
+            [0., 200.],
+        ];
+        assert_eq!(clean_polygon(&panel).len(), 5);
+        assert!(offset_polygon(&panel, -3.).is_some());
+    }
+
+    #[test]
+    fn tiny_offset_on_an_acute_tip_does_not_switch_to_a_spike() {
+        let triangle = [[0., 0.], [100., 0.], [0., 0.15]];
+        for radius in [0.005, 0.05, 3.] {
+            let (_, hi) = bbox_2d(&offset_polygon(&triangle, radius).unwrap());
+            assert!(hi[0] <= 100. + radius + 1e-9);
+        }
+    }
+
+    #[test]
     fn miter_offset_never_protrudes_beyond_tool_radius() {
         let poly = [[0.0, 0.0], [100.0, 0.0], [0.0, 5.0]];
         let out = offset_polygon(&poly, 3.0).expect("offset harus valid");
         let (lo, hi) = bbox_2d(&out);
         assert!(hi[0] <= 103.001, "miter tembus ke X={}", hi[0]);
         assert!(lo[0] >= -3.001, "miter tembus ke X={}", lo[0]);
+    }
+
+    #[test]
+    fn inward_acute_offset_never_overcuts_boundary() {
+        let acute = [[20.0, 30.0], [120.0, 20.0], [120.0, 40.0]];
+        let inset = offset_polygon(&acute, -3.0).expect("segitiga masih cukup lebar untuk R=3");
+        for i in 0..inset.len() {
+            let a = inset[i];
+            let b = inset[(i + 1) % inset.len()];
+            let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+            for sample in [a, mid] {
+                assert!(point_in_ring(sample, &acute));
+                for j in 0..acute.len() {
+                    let d = point_segment_distance_2d(sample, acute[j], acute[(j + 1) % acute.len()]);
+                    assert!(d >= 2.999, "inward offset overcut edge by {} mm", 3.0 - d);
+                }
+            }
+        }
+        let too_narrow = [[20.0, 30.0], [40.0, 28.0], [40.0, 32.0]];
+        assert!(offset_polygon(&too_narrow, -3.0).is_none());
     }
 
     #[test]
@@ -460,7 +567,10 @@ mod audit_tests {
                 [10.0 * a.cos(), 10.0 * a.sin()]
             })
             .collect();
-        assert!(fit_circle(&dense).is_some(), "32-segmen lingkaran harus terdeteksi");
+        assert!(
+            fit_circle(&dense).is_some(),
+            "32-segmen lingkaran harus terdeteksi"
+        );
 
         // Half circle closed by one long flat chord: vertices lie on a circle
         // but neither the chord midpoint nor the angular gap test accepts it.
@@ -470,7 +580,10 @@ mod audit_tests {
                 [10.0 * a.cos(), 10.0 * a.sin()]
             })
             .collect();
-        assert!(fit_circle(&d_shape).is_none(), "D / setengah lingkaran tidak boleh jadi CIRCLE");
+        assert!(
+            fit_circle(&d_shape).is_none(),
+            "D / setengah lingkaran tidak boleh jadi CIRCLE"
+        );
 
         // Large 24-segment circle Ø100 mm (sagitta ~0.43 mm > 0.35 mm) must still fit,
         // while a Ø100 mm D-shape must still be rejected.
@@ -489,7 +602,10 @@ mod audit_tests {
                 [50.0 * a.cos(), 50.0 * a.sin()]
             })
             .collect();
-        assert!(fit_circle(&large_d).is_none(), "bentuk D Ø100 mm tetap harus ditolak");
+        assert!(
+            fit_circle(&large_d).is_none(),
+            "bentuk D Ø100 mm tetap harus ditolak"
+        );
     }
 
     #[test]

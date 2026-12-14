@@ -23,7 +23,11 @@
     '}'
   ].join('\n');
 
-  function finite(v, dflt) { var n = Number(v); return isFinite(n) ? n : dflt; }
+  function finite(v, dflt) {
+    if (v === null || v === undefined || (typeof v === 'string' && v.trim() === '')) return dflt;
+    var n = Number(v);
+    return isFinite(n) ? n : dflt;
+  }
   function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 
   function defaultFluteMm(t, dia) {
@@ -37,7 +41,7 @@
     if (rawDir) return String(rawDir);
     if (type === 'compression') return 'compression';
     if (type === 'down_cut') return 'downcut';
-    if (type === 'v_bit' || type === 'forstner' || type === 'surfacing' || type === 'keyhole' || type === 'roundover') {
+    if (type === 'v_bit' || type === 'forstner' || type === 'surfacing' || type === 'keyhole' || type === 'roundover' || type === 'dovetail' || type === 'bowl_tray') {
       return 'straight';
     }
     return 'upcut';
@@ -144,7 +148,7 @@
     var len = Math.max(1, y1 - y0), tip = clamp(s.tipR / Math.max(s.dia / 2, 0.01) * rCut, 0, rCut), out = [], i, a;
     if (s.type === 'v_bit') {
       var coneH = clamp(rCut / Math.tan(s.vAngle * Math.PI / 360), 0.5, len);
-      out = [[rCut, y0], [rCut * 0.65, y0 + coneH * 0.65], [0.15, y0 + coneH], [0.15, y1]];
+      out = [[rCut, y0], [rCut, y1 - coneH], [0.15, y1]];
     } else if (s.type === 'ball_nose') {
       var br = Math.min(rCut, len * 0.5);
       for (i = 0; i <= 8; i++) { a = Math.PI / 2 * i / 8; out.push([Math.max(0.1, Math.sin(a) * br), y1 - br + Math.cos(a) * br]); }
@@ -165,6 +169,17 @@
       var rr = Math.max(0.2, rCut * 0.42), rh = Math.min(len, rr * 2);
       for (i = 0; i <= 8; i++) { a = Math.PI / 2 * i / 8; out.push([rr + (rCut - rr) * Math.sin(a), y1 - rh + Math.cos(a) * rh]); }
       out.splice(0, 0, [rCut, y0]);
+    } else if (s.type === 'dovetail') {
+      var dtNeck = Math.max(0.2, rCut * 0.55);
+      out = [[dtNeck, y0], [dtNeck, y0 + len * 0.12], [rCut, y1 - 0.5], [rCut * 0.96, y1]];
+    } else if (s.type === 'bowl_tray') {
+      var btCorner = clamp(tip > 0.2 ? tip : rCut * 0.35, 0.2, Math.min(rCut * 0.6, len * 0.45));
+      var btFlat = Math.max(0.15, rCut - btCorner);
+      out.push([rCut, y0]);
+      for (i = 0; i <= 6; i++) {
+        a = Math.PI / 2 * i / 6;
+        out.push([btFlat + Math.cos(a) * btCorner, y1 - btCorner + Math.sin(a) * btCorner]);
+      }
     } else {
       out = [[rCut, y0], [rCut, y1 - Math.min(2, len * 0.1)], [rCut * 0.94, y1]];
     }
@@ -210,6 +225,25 @@
       if (z <= head) return r;
       if (z <= head + 0.4) return r + (neck - r) * ((z - head) / 0.4);
       return neck;
+    }
+    if (s.type === 'dovetail') {
+      var dtNeck = Math.max(0.15, r * 0.55);
+      if (z < 0.35) return r * (0.94 + 0.06 * (z / 0.35));
+      var bevelEnd = Math.max(0.6, fl * 0.88);
+      if (z <= bevelEnd) {
+        return r - (r - dtNeck) * ((z - 0.35) / Math.max(0.2, bevelEnd - 0.35));
+      }
+      return dtNeck;
+    }
+    if (s.type === 'bowl_tray') {
+      var tipScaled = s.tipR / Math.max(s.dia / 2, 0.01) * r;
+      var btCorner = clamp(tipScaled > 0.12 ? tipScaled : r * 0.35, 0.12, Math.min(r * 0.6, fl * 0.45));
+      var btFlat = Math.max(0.12, r - btCorner);
+      if (z < btCorner) {
+        var bu = 1 - z / Math.max(btCorner, 0.01);
+        return btFlat + Math.sqrt(Math.max(0, 1 - bu * bu)) * btCorner;
+      }
+      return r;
     }
     if (z < 0.35) return r * (0.94 + 0.06 * (z / 0.35));
     if (t > 0.96) return r * 0.98;
@@ -383,6 +417,7 @@
 
     var yaw = 0.55, pitch = 0.22, spin = 0, dragging = false, lastX = 0, lastY = 0;
     var raf = 0, disposed = false, mesh = null, meshDirty = true, gl = null, prog = null, glTried = false, ctxTried = false;
+    var eventLost = false;
     var primaryCtx = null, overlays = {}, listeners = [];
     var mq = global.matchMedia && global.matchMedia('(prefers-reduced-motion: reduce)');
     var reduced = !!(mq && mq.matches);
@@ -433,27 +468,72 @@
       return { el: el, ctx: ctx };
     }
 
+    function isLost(ctx) {
+      return !!(ctx && typeof ctx.isContextLost === 'function' && ctx.isContextLost());
+    }
+
+    function bindGLContextEvents(target, isOverlay) {
+      if (target.__glCtxBound) return;
+      target.__glCtxBound = true;
+      listen(target, 'webglcontextlost', function (e) {
+        if (e && e.preventDefault) e.preventDefault();
+        eventLost = true;
+        stop();
+        draw();
+        notifyState();
+      });
+      listen(target, 'webglcontextrestored', function () {
+        eventLost = false;
+        if (isOverlay) {
+          target.__prog = target.__gl ? makeProgram(target.__gl) : null;
+          target.__bufs = null;
+          if (target.__prog) { gl = target.__gl; prog = target.__prog; }
+          else { gl = null; prog = null; }
+        } else {
+          prog = gl ? makeProgram(gl) : null;
+          canvas.__bufs = null;
+          if (!prog) gl = null;
+        }
+        meshDirty = true;
+        draw();
+        if (!userPaused && isEffectivelyVisible()) start(4500);
+        notifyState();
+      });
+    }
+
     function getGLSurface() {
+      if (eventLost) return null;
       if (!glTried) {
         glTried = true;
         try { gl = canvas.getContext('webgl', { antialias: true, preserveDrawingBuffer: true }) || null; } catch (e) { gl = null; }
-        if (gl) prog = makeProgram(gl);
+        if (gl) {
+          bindGLContextEvents(canvas, false);
+          if (isLost(gl)) return null;
+          prog = makeProgram(gl);
+        }
         if (!prog) gl = null;
       }
-      if (!gl) {
-        var el = overlays.gl || ensureOverlay('gl');
-        if (!el.__glTried) {
-          el.__glTried = true;
-          try { gl = el.getContext('webgl', { antialias: true, preserveDrawingBuffer: true }) || null; } catch (e) { gl = null; }
-          if (gl) prog = makeProgram(gl);
-          if (!prog) gl = null;
-        } else {
-          gl = el.__gl || null; prog = el.__prog || null;
-        }
-        if (gl) { el.__gl = gl; el.__prog = prog; hideOverlays('gl'); return { el: el, gl: gl }; }
-      } else {
+      if (gl) {
+        if (isLost(gl)) return null;
         hideOverlays(null);
         return { el: canvas, gl: gl };
+      }
+      var el = overlays.gl || ensureOverlay('gl');
+      if (!el.__glTried) {
+        el.__glTried = true;
+        try { gl = el.getContext('webgl', { antialias: true, preserveDrawingBuffer: true }) || null; } catch (e) { gl = null; }
+        if (gl) {
+          bindGLContextEvents(el, true);
+          if (isLost(gl)) return null;
+          prog = makeProgram(gl);
+        }
+        if (!prog) gl = null;
+      } else {
+        gl = el.__gl || null; prog = el.__prog || null;
+      }
+      if (gl) {
+        if (isLost(gl)) return null;
+        el.__gl = gl; el.__prog = prog; hideOverlays('gl'); return { el: el, gl: gl };
       }
       return null;
     }
@@ -604,7 +684,7 @@
 
     function draw3DWebGL() {
       var surf = getGLSurface();
-      if (!surf) return false;
+      if (!surf || isLost(surf.gl)) return false;
       var glc = surf.gl, el = surf.el, dim = size();
       if (el.width !== dim.w) el.width = dim.w;
       if (el.height !== dim.h) el.height = dim.h;
@@ -673,7 +753,7 @@
       cut.addColorStop(0, '#1e3a5f'); cut.addColorStop(0.3, '#e0f2fe'); cut.addColorStop(0.6, '#7dd3fc'); cut.addColorStop(1, '#0369a1');
       ctx.fillStyle = cut; ctx.fill(); ctx.strokeStyle = 'rgba(224,242,254,0.5)'; ctx.lineWidth = 1; ctx.stroke();
 
-      if (['v_bit', 'ball_nose', 'tapered_ball', 'drill'].indexOf(tool.type) < 0) {
+      if (['v_bit', 'ball_nose', 'tapered_ball', 'drill', 'bowl_tray'].indexOf(tool.type) < 0) {
         ctx.fillStyle = '#0369a1'; ctx.beginPath(); ctx.ellipse(cx, yTip, r, perspY, 0, 0, Math.PI * 2); ctx.fill();
       }
 
@@ -731,7 +811,7 @@
     }
 
     function tick() {
-      if (!isEffectivelyVisible() || mode !== '3d' || reduced || userPaused) {
+      if (!isEffectivelyVisible() || mode !== '3d' || reduced || userPaused || eventLost || isLost(gl)) {
         raf = 0;
         notifyState();
         return;
@@ -749,7 +829,7 @@
     }
 
     function start(autoTimeoutMs) {
-      if (!isEffectivelyVisible() || mode !== '3d' || reduced || userPaused) return;
+      if (!isEffectivelyVisible() || mode !== '3d' || reduced || userPaused || eventLost || isLost(gl)) return;
       if (typeof autoTimeoutMs === 'number' && autoTimeoutMs > 0) {
         showcaseUntil = Date.now() + autoTimeoutMs;
       }
@@ -800,7 +880,7 @@
         if (reduced) stop();
         else start(4500);
       };
-      if (mq.addEventListener) mq.addEventListener('change', onReducedChange);
+      if (mq.addEventListener) listen(mq, 'change', onReducedChange);
     }
 
     function setTool(spec) {
@@ -885,7 +965,7 @@
         yaw: yaw,
         pitch: pitch,
         boardDepthMm: boardDepthMm,
-        rendererMode: mode === '2d' ? 'canvas2d' : (gl ? 'webgl' : 'canvas2d'),
+        rendererMode: mode === '2d' ? 'canvas2d' : ((gl && !eventLost && !isLost(gl)) ? 'webgl' : 'canvas2d'),
         bufferUploads: bufferUploads
       };
     }
@@ -895,17 +975,19 @@
       disposed = true; stop();
       listeners.forEach(function (l) { try { l[0].removeEventListener(l[1], l[2]); } catch (e) {} });
       listeners = [];
-      if (gl) {
-        if (canvas.__bufs) {
-          try { gl.deleteBuffer(canvas.__bufs.p); gl.deleteBuffer(canvas.__bufs.n); gl.deleteBuffer(canvas.__bufs.c); } catch (e) {}
-        }
-        if (prog) { try { gl.deleteProgram(prog); } catch (e) {} }
+      canvas.__glCtxBound = false;
+      if (gl && canvas.__bufs) {
+        try { gl.deleteBuffer(canvas.__bufs.p); gl.deleteBuffer(canvas.__bufs.n); gl.deleteBuffer(canvas.__bufs.c); } catch (e) {}
       }
+      canvas.__bufs = null;
+      if (gl && prog) { try { gl.deleteProgram(prog); } catch (e) {} }
       Object.keys(overlays).forEach(function (k) {
         var el = overlays[k], og = el.__gl, op = el.__prog;
+        el.__glCtxBound = false;
         if (og && el.__bufs) {
           try { og.deleteBuffer(el.__bufs.p); og.deleteBuffer(el.__bufs.n); og.deleteBuffer(el.__bufs.c); } catch (e) {}
         }
+        el.__bufs = null;
         if (og && op) { try { og.deleteProgram(op); } catch (e) {} }
         if (el.parentNode) el.parentNode.removeChild(el);
       });

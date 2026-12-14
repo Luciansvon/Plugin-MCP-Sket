@@ -38,23 +38,45 @@
     if (type === 'roundover') {
       return finite(t.tip_radius_mm, finite(t.tip_radius, 0)) > 0;
     }
-    return type === 'v_bit' || type === 'drill' || type === 'ball_nose' || type === 'tapered_ball';
+    if (type === 'v_bit') {
+      var va = t.v_angle_deg !== undefined ? t.v_angle_deg : t.v_angle;
+      if (va !== undefined && va !== null && !(finite(va, 0) > 0)) return false;
+      return true;
+    }
+    return type === 'drill' || type === 'ball_nose' || type === 'tapered_ball';
+  }
+
+  // Mirrors Rust sim_engine::cutter_radius so tapered_ball uses full taper body radius.
+  function cutterRadius(tool) {
+    var t = tool && typeof tool === 'object' ? tool : {};
+    var dia = finite(t.diameter_mm, finite(t.diameter, finite(t.dia, 0)));
+    if (!(dia > 0) || !isFinite(dia)) return 0;
+    var type = normalizeToolType(t.tool_type || t.type || t.kind || 'end_mill');
+    if (type === 'tapered_ball') {
+      var shank = finite(t.shank_diameter_mm, finite(t.shank_diameter, 0));
+      return Math.max(dia, shank > 0 ? shank : dia) * 0.5;
+    }
+    return dia * 0.5;
   }
 
   // Mirrors Rust sim_engine::tool_z_offset for every supported tool profile.
   function toolZOffset(tool, radialDistMm) {
     var t = tool && typeof tool === 'object' ? tool : {};
-    var dia = finite(t.diameter_mm, finite(t.diameter, finite(t.dia, 0)));
-    if (!(dia > 0) || !isFinite(dia)) return 0;
-    var radius = dia * 0.5;
+    var radius = cutterRadius(t);
+    if (!(radius > 0) || !isFinite(radius)) return 0;
     var r = clamp(finite(radialDistMm, 0), 0, radius);
     var type = normalizeToolType(t.tool_type || t.type || t.kind || 'end_mill');
     var out = 0;
     if (type === 'v_bit') {
-      var vAngle = finite(t.v_angle_deg, finite(t.v_angle, 90));
-      if (!(vAngle > 0)) vAngle = 90;
-      var coneTan = Math.tan(clamp(vAngle, 15, 150) * 0.5 * Math.PI / 180);
-      out = isFinite(coneTan) && coneTan > 0 ? r / coneTan : 0;
+      var hasExplicitV = (t.v_angle_deg !== undefined && t.v_angle_deg !== null) ||
+        (t.v_angle !== undefined && t.v_angle !== null);
+      var vAngle = hasExplicitV ? finite(t.v_angle_deg, finite(t.v_angle, 0)) : 90;
+      if (!(vAngle > 0)) {
+        out = 0;
+      } else {
+        var coneTan = Math.tan(clamp(vAngle, 15, 150) * 0.5 * Math.PI / 180);
+        out = isFinite(coneTan) && coneTan > 0 ? r / coneTan : 0;
+      }
     } else if (type === 'drill') {
       var dtan = Math.tan(59 * Math.PI / 180);
       out = isFinite(dtan) && dtan > 0 ? r / dtan : 0;
@@ -95,13 +117,14 @@
   function toolCutRadiusAtDepth(tool, cutDepthMm) {
     if (!(cutDepthMm > 0) || !isFinite(cutDepthMm)) return 0;
     var t = tool && typeof tool === 'object' ? tool : {};
-    var dia = finite(t.diameter_mm, finite(t.diameter, finite(t.dia, 0)));
-    if (!(dia > 0) || !isFinite(dia)) return 0;
-    var radius = dia * 0.5;
+    var radius = cutterRadius(t);
+    if (!(radius > 0) || !isFinite(radius)) return 0;
     var type = normalizeToolType(t.tool_type || t.type || t.kind || 'end_mill');
     if (type === 'v_bit') {
-      var vAngle = finite(t.v_angle_deg, finite(t.v_angle, 90));
-      if (!(vAngle > 0)) vAngle = 90;
+      var hasExplicitV = (t.v_angle_deg !== undefined && t.v_angle_deg !== null) ||
+        (t.v_angle !== undefined && t.v_angle !== null);
+      var vAngle = hasExplicitV ? finite(t.v_angle_deg, finite(t.v_angle, 0)) : 90;
+      if (!(vAngle > 0)) return radius;
       var coneTan = Math.tan(clamp(vAngle, 15, 150) * 0.5 * Math.PI / 180);
       return isFinite(coneTan) && coneTan > 0 ? Math.min(radius, cutDepthMm * coneTan) : radius;
     }
@@ -149,9 +172,8 @@
   function toolThroughRadiusAtDepth(tool, cutDepthMm, thrDepthMm) {
     if (!(cutDepthMm >= thrDepthMm)) return -1;
     if (!isSlopedTool(tool)) {
-      var t = tool && typeof tool === 'object' ? tool : {};
-      var dia = finite(t.diameter_mm, finite(t.diameter, finite(t.dia, 0)));
-      return dia > 0 && isFinite(dia) ? dia * 0.5 : -1;
+      var rFlat = cutterRadius(tool);
+      return rFlat > 0 && isFinite(rFlat) ? rFlat : -1;
     }
     var excess = cutDepthMm - thrDepthMm;
     if (!(excess > 0)) return -1;
@@ -159,10 +181,28 @@
     return rThr > 0 ? rThr : -1;
   }
 
+  function rawCoord(v) {
+    if (v === undefined || v === null || typeof v === 'boolean') return NaN;
+    if (typeof v === 'string' && v.trim() === '') return NaN;
+    var n = typeof v === 'number' ? v : Number(v);
+    return isFinite(n) ? n : NaN;
+  }
+
   function point3(v) {
-    if (Array.isArray(v)) return [finite(v[0], 0), finite(v[1], 0), finite(v[2], 0)];
-    var o = v && typeof v === 'object' ? v : {};
-    return [finite(o.x, finite(o[0], 0)), finite(o.y, finite(o[1], 0)), finite(o.z, finite(o[2], 0))];
+    if (Array.isArray(v)) return [rawCoord(v[0]), rawCoord(v[1]), rawCoord(v[2])];
+    if (v && typeof v === 'object') {
+      return [
+        rawCoord(v.x !== undefined ? v.x : v[0]),
+        rawCoord(v.y !== undefined ? v.y : v[1]),
+        rawCoord(v.z !== undefined ? v.z : v[2])
+      ];
+    }
+    return [NaN, NaN, NaN];
+  }
+
+  function point3Safe(v) {
+    var p = point3(v);
+    return [isFinite(p[0]) ? p[0] : 0, isFinite(p[1]) ? p[1] : 0, isFinite(p[2]) ? p[2] : 0];
   }
 
   function normalizeTool(raw) {
@@ -172,11 +212,14 @@
     if (!(dia > 0)) dia = 6; // degenerate tool: safe substitute, no NaN
     var explicitV = o.v_angle_deg !== undefined ? o.v_angle_deg : o.v_angle;
     var defaultV = type === 'tapered_ball' ? 5.26 : (type === 'v_bit' ? 90 : 0);
+    var resolvedV = explicitV !== undefined && explicitV !== null
+      ? finite(explicitV, type === 'v_bit' ? 0 : defaultV)
+      : defaultV;
     return {
       id: o.id == null ? '' : String(o.id),
       tool_type: type,
       diameter_mm: Math.min(200, dia),
-      v_angle_deg: finite(explicitV, defaultV),
+      v_angle_deg: resolvedV,
       tip_radius_mm: Math.max(0, finite(o.tip_radius_mm, finite(o.tip_radius, 0))),
       flute_length_mm: Math.max(0, finite(o.flute_length_mm, 20)),
       shank_diameter_mm: Math.max(0, finite(o.shank_diameter_mm, dia))
@@ -239,31 +282,38 @@
       if (!pass || typeof pass !== 'object') return;
       var segs = Array.isArray(pass.segments) ? pass.segments : [];
       var passId = pass.id == null ? 'pass_' + pi : String(pass.id);
+      var passSheetIdx = pass.sheet_index != null ? finite(pass.sheet_index, null) : null;
       var side = String(pass.side || segs[0] && segs[0].side || 'top').toLowerCase().indexOf('bot') >= 0 ? 'bottom' : 'top';
       var start = segments.length;
       segs.forEach(function (seg, si) {
         if (!seg || typeof seg !== 'object') return;
         var kind = String(seg.move_kind || seg.moveKind || seg.kind || 'cut').toLowerCase();
         var segSide = String(seg.side || side).toLowerCase().indexOf('bot') >= 0 ? 'bottom' : 'top';
+        var pFrom = vec3(seg.from), pTo = vec3(seg.to);
+        var invalidCoords = !isFinite(pFrom[0]) || !isFinite(pFrom[1]) || !isFinite(pFrom[2]) ||
+          !isFinite(pTo[0]) || !isFinite(pTo[1]) || !isFinite(pTo[2]);
+        var fromSafe = [isFinite(pFrom[0]) ? pFrom[0] : 0, isFinite(pFrom[1]) ? pFrom[1] : 0, isFinite(pFrom[2]) ? pFrom[2] : 0];
+        var toSafe = [isFinite(pTo[0]) ? pTo[0] : 0, isFinite(pTo[1]) ? pTo[1] : 0, isFinite(pTo[2]) ? pTo[2] : 0];
         segments.push({
           index: segments.length,
           passIndex: pi,
           passId: passId,
           localIndex: si,
-          sheetIndex: finite(pass.sheet_index, 0),
+          sheetIndex: passSheetIdx,
           side: segSide,
           operation: String(pass.operation || ''),
           label: String(pass.label || ''),
           moveKind: kind,
-          feed: kind === 'rapid' ? 3000 : finite(seg.feed_mm_min, 0),
-          from: vec3(seg.from),
-          to: vec3(seg.to),
+          feed: (kind === 'rapid' || kind === 'g0') ? 3000 : finite(seg.feed_mm_min, 0),
+          from: fromSafe,
+          to: toSafe,
+          invalidCoords: invalidCoords,
           tool: resolveTool(pass, seg, tools)
         });
       });
       passes.push({
         passId: passId,
-        sheetIndex: finite(pass.sheet_index, 0),
+        sheetIndex: passSheetIdx,
         startIndex: start,
         endIndex: segments.length - 1,
         side: side,
@@ -380,7 +430,8 @@
     var maxToolDia = 0;
     segments.forEach(function (seg) {
       if (seg.moveKind === 'tab') hasTabSegments = true;
-      if (seg.tool && seg.tool.diameter_mm > maxToolDia) maxToolDia = seg.tool.diameter_mm;
+      var cDia = seg.tool ? cutterRadius(seg.tool) * 2 : 0;
+      if (cDia > maxToolDia) maxToolDia = cDia;
     });
     if (!(maxToolDia > 0)) maxToolDia = 6;
 
@@ -522,13 +573,21 @@
     // Use the selected passes and the same distance/rate convention as
     // the worker. The global summary also includes every other sheet.
     var time = new Float64Array(segments.length + 1);
-    segments.forEach(function (seg,i) {
-      var a=seg.from, b=seg.to;
-      time[i+1] = time[i] + (seg.feed > 0 ? 60*Math.hypot(b[0]-a[0],b[1]-a[1],b[2]-a[2])/seg.feed : 0);
+    segments.forEach(function (seg, i) {
+      var a = seg.from, b = seg.to;
+      var dtx = b[0] - a[0], dty = b[1] - a[1], dtz = b[2] - a[2];
+      var segLen = Math.hypot(dtx, dty, dtz);
+      var dt = (!seg.invalidCoords && seg.feed > 0) ? (60 * segLen / seg.feed) : 0;
+      if (!seg.invalidCoords && (!isFinite(dtx) || !isFinite(dty) || !isFinite(dtz) || !isFinite(segLen) || (seg.feed > 0 && !isFinite(dt)))) {
+        seg.invalidCoords = true;
+        dt = 0;
+      }
+      var nextT = time[i] + dt;
+      time[i + 1] = isFinite(nextT) ? nextT : time[i];
     });
     var total = segments.length;
     var version = 0, geometryVersion = 0, dirtyAll = true;
-    var lastTarget = -1, lastFrac = -1, gridChanged = false, lastSeekResult = null;
+    var lastTarget = -1, lastFrac = -1, lastAborted = false, gridChanged = false, lastSeekResult = null;
     var cachedSepVer = -1, cachedSepResult = null;
     var interval = Math.max(60, Math.ceil(total / MAX_KEYFRAMES));
     var keyframes = [];
@@ -546,7 +605,11 @@
 
     function addCollision(collision) {
       var duplicate = collisions.some(function (old) {
-        return old.kind === collision.kind && old.passId === collision.passId && old.segIndex === collision.segIndex;
+        if (old.kind !== collision.kind) return false;
+        if (collision.kind === 'sheet_oob') {
+          return old.passId === collision.passId && old.side === collision.side;
+        }
+        return old.passId === collision.passId && old.segIndex === collision.segIndex;
       });
       if (!duplicate) {
         collisions.push(collision); collisionCount++;
@@ -568,15 +631,17 @@
     if (segmentBudgetExceeded) budgetCollision(null);
     initializing = false;
 
+    var kernelSheetIdx = o.sheetIndex != null ? finite(o.sheetIndex, null) : null;
     var externalByIndex = Object.create(null);
     (Array.isArray(o.sim_reports) ? o.sim_reports : Array.isArray(o.simReports) ? o.simReports : []).forEach(function (report) {
+      if (kernelSheetIdx !== null && report && report.sheet_index != null && finite(report.sheet_index, 0) !== kernelSheetIdx) return;
       (Array.isArray(report && report.collisions) ? report.collisions : []).forEach(function (collision) {
         var side = String(collision.side || report.side || 'top').toLowerCase().indexOf('bot') >= 0 ? 'bottom' : 'top';
         var passId = String(collision.pass_id || collision.passId || '');
         var localIndex = finite(collision.seg_index, finite(collision.segIndex, -1));
         var match = segments.find(function (seg) {
           return seg.passId === passId && seg.side === side && seg.localIndex === localIndex &&
-            (report.sheet_index == null || seg.sheetIndex === finite(report.sheet_index, 0));
+            (report.sheet_index == null || seg.sheetIndex == null || seg.sheetIndex === finite(report.sheet_index, 0));
         });
         if (!match) return;
         (externalByIndex[match.index] || (externalByIndex[match.index] = [])).push({
@@ -584,7 +649,7 @@
           severity: String(collision.severity || 'error'),
           segIndex: match.index, seg_index: match.index, passId: passId, side: side,
           position: collision.position_mm || collision.position
-            ? align(point3(collision.position_mm || collision.position), side) : match.from.slice(),
+            ? align(point3Safe(collision.position_mm || collision.position), side) : match.from.slice(),
           message: String(collision.message || 'Backend simulation collision')
         });
       });
@@ -629,7 +694,7 @@
 
     function carveSegment(sx, sy, sz, ex, ey, ez, tool, side, operation) {
       if (sz >= 0 && ez >= 0) return;
-      var radius = tool.diameter_mm * 0.5;
+      var radius = cutterRadius(tool);
       if (!(radius > 0)) return;
       var vx = ex - sx, vy = ey - sy, vz = ez - sz;
       var len2 = vx * vx + vy * vy;
@@ -657,38 +722,248 @@
         return [Math.min(xA, xB) - pad, Math.max(xA, xB) + pad];
       }
 
-      // Pass 1: cell centers for collision queries, inspectStock, and legacy grid reads.
+      var hasInvX = Math.abs(vx) >= 1e-12;
+      var invVx = hasInvX ? 1 / vx : 0;
+      var hasInvY = Math.abs(vy) >= 1e-12;
+      var invVy = hasInvY ? 1 / vy : 0;
+
+      // Pass 1: cell AABBs for collision queries, inspectStock, and legacy grid reads.
       var padCell = radius + Math.max(cellW, cellH) * 0.75;
       var gy0 = clamp(Math.floor((minSegY - padCell - originY) / cellH), 0, gridH - 1);
       var gy1 = clamp(Math.ceil((maxSegY + padCell - originY) / cellH), 0, gridH - 1);
       var gy, gx, gx0, gx1, cy, cx, dx, dy, dSq, dist, u, cutZ, du, uDeep, effZ, units, idx, rangeC;
+      var bx0, bx1, by0, by1, tLo, tHi, tx0, tx1, ty0, ty1, tmpS, tMid, mx, my, dxB, dyB, dMidSq;
+      var c0, c1, c2, c3, dCandSq, minDistSq, minDist, tMin, innerHit, iLo, iHi;
+      var tEnd, loB, hiB, midB, aT, bT, gPhi = 0.6180339887498949, gX1, gX2, gF1, gF2, bestCellZ;
+
       for (gy = gy0; gy <= gy1; gy++) {
-        cy = originY + (gy + 0.5) * cellH;
+        by0 = originY + gy * cellH;
+        by1 = by0 + cellH;
+        cy = by0 + cellH * 0.5;
         rangeC = scanXRange(cy, padCell);
         gx0 = clamp(Math.floor((rangeC[0] - originX) / cellW), 0, gridW - 1);
         gx1 = clamp(Math.ceil((rangeC[1] - originX) / cellW), 0, gridW - 1);
         for (gx = gx0; gx <= gx1; gx++) {
-          cx = originX + (gx + 0.5) * cellW;
+          bx0 = originX + gx * cellW;
+          bx1 = bx0 + cellW;
           if (isPoint) {
-            dx = cx - sx; dy = cy - sy;
-            dSq = dx * dx + dy * dy;
+            dxB = sx < bx0 ? bx0 - sx : (sx > bx1 ? sx - bx1 : 0);
+            dyB = sy < by0 ? by0 - sy : (sy > by1 ? sy - by1 : 0);
+            dSq = dxB * dxB + dyB * dyB;
             if (dSq > rSq) continue;
-            dist = Math.sqrt(dSq);
-            cutZ = Math.min(sz, ez);
+            effZ = Math.min(sz, ez) + (sloped ? toolZOffset(tool, Math.sqrt(dSq)) : 0);
           } else {
-            u = clamp(((cx - sx) * vx + (cy - sy) * vy) / len2, 0, 1);
-            dx = cx - (sx + vx * u); dy = cy - (sy + vy * u);
-            dSq = dx * dx + dy * dy;
-            if (dSq > rSq) continue;
-            dist = Math.sqrt(dSq);
-            cutZ = sz + vz * u;
-            if (hasSlopeZ && !sloped) {
-              du = Math.sqrt(Math.max(0, rSq - dSq)) / len;
-              uDeep = vz < 0 ? Math.min(1, u + du) : Math.max(0, u - du);
-              cutZ = sz + vz * uDeep;
+            tLo = 0; tHi = 1;
+            if (!hasInvX) {
+              if (sx < bx0 - radius || sx > bx1 + radius) continue;
+            } else {
+              tx0 = (bx0 - radius - sx) * invVx; tx1 = (bx1 + radius - sx) * invVx;
+              if (tx0 > tx1) { tmpS = tx0; tx0 = tx1; tx1 = tmpS; }
+              if (tx0 > tLo) tLo = tx0;
+              if (tx1 < tHi) tHi = tx1;
+              if (tLo > tHi) continue;
+            }
+            if (!hasInvY) {
+              if (sy < by0 - radius || sy > by1 + radius) continue;
+            } else {
+              ty0 = (by0 - radius - sy) * invVy; ty1 = (by1 + radius - sy) * invVy;
+              if (ty0 > ty1) { tmpS = ty0; ty0 = ty1; ty1 = tmpS; }
+              if (ty0 > tLo) tLo = ty0;
+              if (ty1 < tHi) tHi = ty1;
+              if (tLo > tHi) continue;
+            }
+            if (!hasSlopeZ && !sloped) {
+              tMid = 0.5 * (tLo + tHi);
+              mx = sx + vx * tMid; my = sy + vy * tMid;
+              dxB = mx < bx0 ? bx0 - mx : (mx > bx1 ? mx - bx1 : 0);
+              dyB = my < by0 ? by0 - my : (my > by1 ? my - by1 : 0);
+              if (dxB * dxB + dyB * dyB > rSq) {
+                mx = sx + vx * tLo; my = sy + vy * tLo;
+                dxB = mx < bx0 ? bx0 - mx : (mx > bx1 ? mx - bx1 : 0);
+                dyB = my < by0 ? by0 - my : (my > by1 ? my - by1 : 0);
+                if (dxB * dxB + dyB * dyB > rSq) {
+                  mx = sx + vx * tHi; my = sy + vy * tHi;
+                  dxB = mx < bx0 ? bx0 - mx : (mx > bx1 ? mx - bx1 : 0);
+                  dyB = my < by0 ? by0 - my : (my > by1 ? my - by1 : 0);
+                  if (dxB * dxB + dyB * dyB > rSq) {
+                    c0 = clamp(((bx0 - sx) * vx + (by0 - sy) * vy) / len2, tLo, tHi);
+                    mx = sx + vx * c0; my = sy + vy * c0;
+                    dxB = mx < bx0 ? bx0 - mx : (mx > bx1 ? mx - bx1 : 0);
+                    dyB = my < by0 ? by0 - my : (my > by1 ? my - by1 : 0);
+                    dMidSq = dxB * dxB + dyB * dyB;
+                    if (dMidSq > rSq) {
+                      c1 = clamp(((bx1 - sx) * vx + (by0 - sy) * vy) / len2, tLo, tHi);
+                      mx = sx + vx * c1; my = sy + vy * c1;
+                      dxB = mx < bx0 ? bx0 - mx : (mx > bx1 ? mx - bx1 : 0);
+                      dyB = my < by0 ? by0 - my : (my > by1 ? my - by1 : 0);
+                      dMidSq = dxB * dxB + dyB * dyB;
+                      if (dMidSq > rSq) {
+                        c2 = clamp(((bx0 - sx) * vx + (by1 - sy) * vy) / len2, tLo, tHi);
+                        mx = sx + vx * c2; my = sy + vy * c2;
+                        dxB = mx < bx0 ? bx0 - mx : (mx > bx1 ? mx - bx1 : 0);
+                        dyB = my < by0 ? by0 - my : (my > by1 ? my - by1 : 0);
+                        dMidSq = dxB * dxB + dyB * dyB;
+                        if (dMidSq > rSq) {
+                          c3 = clamp(((bx1 - sx) * vx + (by1 - sy) * vy) / len2, tLo, tHi);
+                          mx = sx + vx * c3; my = sy + vy * c3;
+                          dxB = mx < bx0 ? bx0 - mx : (mx > bx1 ? mx - bx1 : 0);
+                          dyB = my < by0 ? by0 - my : (my > by1 ? my - by1 : 0);
+                          if (dxB * dxB + dyB * dyB > rSq) continue;
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+              effZ = Math.min(sz, ez);
+            } else {
+              // Check inner cell box intersection without allocation
+              iLo = tLo; iHi = tHi; innerHit = true;
+              if (!hasInvX) {
+                if (sx < bx0 || sx > bx1) innerHit = false;
+              } else {
+                tx0 = (bx0 - sx) * invVx; tx1 = (bx1 - sx) * invVx;
+                if (tx0 > tx1) { tmpS = tx0; tx0 = tx1; tx1 = tmpS; }
+                if (tx0 > iLo) iLo = tx0;
+                if (tx1 < iHi) iHi = tx1;
+                if (iLo > iHi) innerHit = false;
+              }
+              if (innerHit) {
+                if (!hasInvY) {
+                  if (sy < by0 || sy > by1) innerHit = false;
+                } else {
+                  ty0 = (by0 - sy) * invVy; ty1 = (by1 - sy) * invVy;
+                  if (ty0 > ty1) { tmpS = ty0; ty0 = ty1; ty1 = tmpS; }
+                  if (ty0 > iLo) iLo = ty0;
+                  if (ty1 < iHi) iHi = ty1;
+                  if (iLo > iHi) innerHit = false;
+                }
+              }
+              if (innerHit) {
+                minDistSq = 0;
+                tMin = vz < 0 ? iHi : iLo;
+              } else {
+                mx = sx + vx * tLo; my = sy + vy * tLo;
+                dxB = mx < bx0 ? bx0 - mx : (mx > bx1 ? mx - bx1 : 0);
+                dyB = my < by0 ? by0 - my : (my > by1 ? my - by1 : 0);
+                minDistSq = dxB * dxB + dyB * dyB; tMin = tLo;
+
+                mx = sx + vx * tHi; my = sy + vy * tHi;
+                dxB = mx < bx0 ? bx0 - mx : (mx > bx1 ? mx - bx1 : 0);
+                dyB = my < by0 ? by0 - my : (my > by1 ? my - by1 : 0);
+                dCandSq = dxB * dxB + dyB * dyB;
+                if (dCandSq < minDistSq) { minDistSq = dCandSq; tMin = tHi; }
+
+                c0 = clamp(((bx0 - sx) * vx + (by0 - sy) * vy) / len2, tLo, tHi);
+                mx = sx + vx * c0; my = sy + vy * c0;
+                dxB = mx < bx0 ? bx0 - mx : (mx > bx1 ? mx - bx1 : 0);
+                dyB = my < by0 ? by0 - my : (my > by1 ? my - by1 : 0);
+                dCandSq = dxB * dxB + dyB * dyB;
+                if (dCandSq < minDistSq) { minDistSq = dCandSq; tMin = c0; }
+
+                c1 = clamp(((bx1 - sx) * vx + (by0 - sy) * vy) / len2, tLo, tHi);
+                mx = sx + vx * c1; my = sy + vy * c1;
+                dxB = mx < bx0 ? bx0 - mx : (mx > bx1 ? mx - bx1 : 0);
+                dyB = my < by0 ? by0 - my : (my > by1 ? my - by1 : 0);
+                dCandSq = dxB * dxB + dyB * dyB;
+                if (dCandSq < minDistSq) { minDistSq = dCandSq; tMin = c1; }
+
+                c2 = clamp(((bx0 - sx) * vx + (by1 - sy) * vy) / len2, tLo, tHi);
+                mx = sx + vx * c2; my = sy + vy * c2;
+                dxB = mx < bx0 ? bx0 - mx : (mx > bx1 ? mx - bx1 : 0);
+                dyB = my < by0 ? by0 - my : (my > by1 ? my - by1 : 0);
+                dCandSq = dxB * dxB + dyB * dyB;
+                if (dCandSq < minDistSq) { minDistSq = dCandSq; tMin = c2; }
+
+                c3 = clamp(((bx1 - sx) * vx + (by1 - sy) * vy) / len2, tLo, tHi);
+                mx = sx + vx * c3; my = sy + vy * c3;
+                dxB = mx < bx0 ? bx0 - mx : (mx > bx1 ? mx - bx1 : 0);
+                dyB = my < by0 ? by0 - my : (my > by1 ? my - by1 : 0);
+                dCandSq = dxB * dxB + dyB * dyB;
+                if (dCandSq < minDistSq) { minDistSq = dCandSq; tMin = c3; }
+
+                if (minDistSq > rSq) continue;
+              }
+              if (!hasSlopeZ) {
+                effZ = Math.min(sz, ez) + toolZOffset(tool, Math.sqrt(minDistSq));
+              } else if (!sloped) {
+                tEnd = vz < 0 ? tHi : tLo;
+                uDeep = tEnd;
+                mx = sx + vx * tEnd; my = sy + vy * tEnd;
+                dxB = mx < bx0 ? bx0 - mx : (mx > bx1 ? mx - bx1 : 0);
+                dyB = my < by0 ? by0 - my : (my > by1 ? my - by1 : 0);
+                if (dxB * dxB + dyB * dyB > rSq) {
+                  loB = tMin; hiB = tEnd;
+                  for (var bi = 0; bi < 12; bi++) {
+                    midB = 0.5 * (loB + hiB);
+                    mx = sx + vx * midB; my = sy + vy * midB;
+                    dxB = mx < bx0 ? bx0 - mx : (mx > bx1 ? mx - bx1 : 0);
+                    dyB = my < by0 ? by0 - my : (my > by1 ? my - by1 : 0);
+                    if (dxB * dxB + dyB * dyB <= rSq) loB = midB;
+                    else hiB = midB;
+                  }
+                  uDeep = loB;
+                }
+                effZ = sz + vz * uDeep;
+              } else {
+                tEnd = vz < 0 ? tHi : tLo;
+                aT = tMin; bT = tEnd;
+                mx = sx + vx * bT; my = sy + vy * bT;
+                dxB = mx < bx0 ? bx0 - mx : (mx > bx1 ? mx - bx1 : 0);
+                dyB = my < by0 ? by0 - my : (my > by1 ? my - by1 : 0);
+                if (dxB * dxB + dyB * dyB > rSq) {
+                  loB = aT; hiB = bT;
+                  for (var bi2 = 0; bi2 < 10; bi2++) {
+                    midB = 0.5 * (loB + hiB);
+                    mx = sx + vx * midB; my = sy + vy * midB;
+                    dxB = mx < bx0 ? bx0 - mx : (mx > bx1 ? mx - bx1 : 0);
+                    dyB = my < by0 ? by0 - my : (my > by1 ? my - by1 : 0);
+                    if (dxB * dxB + dyB * dyB <= rSq) loB = midB;
+                    else hiB = midB;
+                  }
+                  bT = loB;
+                }
+                if (aT > bT) { tmpS = aT; aT = bT; bT = tmpS; }
+                mx = sx + vx * aT; my = sy + vy * aT;
+                dxB = mx < bx0 ? bx0 - mx : (mx > bx1 ? mx - bx1 : 0);
+                dyB = my < by0 ? by0 - my : (my > by1 ? my - by1 : 0);
+                bestCellZ = sz + vz * aT + toolZOffset(tool, Math.hypot(dxB, dyB));
+                mx = sx + vx * bT; my = sy + vy * bT;
+                dxB = mx < bx0 ? bx0 - mx : (mx > bx1 ? mx - bx1 : 0);
+                dyB = my < by0 ? by0 - my : (my > by1 ? my - by1 : 0);
+                dCandSq = sz + vz * bT + toolZOffset(tool, Math.hypot(dxB, dyB));
+                if (dCandSq < bestCellZ) bestCellZ = dCandSq;
+                gX1 = bT - gPhi * (bT - aT);
+                gX2 = aT + gPhi * (bT - aT);
+                mx = sx + vx * gX1; my = sy + vy * gX1;
+                dxB = mx < bx0 ? bx0 - mx : (mx > bx1 ? mx - bx1 : 0);
+                dyB = my < by0 ? by0 - my : (my > by1 ? my - by1 : 0);
+                gF1 = sz + vz * gX1 + toolZOffset(tool, Math.hypot(dxB, dyB));
+                mx = sx + vx * gX2; my = sy + vy * gX2;
+                dxB = mx < bx0 ? bx0 - mx : (mx > bx1 ? mx - bx1 : 0);
+                dyB = my < by0 ? by0 - my : (my > by1 ? my - by1 : 0);
+                gF2 = sz + vz * gX2 + toolZOffset(tool, Math.hypot(dxB, dyB));
+                for (var gi = 0; gi < 12; gi++) {
+                  if (gF1 <= gF2) {
+                    bT = gX2; gX2 = gX1; gF2 = gF1;
+                    gX1 = bT - gPhi * (bT - aT);
+                    mx = sx + vx * gX1; my = sy + vy * gX1;
+                    dxB = mx < bx0 ? bx0 - mx : (mx > bx1 ? mx - bx1 : 0);
+                    dyB = my < by0 ? by0 - my : (my > by1 ? my - by1 : 0);
+                    gF1 = sz + vz * gX1 + toolZOffset(tool, Math.hypot(dxB, dyB));
+                  } else {
+                    aT = gX1; gX1 = gX2; gF1 = gF2;
+                    gX2 = aT + gPhi * (bT - aT);
+                    mx = sx + vx * gX2; my = sy + vy * gX2;
+                    dxB = mx < bx0 ? bx0 - mx : (mx > bx1 ? mx - bx1 : 0);
+                    dyB = my < by0 ? by0 - my : (my > by1 ? my - by1 : 0);
+                    gF2 = sz + vz * gX2 + toolZOffset(tool, Math.hypot(dxB, dyB));
+                  }
+                }
+                effZ = Math.min(bestCellZ, gF1, gF2);
+              }
             }
           }
-          effZ = cutZ + (sloped ? toolZOffset(tool, dist) : 0);
           if (!(effZ < 0)) continue;
           units = Math.round(Math.min(-effZ, maxAllowed) * DEPTH_SCALE);
           if (!(units > 0)) continue;
@@ -704,6 +979,8 @@
       var vy0 = clamp(Math.floor((minSegY - padVert - originY) / cellH), 0, gridH);
       var vy1 = clamp(Math.ceil((maxSegY + padVert - originY) / cellH), 0, gridH);
       var vyIdx, vxIdx, vx0, vx1, py, px, rangeV, vIdx, cutDepth, rEff, sdfVal, vUnits, rThr, tSdf;
+      var uRaw, perpX, perpY, dPerpSq, duLine, tLoV, tHiV, vaT, vbT, vx1G, vx2G, vf1G, vf2G, tBestV, distBestV, cutZBestV;
+      var cDep, re, sv, rt, ts, fA, fB, swV, tEndDeep, dEndDeep;
       for (vyIdx = vy0; vyIdx <= vy1; vyIdx++) {
         py = originY + vyIdx * cellH;
         rangeV = scanXRange(py, padVert);
@@ -711,74 +988,223 @@
         vx1 = clamp(Math.ceil((rangeV[1] - originX) / cellW), 0, gridW);
         for (vxIdx = vx0; vxIdx <= vx1; vxIdx++) {
           px = originX + vxIdx * cellW;
+          vIdx = vyIdx * vw + vxIdx;
           if (isPoint) {
             dx = px - sx; dy = py - sy;
             dSq = dx * dx + dy * dy;
             if (dSq > padVertSq) continue;
             dist = Math.sqrt(dSq);
             cutZ = Math.min(sz, ez);
+            cutDepth = -cutZ;
+            if (cutDepth > 0) {
+              rEff = toolCutRadiusAtDepth(tool, cutDepth);
+              if (rEff > 0) {
+                sdfVal = clamp(Math.round((dist - rEff) * SDF_SCALE), -SDF_MAX, SDF_MAX);
+                if (sdfVal < sdfArr[vIdx]) { sdfArr[vIdx] = sdfVal; gridChanged = true; markDirtyVertex(vxIdx, vyIdx); }
+              }
+              rThr = toolThroughRadiusAtDepth(tool, cutDepth, thrDepth);
+              if (rThr > 0) {
+                tSdf = clamp(Math.round((dist - rThr) * SDF_SCALE), -SDF_MAX, SDF_MAX);
+                if (tSdf < throughSdf[vIdx]) { throughSdf[vIdx] = tSdf; gridChanged = true; markDirtyVertex(vxIdx, vyIdx); }
+              }
+            }
+            if (dSq <= rSq) {
+              effZ = cutZ + (sloped ? toolZOffset(tool, dist) : 0);
+              if (effZ < 0) {
+                vUnits = Math.round(Math.min(-effZ, maxAllowed) * DEPTH_SCALE);
+                if (vUnits > maxUnits) vUnits = maxUnits;
+                if (vUnits > vDepthArr[vIdx]) {
+                  vDepthArr[vIdx] = vUnits;
+                  slopedArr[vIdx] = sloped ? 1 : 0;
+                  gridChanged = true;
+                  markDirtyVertex(vxIdx, vyIdx);
+                }
+              }
+            }
           } else {
-            u = clamp(((px - sx) * vx + (py - sy) * vy) / len2, 0, 1);
+            uRaw = ((px - sx) * vx + (py - sy) * vy) / len2;
+            u = clamp(uRaw, 0, 1);
             dx = px - (sx + vx * u); dy = py - (sy + vy * u);
             dSq = dx * dx + dy * dy;
             if (dSq > padVertSq) continue;
             dist = Math.sqrt(dSq);
             cutZ = sz + vz * u;
-            if (hasSlopeZ && !sloped && dSq < rSq) {
-              du = Math.sqrt(Math.max(0, rSq - dSq)) / len;
-              uDeep = vz < 0 ? Math.min(1, u + du) : Math.max(0, u - du);
-              cutZ = sz + vz * uDeep;
-            }
-          }
-          cutDepth = -cutZ;
-          if (!(cutDepth > 0)) continue;
-          vIdx = vyIdx * vw + vxIdx;
-          rEff = toolCutRadiusAtDepth(tool, cutDepth);
-          if (rEff > 0) {
-            sdfVal = clamp(Math.round((dist - rEff) * SDF_SCALE), -SDF_MAX, SDF_MAX);
-            if (sdfVal < sdfArr[vIdx]) {
-              sdfArr[vIdx] = sdfVal;
-              gridChanged = true;
-              markDirtyVertex(vxIdx, vyIdx);
-            }
-          }
-          if (dSq <= rSq) {
-            effZ = cutZ + (sloped ? toolZOffset(tool, dist) : 0);
-            if (effZ < 0) {
-              vUnits = Math.round(Math.min(-effZ, maxAllowed) * DEPTH_SCALE);
-              if (vUnits > maxUnits) vUnits = maxUnits;
-              if (vUnits > vDepthArr[vIdx]) {
-                vDepthArr[vIdx] = vUnits;
-                slopedArr[vIdx] = sloped ? 1 : 0;
-                gridChanged = true;
-                markDirtyVertex(vxIdx, vyIdx);
+            if (!hasSlopeZ) {
+              cutDepth = -cutZ;
+              if (!(cutDepth > 0)) continue;
+              rEff = toolCutRadiusAtDepth(tool, cutDepth);
+              if (rEff > 0) {
+                sdfVal = clamp(Math.round((dist - rEff) * SDF_SCALE), -SDF_MAX, SDF_MAX);
+                if (sdfVal < sdfArr[vIdx]) { sdfArr[vIdx] = sdfVal; gridChanged = true; markDirtyVertex(vxIdx, vyIdx); }
               }
-            }
-          }
-          rThr = toolThroughRadiusAtDepth(tool, cutDepth, thrDepth);
-          if (rThr > 0) {
-            tSdf = clamp(Math.round((dist - rThr) * SDF_SCALE), -SDF_MAX, SDF_MAX);
-            if (tSdf < throughSdf[vIdx]) {
-              throughSdf[vIdx] = tSdf;
-              gridChanged = true;
-              markDirtyVertex(vxIdx, vyIdx);
+              if (dSq <= rSq) {
+                effZ = cutZ + (sloped ? toolZOffset(tool, dist) : 0);
+                if (effZ < 0) {
+                  vUnits = Math.round(Math.min(-effZ, maxAllowed) * DEPTH_SCALE);
+                  if (vUnits > maxUnits) vUnits = maxUnits;
+                  if (vUnits > vDepthArr[vIdx]) {
+                    vDepthArr[vIdx] = vUnits;
+                    slopedArr[vIdx] = sloped ? 1 : 0;
+                    gridChanged = true;
+                    markDirtyVertex(vxIdx, vyIdx);
+                  }
+                }
+              }
+              rThr = toolThroughRadiusAtDepth(tool, cutDepth, thrDepth);
+              if (rThr > 0) {
+                tSdf = clamp(Math.round((dist - rThr) * SDF_SCALE), -SDF_MAX, SDF_MAX);
+                if (tSdf < throughSdf[vIdx]) { throughSdf[vIdx] = tSdf; gridChanged = true; markDirtyVertex(vxIdx, vyIdx); }
+              }
+            } else {
+              effZ = cutZ + (sloped ? toolZOffset(tool, dist) : 0);
+              tBestV = u;
+              distBestV = dist;
+              cutZBestV = cutZ;
+              perpX = (px - sx) - vx * uRaw; perpY = (py - sy) - vy * uRaw;
+              dPerpSq = perpX * perpX + perpY * perpY;
+              if (dSq < rSq) {
+                duLine = Math.sqrt(Math.max(0, rSq - dPerpSq)) / len;
+                tLoV = Math.max(0, uRaw - duLine);
+                tHiV = Math.min(1, uRaw + duLine);
+                if (!sloped) {
+                  uDeep = vz < 0 ? tHiV : tLoV;
+                  cutZ = sz + vz * uDeep;
+                  effZ = cutZ;
+                  tBestV = uDeep;
+                  distBestV = Math.sqrt(Math.max(0, dPerpSq + len2 * (uDeep - uRaw) * (uDeep - uRaw)));
+                  cutZBestV = cutZ;
+                } else {
+                  vaT = vz < 0 ? u : tLoV;
+                  vbT = vz < 0 ? tHiV : u;
+                  if (vaT > vbT) { swV = vaT; vaT = vbT; vbT = swV; }
+                  fA = sz + vz * vaT + toolZOffset(tool, Math.sqrt(Math.max(0, dPerpSq + len2 * (vaT - uRaw) * (vaT - uRaw))));
+                  fB = sz + vz * vbT + toolZOffset(tool, Math.sqrt(Math.max(0, dPerpSq + len2 * (vbT - uRaw) * (vbT - uRaw))));
+                  if (fA < effZ) { effZ = fA; tBestV = vaT; }
+                  if (fB < effZ) { effZ = fB; tBestV = vbT; }
+                  vx1G = vbT - gPhi * (vbT - vaT);
+                  vx2G = vaT + gPhi * (vbT - vaT);
+                  vf1G = sz + vz * vx1G + toolZOffset(tool, Math.sqrt(Math.max(0, dPerpSq + len2 * (vx1G - uRaw) * (vx1G - uRaw))));
+                  vf2G = sz + vz * vx2G + toolZOffset(tool, Math.sqrt(Math.max(0, dPerpSq + len2 * (vx2G - uRaw) * (vx2G - uRaw))));
+                  for (var gvi = 0; gvi < 12; gvi++) {
+                    if (vf1G <= vf2G) {
+                      vbT = vx2G; vx2G = vx1G; vf2G = vf1G;
+                      vx1G = vbT - gPhi * (vbT - vaT);
+                      vf1G = sz + vz * vx1G + toolZOffset(tool, Math.sqrt(Math.max(0, dPerpSq + len2 * (vx1G - uRaw) * (vx1G - uRaw))));
+                    } else {
+                      vaT = vx1G; vx1G = vx2G; vf1G = vf2G;
+                      vx2G = vaT + gPhi * (vbT - vaT);
+                      vf2G = sz + vz * vx2G + toolZOffset(tool, Math.sqrt(Math.max(0, dPerpSq + len2 * (vx2G - uRaw) * (vx2G - uRaw))));
+                    }
+                  }
+                  if (vf1G < effZ) { effZ = vf1G; tBestV = vx1G; }
+                  if (vf2G < effZ) { effZ = vf2G; tBestV = vx2G; }
+                  distBestV = Math.sqrt(Math.max(0, dPerpSq + len2 * (tBestV - uRaw) * (tBestV - uRaw)));
+                  cutZBestV = sz + vz * tBestV;
+                }
+              }
+              cDep = -(sz + vz * u);
+              if (cDep > 0) {
+                re = toolCutRadiusAtDepth(tool, cDep);
+                if (re > 0) {
+                  sv = clamp(Math.round((dist - re) * SDF_SCALE), -SDF_MAX, SDF_MAX);
+                  if (sv < sdfArr[vIdx]) { sdfArr[vIdx] = sv; gridChanged = true; markDirtyVertex(vxIdx, vyIdx); }
+                }
+                rt = toolThroughRadiusAtDepth(tool, cDep, thrDepth);
+                if (rt > 0) {
+                  ts = clamp(Math.round((dist - rt) * SDF_SCALE), -SDF_MAX, SDF_MAX);
+                  if (ts < throughSdf[vIdx]) { throughSdf[vIdx] = ts; gridChanged = true; markDirtyVertex(vxIdx, vyIdx); }
+                }
+              }
+              if (tBestV !== u) {
+                cDep = -cutZBestV;
+                if (cDep > 0) {
+                  re = toolCutRadiusAtDepth(tool, cDep);
+                  if (re > 0) {
+                    sv = clamp(Math.round((distBestV - re) * SDF_SCALE), -SDF_MAX, SDF_MAX);
+                    if (sv < sdfArr[vIdx]) { sdfArr[vIdx] = sv; gridChanged = true; markDirtyVertex(vxIdx, vyIdx); }
+                  }
+                  rt = toolThroughRadiusAtDepth(tool, cDep, thrDepth);
+                  if (rt > 0) {
+                    ts = clamp(Math.round((distBestV - rt) * SDF_SCALE), -SDF_MAX, SDF_MAX);
+                    if (ts < throughSdf[vIdx]) { throughSdf[vIdx] = ts; gridChanged = true; markDirtyVertex(vxIdx, vyIdx); }
+                  }
+                }
+              }
+              tEndDeep = vz < 0 ? 1 : 0;
+              dEndDeep = Math.hypot(px - (sx + vx * tEndDeep), py - (sy + vy * tEndDeep));
+              if (dEndDeep <= padVert) {
+                cDep = -(sz + vz * tEndDeep);
+                if (cDep > 0) {
+                  re = toolCutRadiusAtDepth(tool, cDep);
+                  if (re > 0) {
+                    sv = clamp(Math.round((dEndDeep - re) * SDF_SCALE), -SDF_MAX, SDF_MAX);
+                    if (sv < sdfArr[vIdx]) { sdfArr[vIdx] = sv; gridChanged = true; markDirtyVertex(vxIdx, vyIdx); }
+                  }
+                  rt = toolThroughRadiusAtDepth(tool, cDep, thrDepth);
+                  if (rt > 0) {
+                    ts = clamp(Math.round((dEndDeep - rt) * SDF_SCALE), -SDF_MAX, SDF_MAX);
+                    if (ts < throughSdf[vIdx]) { throughSdf[vIdx] = ts; gridChanged = true; markDirtyVertex(vxIdx, vyIdx); }
+                  }
+                }
+              }
+              if (dSq <= rSq && effZ < 0) {
+                vUnits = Math.round(Math.min(-effZ, maxAllowed) * DEPTH_SCALE);
+                if (vUnits > maxUnits) vUnits = maxUnits;
+                if (vUnits > vDepthArr[vIdx]) {
+                  vDepthArr[vIdx] = vUnits;
+                  slopedArr[vIdx] = sloped ? 1 : 0;
+                  gridChanged = true;
+                  markDirtyVertex(vxIdx, vyIdx);
+                }
+              }
             }
           }
         }
       }
     }
 
-    function detectCollision(seg, tStart, tEnd) {
+    function scanShankHit(arr, px, py, pz, fluteLen, shankR, halfW, halfH) {
+      var gx0 = Math.max(0, Math.floor((px - shankR - originX) / cellW));
+      var gx1 = Math.min(gridW - 1, Math.ceil((px + shankR - originX) / cellW));
+      var gy0 = Math.max(0, Math.floor((py - shankR - originY) / cellH));
+      var gy1 = Math.min(gridH - 1, Math.ceil((py + shankR - originY) / cellH));
+      var shankSq = shankR * shankR;
+      for (var gy2 = gy0; gy2 <= gy1; gy2++) {
+        var cy2 = originY + (gy2 + 0.5) * cellH;
+        var dy2 = Math.max(0, Math.abs(py - cy2) - halfH);
+        for (var gx2 = gx0; gx2 <= gx1; gx2++) {
+          var cx2 = originX + (gx2 + 0.5) * cellW;
+          var dx2 = Math.max(0, Math.abs(px - cx2) - halfW);
+          if (dx2 * dx2 + dy2 * dy2 > shankSq) continue;
+          var stockZ = -(arr[gy2 * gridW + gx2] / DEPTH_SCALE);
+          if (stockZ > pz + fluteLen + 0.05) {
+            return { kind: 'shank_gouge', message: 'Shank intersects stock beyond flute length', hit: [px, py, pz] };
+          }
+        }
+      }
+      return null;
+    }
+
+    function emitSegmentCollisions(seg, tEnd, list) {
+      list.forEach(function (entry) {
+        if (!entry) return;
+        addCollision({
+          kind: entry.kind, severity: 'error',
+          segIndex: seg.index, seg_index: seg.index,
+          passId: seg.passId, side: seg.side,
+          position: entry.hit, position_mm: entry.hit,
+          message: entry.message, fraction: tEnd
+        });
+      });
+    }
+
+    function detectCollision(seg, tStart, tEnd, steps, postCarve) {
       var a = seg.from, b = seg.to;
       var range = Math.max(0, tEnd - tStart);
       var sx = a[0] + (b[0] - a[0]) * tStart;
       var sy = a[1] + (b[1] - a[1]) * tStart;
       var sz = a[2] + (b[2] - a[2]) * tStart;
       var dx = (b[0] - a[0]) * range, dy = (b[1] - a[1]) * range, dz = (b[2] - a[2]) * range;
-      var len = Math.sqrt(dx * dx + dy * dy);
-      var steps = clamp(Math.ceil(len / Math.max(0.25, Math.min(cellW, cellH) * 0.5)), 1, 8192);
-      if (workUsed + steps > MAX_SEEK_STEPS) { budgetCollision(seg); return; }
-      workUsed += steps;
       var arr = seg.side === 'bottom' && bottomDepths ? bottomDepths : topDepths;
       var spoilLimit = thickness + (seg.operation === 'registration_pin' ? 2 : overcutMm) + 0.5;
       // A pure vertical retract is not a rapid through stock (AUD-04).
@@ -786,10 +1212,26 @@
       var verticalRetract = b[2] > a[2] && fullXY < 1e-4;
       var isRapid = seg.moveKind === 'rapid' || seg.moveKind === 'g0';
       var cutting = !isRapid;
-      var toolRad = seg.tool.diameter_mm * 0.5;
+      var toolRad = cutterRadius(seg.tool);
       var toolRadSq = toolRad * toolRad;
+      var shankR = seg.tool.shank_diameter_mm > 0 ? seg.tool.shank_diameter_mm * 0.5 : Math.min(toolRad, 0.5);
+      var checkShankBefore = !cutting || (shankR >= toolRad && fullXY > 1e-6);
+      var halfW = cellW * 0.5, halfH = cellH * 0.5;
       var sloped = isSlopedTool(seg.tool);
       var spoilHit = null, oobHit = null, rapidHit = null, shankHit = null;
+
+      if (postCarve) {
+        if (!cutting || checkShankBefore || verticalRetract || !(seg.tool.flute_length_mm > 0)) return;
+        for (var ps = 0; ps <= steps && !shankHit; ps++) {
+          var pu = ps / steps;
+          var ppx = sx + dx * pu, ppy = sy + dy * pu, ppz = sz + dz * pu;
+          if (ppz < -seg.tool.flute_length_mm) {
+            shankHit = scanShankHit(arr, ppx, ppy, ppz, seg.tool.flute_length_mm, shankR, halfW, halfH);
+          }
+        }
+        emitSegmentCollisions(seg, tEnd, [shankHit]);
+        return;
+      }
 
       for (var s = 0; s <= steps; s++) {
         var u = s / steps;
@@ -798,7 +1240,7 @@
           spoilHit = { kind: 'spoilboard_hit', message: 'Spindle cut below spoilboard at Z' + pz.toFixed(2), hit: [px, py, pz] };
         }
         var depth = Math.max(0, -pz);
-        if (cutting && depth > 0 && !oobHit && (px - toolRad < -0.001 || py - toolRad < -0.001 ||
+        if (depth > 0 && !oobHit && (px - toolRad < -0.001 || py - toolRad < -0.001 ||
             px + toolRad > sheetWidthMm + 0.001 || py + toolRad > sheetLengthMm + 0.001)) {
           var footprint = sloped ? toolCutRadiusAtDepth(seg.tool, depth) : toolRad;
           if (px - footprint < -0.001 || py - footprint < -0.001 ||
@@ -813,14 +1255,14 @@
           var ry1 = Math.min(gridH - 1, Math.ceil((py + toolRad - originY) / cellH));
           for (var gy = ry0; gy <= ry1 && !rapidHit; gy++) {
             var cy = originY + (gy + 0.5) * cellH;
-            var dyc = py - cy;
+            var dyBox = Math.max(0, Math.abs(py - cy) - halfH);
             for (var gx = rx0; gx <= rx1; gx++) {
               var cx = originX + (gx + 0.5) * cellW;
-              var dxc = px - cx;
-              var dSq = dxc * dxc + dyc * dyc;
-              if (dSq > toolRadSq) continue;
+              var dxBox = Math.max(0, Math.abs(px - cx) - halfW);
+              var dBoxSq = dxBox * dxBox + dyBox * dyBox;
+              if (dBoxSq > toolRadSq) continue;
               var surfaceZ = -arr[gy * gridW + gx] / DEPTH_SCALE;
-              var off = toolZOffset(seg.tool, Math.sqrt(dSq));
+              var off = toolZOffset(seg.tool, Math.sqrt(dBoxSq));
               if (pz + off < surfaceZ - 0.05) {
                 rapidHit = { kind: 'rapid_collision', message: 'Rapid moved through carved material at Z' + pz.toFixed(2), hit: [px, py, pz] };
                 break;
@@ -828,53 +1270,41 @@
             }
           }
         }
-        if (!shankHit && cutting && seg.tool.flute_length_mm > 0 && pz < -seg.tool.flute_length_mm) {
-          var shankR = Math.max(seg.tool.shank_diameter_mm * 0.5, Math.min(toolRad, 0.5));
-          var gx0 = Math.max(0, Math.floor((px - shankR - originX) / cellW));
-          var gx1 = Math.min(gridW - 1, Math.ceil((px + shankR - originX) / cellW));
-          var gy0 = Math.max(0, Math.floor((py - shankR - originY) / cellH));
-          var gy1 = Math.min(gridH - 1, Math.ceil((py + shankR - originY) / cellH));
-          for (var gy2 = gy0; gy2 <= gy1 && !shankHit; gy2++) for (var gx2 = gx0; gx2 <= gx1; gx2++) {
-            var cx2 = originX + (gx2 + 0.5) * cellW, cy2 = originY + (gy2 + 0.5) * cellH;
-            var radial2 = Math.sqrt((px - cx2) * (px - cx2) + (py - cy2) * (py - cy2));
-            var stockZ = -(arr[gy2 * gridW + gx2] / DEPTH_SCALE);
-            if (radial2 <= shankR && stockZ > pz + seg.tool.flute_length_mm + 0.05) {
-              shankHit = { kind: 'shank_gouge', message: 'Shank intersects stock beyond flute length', hit: [px, py, pz] };
-              break;
-            }
+        if (!shankHit && checkShankBefore && !verticalRetract && seg.tool.flute_length_mm > 0 && pz < -seg.tool.flute_length_mm) {
+          shankHit = scanShankHit(arr, px, py, pz, seg.tool.flute_length_mm, shankR, halfW, halfH);
+        }
+      }
+      if (!shankHit && cutting && seg.tool.tool_type === 'v_bit') {
+        var rawVAngle = finite(seg.tool.v_angle_deg, 90);
+        if (rawVAngle > 0) {
+          var angle = clamp(rawVAngle, 15, 150);
+          var tan = Math.max(0.1, Math.tan(angle * 0.5 * Math.PI / 180));
+          var cone = seg.tool.diameter_mm * 0.5 / tan;
+          var endZ = sz + dz;
+          var deepZ = sz <= endZ ? sz : endZ;
+          var deepX = sz <= endZ ? sx : sx + dx;
+          var deepY = sz <= endZ ? sy : sy + dy;
+          if (-deepZ > cone + 0.05) {
+            shankHit = {
+              kind: 'shank_gouge',
+              message: 'V-bit shank passed cone depth',
+              hit: [deepX, deepY, deepZ]
+            };
           }
         }
       }
-      if (!shankHit && seg.tool.tool_type === 'v_bit') {
-        var angle = clamp(finite(seg.tool.v_angle_deg, 90), 15, 150);
-        var tan = Math.max(0.1, Math.tan(angle * 0.5 * Math.PI / 180));
-        var cone = seg.tool.diameter_mm * 0.5 / tan;
-        var endZ = a[2] + (b[2] - a[2]) * tEnd;
-        if (-endZ > cone + 0.05) {
-          shankHit = {
-            kind: 'shank_gouge',
-            message: 'V-bit shank passed cone depth',
-            hit: [a[0] + (b[0] - a[0]) * tEnd, a[1] + (b[1] - a[1]) * tEnd, endZ]
-          };
-        }
-      }
-      [spoilHit, oobHit, rapidHit, shankHit].forEach(function (entry) {
-        if (!entry) return;
-        addCollision({
-          kind: entry.kind, severity: 'error',
-          segIndex: seg.index, seg_index: seg.index,
-          passId: seg.passId, side: seg.side,
-          position: entry.hit, position_mm: entry.hit,
-          message: entry.message, fraction: tEnd
-        });
-      });
+      emitSegmentCollisions(seg, tEnd, [spoilHit, oobHit, rapidHit, shankHit]);
     }
 
     // Replays the requested range from a keyframe, so seeking backwards always
     // clears cuts that belong to the discarded future.
     function applySegment(i, tStart, tEnd) {
       var seg = segments[i];
-      if (!seg) return;
+      if (!seg) return true;
+      if (seg.invalidCoords) {
+        budgetCollision(seg);
+        return false;
+      }
       var a = seg.from, b = seg.to;
       var range = Math.max(0, tEnd - tStart);
       var sx = a[0] + (b[0] - a[0]) * tStart;
@@ -883,19 +1313,34 @@
       var px = a[0] + (b[0] - a[0]) * tEnd;
       var py = a[1] + (b[1] - a[1]) * tEnd;
       var pz = a[2] + (b[2] - a[2]) * tEnd;
+      var dx = px - sx, dy = py - sy;
+      if (!isFinite(dx) || !isFinite(dy) || !isFinite(sz) || !isFinite(pz)) {
+        budgetCollision(seg);
+        return false;
+      }
+      var stepX = cellW > 0 ? dx / (cellW * 0.5) : 0;
+      var stepY = cellH > 0 ? dy / (cellH * 0.5) : 0;
+      var stepMag = Math.hypot(stepX, stepY);
+      if (!isFinite(stepMag)) {
+        budgetCollision(seg);
+        return false;
+      }
+      var steps = clamp(Math.ceil(stepMag), 1, 8192);
+      if (workUsed + steps > MAX_SEEK_STEPS) { budgetCollision(seg); return false; }
+      workUsed += steps;
       pos = [px, py, pz];
       activeSegment = seg;
       if (!skipCollisions) {
-        detectCollision(seg, tStart, tEnd);
+        detectCollision(seg, tStart, tEnd, steps, false);
         (externalByIndex[i] || []).forEach(addCollision);
       }
-      if (!(range > 0)) return;
-      if (seg.moveKind === 'rapid' || seg.moveKind === 'g0') return;
-      var len = Math.sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1])) * range;
-      var workInc = Math.max(1, Math.ceil(len / Math.max(0.5, Math.min(cellW, cellH))));
-      if (workUsed + workInc > MAX_SEEK_STEPS) { budgetCollision(seg); return; }
-      workUsed += workInc;
-      carveSegment(sx, sy, sz, px, py, pz, seg.tool, seg.side, seg.operation);
+      if (range > 0 && seg.moveKind !== 'rapid' && seg.moveKind !== 'g0') {
+        carveSegment(sx, sy, sz, px, py, pz, seg.tool, seg.side, seg.operation);
+      }
+      if (!skipCollisions) {
+        detectCollision(seg, tStart, tEnd, steps, true);
+      }
+      return true;
     }
 
     function pushKeyframeIfDue(segIndex) {
@@ -925,24 +1370,39 @@
     function seekToSegment(targetIndex, frac) {
       var target = clamp(Math.round(finite(targetIndex, 0)), 0, Math.max(0, total - 1));
       var f = clamp(finite(frac, 1), 0, 1);
-      if (target === lastTarget && f === lastFrac && lastSeekResult) return lastSeekResult;
+      if (!lastAborted && target === lastTarget && f === lastFrac && lastSeekResult) return lastSeekResult;
       gridChanged = false;
       // The work cap applies to one seek/replay, not the lifetime of the kernel.
       workUsed = 0;
       resetDirty();
-      var isForward = lastTarget >= 0 && (target > lastTarget || (target === lastTarget && f > lastFrac));
+      var aborted = false;
+      var appliedIndex = 0;
+      var appliedFrac = 0;
+      var isForward = !lastAborted && lastTarget >= 0 && (target > lastTarget || (target === lastTarget && f > lastFrac));
       if (isForward) {
         dirtyAll = false;
+        appliedIndex = lastTarget;
+        appliedFrac = lastFrac;
         if (total > 0) {
           if (lastTarget === target) {
-            if (f > lastFrac) applySegment(target, lastFrac, f);
+            if (f > lastFrac) {
+              if (!applySegment(target, lastFrac, f)) aborted = true;
+              else { appliedIndex = target; appliedFrac = f; }
+            }
           } else {
-            if (lastFrac < 1) applySegment(lastTarget, lastFrac, 1);
-            pushKeyframeIfDue(lastTarget);
-            for (var fi = lastTarget + 1; fi <= target; fi++) {
-              var fiLast = fi === target;
-              applySegment(fi, 0, fiLast ? f : 1);
-              if (!fiLast) pushKeyframeIfDue(fi);
+            if (lastFrac < 1) {
+              if (!applySegment(lastTarget, lastFrac, 1)) aborted = true;
+              else { appliedIndex = lastTarget; appliedFrac = 1; }
+            }
+            if (!aborted) {
+              pushKeyframeIfDue(lastTarget);
+              for (var fi = lastTarget + 1; fi <= target; fi++) {
+                var fiLast = fi === target;
+                var fiFrac = fiLast ? f : 1;
+                if (!applySegment(fi, 0, fiFrac)) { aborted = true; break; }
+                appliedIndex = fi; appliedFrac = fiFrac;
+                if (!fiLast) pushKeyframeIfDue(fi);
+              }
             }
           }
         }
@@ -970,6 +1430,8 @@
           budgetCollisionAdded = !!kf.budgetCollisionAdded;
           start = kf.nextIndex;
           pos = kf.pos.slice();
+          appliedIndex = Math.max(0, start - 1);
+          appliedFrac = 1;
         } else {
           topDepths.fill(0);
           if (bottomDepths) bottomDepths.fill(0);
@@ -986,27 +1448,37 @@
           budgetCollisionAdded = !!segmentBudgetExceeded;
           start = 0;
           pos = total ? segments[0].from.slice() : [0, 0, 0];
+          appliedIndex = 0;
+          appliedFrac = 0;
         }
         activeSegment = start > 0 ? segments[start - 1] : (total ? segments[0] : null);
         for (var i = start; i <= target; i++) {
           var isLast = i === target;
-          applySegment(i, 0, isLast ? f : 1);
+          var stepFrac = isLast ? f : 1;
+          if (!applySegment(i, 0, stepFrac)) { aborted = true; break; }
+          appliedIndex = i; appliedFrac = stepFrac;
           if (!isLast) pushKeyframeIfDue(i);
         }
         geometryVersion++;
       }
+      var finalIndex = aborted ? appliedIndex : target;
+      var finalFrac = aborted ? appliedFrac : f;
       // Any stamping, clearing or move to a different seek point invalidates the legacy epoch.
-      if (gridChanged || target !== lastTarget || f !== lastFrac) version++;
-      lastTarget = target; lastFrac = f;
+      if (gridChanged || finalIndex !== lastTarget || finalFrac !== lastFrac || aborted !== lastAborted) version++;
+      lastTarget = finalIndex; lastFrac = finalFrac; lastAborted = aborted;
+      var rawElapsed = total ? time[finalIndex] + (time[finalIndex + 1] - time[finalIndex]) * finalFrac : 0;
       lastSeekResult = {
-        elapsedSec: total ? time[target] + (time[target+1]-time[target])*f : 0,
-        machinePos: align(pos.slice(),activeSegment && activeSegment.side),
+        elapsedSec: isFinite(rawElapsed) ? rawElapsed : 0,
+        machinePos: align(pos.slice(), activeSegment && activeSegment.side),
         pos: pos.slice(),
         activeSegment: activeSegment,
         collisionsUpToNow: collisionCount,
         dirtyRect: dirtyCopy(),
         dirtyAll: dirtyAll,
-        geometryVersion: geometryVersion
+        geometryVersion: geometryVersion,
+        aborted: aborted,
+        appliedIndex: finalIndex,
+        appliedFrac: finalFrac
       };
       return lastSeekResult;
     }
@@ -1146,7 +1618,7 @@
       activeSide: activeSide, overcutMm: overcutMm,
       focusPiece: focus, material: String(o.material || 'plywood_hpl'),
       seekToSegment: seekToSegment,
-      getSeekState: function () { return { index: lastTarget, frac: lastFrac }; },
+      getSeekState: function () { return { index: lastTarget, frac: lastFrac, aborted: lastAborted }; },
       toolZOffset: toolZOffset, isThrough: isThrough,
       evaluateScrapSeparation: evaluateScrapSeparation
     };

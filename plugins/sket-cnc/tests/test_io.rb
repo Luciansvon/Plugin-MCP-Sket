@@ -239,6 +239,29 @@ class SketCncIoTest < Minitest::Test
     end
   end
 
+  def test_recovery_rejects_journal_target_outside_export_dir
+    Dir.mktmpdir('sket-cnc-traversal-') do |root|
+      dir = File.join(root, 'export')
+      Dir.mkdir(dir)
+      victim = File.join(root, 'victim.nc')
+      sentinel = 'SENTINEL'
+      File.binwrite(victim, sentinel)
+
+      tx = File.join(dir, "#{Exporter::TRANSACTION_PREFIX}#{'f' * 24}")
+      Dir.mkdir(tx)
+      entries = [
+        { 'target' => '../victim.nc', 'backup' => nil, 'stage' => 'stage-0',
+          'stage_sha256' => Digest::SHA256.hexdigest(sentinel), 'backup_sha256' => nil }
+      ]
+      File.binwrite(File.join(tx, Exporter::JOURNAL_NAME),
+                    JSON.generate('version' => 2, 'state' => 'committing', 'entries' => entries))
+
+      refute Exporter.send(:safe_journal_entries?, entries)
+      assert_raises(IOError) { Exporter.send(:recover_transactions!, dir) }
+      assert_equal sentinel, File.binread(victim)
+    end
+  end
+
   def test_unknown_empty_or_partial_staging_is_preserved
     Dir.mktmpdir('sket-cnc-unknown-stage-') do |dir|
       transaction = File.join(dir, "#{Exporter::TRANSACTION_PREFIX}#{'b' * 24}")
@@ -307,6 +330,31 @@ class SketCncIoTest < Minitest::Test
     Dir.mktmpdir('sket-cnc-dxf-') do |dir|
       result = Exporter.export_dxf(path: File.join(dir, 'part.dxf'), dxf_content: "0\nÃ˜\n")
       assert_equal File.binread(result['path']).bytesize, result['bytes']
+    end
+  end
+
+  def test_recovery_rejects_disallowed_extension_and_device_names_r07
+    Dir.mktmpdir('sket-cnc-journal-ext-') do |dir|
+      ['drawing.skp', 'CON.nc', 'job.nc:ads'].each do |bad_target|
+        entries = [
+          { 'target' => bad_target, 'backup' => nil, 'stage' => 'stage-0',
+            'stage_sha256' => Digest::SHA256.hexdigest('x'), 'backup_sha256' => nil }
+        ]
+        refute Exporter.send(:safe_journal_entries?, entries), "#{bad_target} should be rejected"
+      end
+
+      skp_file = File.join(dir, 'drawing.skp')
+      File.binwrite(skp_file, 'SKP-MODEL-BYTES')
+      tx = File.join(dir, "#{Exporter::TRANSACTION_PREFIX}#{'1' * 24}")
+      Dir.mkdir(tx)
+      bad_entries = [
+        { 'target' => 'drawing.skp', 'backup' => nil, 'stage' => 'stage-0',
+          'stage_sha256' => Digest::SHA256.hexdigest('SKP-MODEL-BYTES'), 'backup_sha256' => nil }
+      ]
+      File.binwrite(File.join(tx, Exporter::JOURNAL_NAME),
+                    JSON.generate('version' => 2, 'state' => 'committing', 'entries' => bad_entries))
+      assert_raises(IOError) { Exporter.send(:recover_transactions!, dir) }
+      assert_equal 'SKP-MODEL-BYTES', File.binread(skp_file)
     end
   end
 
