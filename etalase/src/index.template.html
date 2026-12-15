@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="id" id="atas">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Etalase Bima: skill AI dan plugin SketchUp.">
+    <meta property="og:type" content="website">
+    <meta property="og:title" content="Etalase Bima">
+    <meta property="og:description" content="Etalase Bima: skill AI dan plugin SketchUp.">
+    <meta property="og:image:alt" content="Grafik abstrak biru Etalase Bima.">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="theme-color" content="#eff5f8">
+    <title>Etalase Bima</title>
+    <link rel="icon" href="assets/favicon.png" type="image/png">
+    <link rel="stylesheet" href="style-v5.css?v=skill-preview-1">
+    <link rel="preload" href="assets/bricolage.woff2" as="font" type="font/woff2" crossorigin>
+    <script src="app-v5.js?v=skill-preview-1" defer></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#koleksi">Langsung ke koleksi</a>
+
+    <header class="site-header">
+      <div class="shell header-inner">
+        <a class="wordmark" href="#atas" aria-label="Bima, ke awal halaman">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <span>bima</span>
+        </a>
+
+        <nav class="site-nav" aria-label="Kategori koleksi">
+          <a href="#skill-ai" data-nav="skill-ai">Skill AI</a>
+          <a href="#plugin" data-nav="plugin">Plugin</a>
+        </nav>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero" aria-labelledby="judul">
+        <div class="shell hero-inner">
+          <div class="hero-copy">
+            <h1 id="judul">Etalase <span class="hero-name">Bima<span class="accent">.</span></span></h1>
+            <p>Skill AI dan plugin SketchUp yang kubuat.</p>
+            <a class="primary-action" href="#koleksi">Jelajahi koleksi</a>
+          </div>
+
+          <div class="hero-display" aria-hidden="true">
+            <picture>
+              <source media="(max-width: 48rem)" srcset="assets/hero-mobile.webp">
+              <img src="assets/hero.webp" alt="" width="1448" height="1086" fetchpriority="high">
+            </picture>
+          </div>
+        </div>
+      </section>
+
+      <section id="koleksi" class="collection shell" aria-labelledby="judul-koleksi" tabindex="-1">
+        <span class="category-anchor" id="skill-ai" aria-hidden="true"></span>
+        <span class="category-anchor" id="plugin" aria-hidden="true"></span>
+
+        <div class="collection-toolbar">
+          <div class="collection-heading">
+            <h2 id="judul-koleksi">Koleksi</h2>
+            <p class="collection-status" id="status" role="status"><!-- WORK_COUNT --></p>
+          </div>
+
+          <div class="collection-controls" id="controls" hidden>
+            <div class="filters" role="group" aria-label="Filter kategori">
+              <button type="button" data-filter="semua" aria-pressed="true">Semua</button>
+              <button type="button" data-filter="skill-ai" aria-pressed="false">Skill AI</button>
+              <button type="button" data-filter="plugin" aria-pressed="false">Plugin</button>
+            </div>
+
+            <div class="search" role="search">
+              <span class="search-icon" aria-hidden="true"></span>
+              <input id="cari" type="search" aria-label="Cari karya" placeholder="Cari karya…" autocomplete="off">
+            </div>
+          </div>
+        </div>
+
+        <ul class="card-grid bento-grid" id="kartu" role="list">
+          <li class="work-card has-work-preview" id="karya-logic-auditor-v2" data-category="skill-ai" data-keywords="audit logika markdown">
+            <article>
+
+              <div class="card-cover work-preview"><img src="assets/skills/logic-auditor-v2.webp" alt="Tiga lembar audit: klaim, grafik bukti dengan kaca pembesar, dan tanda verifikasi." width="720" height="360" loading="lazy" decoding="async"></div>
+              <div class="card-body">
+                <p class="card-category">Skill AI · Edisi Web</p>
+                <h3 class="card-title"><a href="#karya-logic-auditor-v2" class="card-title-link">Logic Auditor V2</a></h3>
+                <p class="card-summary">Audit klaim, asumsi, dan skenario gagal dari beberapa sudut pandang.</p>
+                <a class="card-link" href="https://github.com/Luciansvon/Logic-auditor-skill">Lihat repositori Logic Auditor</a>
+              </div>
+              <template class="card-detail-data">
+                <p>Aku membuat skill ini supaya hasil audit bisa ditelusuri: mana yang sudah terbukti, mana yang baru dugaan, dan tes apa yang bisa membedakannya.</p>
+                <p>Misalnya, jika alur unduhan diklaim bekerja tanpa login, audit mengecek apakah pengunjung tanpa akun benar-benar mendapat filenya.</p>
+                <p class="preview-credit">Ilustrasi proses audit, bukan tangkapan layar.</p>
+              </template>
+            </article>
+          </li>
+          <li class="work-card has-work-preview" id="karya-motion-g" data-category="skill-ai" data-keywords="motion graphics animasi video storyboard transisi">
+            <article>
+              <div class="card-cover work-preview"><img src="assets/skills/motion-g.webp" alt="Tiga pose layangan biru dengan lintasan gerak dan lembar storyboard." width="720" height="360" loading="lazy" decoding="async"></div>
+              <div class="card-body">
+                <p class="card-category">Skill AI</p>
+                <h3 class="card-title"><a href="#karya-motion-g" class="card-title-link">Motion-G</a></h3>
+                <p class="card-summary">Susun storyboard, timing, dan transisi untuk video motion graphic.</p>
+                <a class="card-link catalog-download" href="https://github.com/Luciansvon/MotionG-skill">Lihat repositori</a>
+              </div>
+              <template class="card-detail-data">
+                <p>Contoh: mulai dari tiga pose layangan, tentukan jeda antarpose, lalu cek apakah arah terbangnya terbaca tanpa narasi.</p>
+                <p class="preview-credit">Ilustrasi cara pakai, bukan tangkapan layar.</p>
+              </template>
+            </article>
+          </li>
+          <li class="work-card has-work-preview" id="karya-modeling-3d" data-category="skill-ai" data-keywords="threejs three.js glb mesh rigging animasi aset 3d">
+            <article>
+              <div class="card-cover work-preview"><img src="assets/skills/modeling-3d.webp" alt="Lentera dalam tampilan wireframe di samping ilustrasi hasil render." width="720" height="360" loading="lazy" decoding="async"></div>
+              <div class="card-body">
+                <p class="card-category">Skill AI</p>
+                <h3 class="card-title"><a href="#karya-modeling-3d" class="card-title-link">Modeling 3D</a></h3>
+                <p class="card-summary">Buat aset Three.js dari referensi, cek bentuknya, lalu ekspor GLB.</p>
+                <a class="card-link catalog-download" href="https://github.com/Luciansvon/ThreeJS-modeling-skill">Lihat repositori</a>
+              </div>
+              <template class="card-detail-data">
+                <p>Contoh: mulai dari bentuk lentera, cek siluet dan modelnya sebelum ekspor. Varian dengan rig dan animasi bisa dipakai bila aset membutuhkannya.</p>
+                <p class="preview-credit">Ilustrasi cara pakai, bukan tangkapan layar.</p>
+              </template>
+            </article>
+          </li>
+          <li class="work-card has-work-preview" id="karya-ta-modular" data-category="skill-ai" data-keywords="skripsi tugas akhir proposal penelitian metodologi bab 1">
+            <article>
+              <div class="card-cover work-preview"><img src="assets/skills/ta-modular.webp" alt="Lembar kerja konseptual untuk masalah, metode, dan evaluasi riset." width="720" height="360" loading="lazy" decoding="async"></div>
+              <div class="card-body">
+                <p class="card-category">Skill AI</p>
+                <h3 class="card-title"><a href="#karya-ta-modular" class="card-title-link">TA Modular Mentor</a></h3>
+                <p class="card-summary">Susun judul, rumusan masalah, dan metode yang saling nyambung.</p>
+                <a class="card-link catalog-download" href="https://github.com/Luciansvon/Skill-Mentor-TA-Skripsi">Lihat repositori</a>
+              </div>
+              <template class="card-detail-data">
+                <p>Contoh: sebelum menulis Bab I, cek apakah pertanyaan riset bisa dijawab dengan data yang benar-benar bisa dikumpulkan.</p>
+                <p class="preview-credit">Ilustrasi cara pakai, bukan tangkapan layar.</p>
+              </template>
+            </article>
+          </li>
+<!-- PLUGIN_CARDS -->
+        </ul>
+        <div class="empty" id="hasil-kosong" hidden>
+          <p id="pesan-kosong"></p>
+          <button type="button" class="text-action" id="hapus-cari" hidden>Hapus pencarian</button>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer shell">
+      <span>Bima</span>
+      <a href="https://github.com/Luciansvon">Profil GitHub Bima</a>
+      <a href="#atas">Kembali ke atas</a>
+    </footer>
+
+    <dialog class="work-detail" id="detail-karya" aria-labelledby="judul-detail" closedby="any">
+      <form method="dialog" class="detail-actions">
+        <button class="icon-button detail-close" type="submit" aria-label="Tutup detail" autofocus>
+          <span aria-hidden="true">×</span>
+        </button>
+      </form>
+      <div class="detail-cover"><img alt="" width="1017" height="717"></div>
+      <div class="detail-body">
+        <p class="detail-category"></p>
+        <h2 id="judul-detail"></h2>
+        <div class="detail-summary"></div>
+        <a class="detail-link" hidden>Buka karya</a>
+        <div class="share-work">
+          <button type="button" class="text-action" id="salin-link-karya">Salin link karya</button>
+          <p id="status-link-karya" role="status"></p>
+          <input type="url" id="url-karya" aria-label="Link karya" readonly hidden>
+        </div>
+      </div>
+    </dialog>
+  </body>
+</html>
